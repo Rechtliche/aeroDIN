@@ -20,15 +20,20 @@ Transform surfacePose(const LiftingSurface& s, const FlightCondition& fc) {
     return jointTransform(*s.tilt, jointAngleDeg(*s.tilt, fc));
 }
 
+double rotorTiltDeg(const Rotor& r, const FlightCondition& fc) {
+    double t = 0;
+    if (auto it = fc.rotors.find(r.id); it != fc.rotors.end()) t = it->second.tiltDeg;
+    return std::clamp(t, std::min(r.tiltMinDeg, r.tiltMaxDeg), std::max(r.tiltMinDeg, r.tiltMaxDeg));
+}
+
+Transform rotorTransform(const Rotor& r, const FlightCondition& fc) {
+    return Transform::aboutPivot(r.tiltPivot, r.tiltAxis, deg2rad(rotorTiltDeg(r, fc)));
+}
+
 Transform bodyPose(const Body& b, const Aircraft& ac, const FlightCondition& fc) {
     if (!b.tiltWithRotor.empty()) {
         for (const auto& r : ac.rotors)
-            if (r.id == b.tiltWithRotor) {
-                double t = 0;
-                if (auto it = fc.rotors.find(r.id); it != fc.rotors.end()) t = it->second.tiltDeg;
-                t = std::clamp(t, std::min(r.tiltMinDeg, r.tiltMaxDeg), std::max(r.tiltMinDeg, r.tiltMaxDeg));
-                return Transform::aboutPivot(r.tiltPivot, r.tiltAxis, deg2rad(t));
-            }
+            if (r.id == b.tiltWithRotor) return rotorTransform(r, fc);
         return {};
     }
     if (b.tilt) return jointTransform(*b.tilt, jointAngleDeg(*b.tilt, fc));

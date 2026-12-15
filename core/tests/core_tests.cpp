@@ -548,6 +548,21 @@ TEST(avl_errors) {
     }
     std::ofstream(p) << "t\n0\n0 0 0\n1 1 1\n0 0 0\nWHAT\n";
     CHECK_THROWS(readAvl(p.string()));
+    // Проверка №1, п. 7: Xhinge < 0 в AVL — руль у передней кромки; контракт его не выражает -> ошибка, не подмена
+    auto ctl = [&](const char* xh) {
+        std::ofstream(p) << "t\n0\n0 0 0\n1 1 1\n0 0 0\nSURFACE\nW\n8 1 10 1\nYDUPLICATE\n0\n"
+                            "SECTION\n0 0 0 1 0\nNACA\n0012\nCONTROL\nslat 1 " << xh << " 0 0 0 1\n"
+                            "SECTION\n0 1 0 1 0\nNACA\n0012\nCONTROL\nslat 1 " << xh << " 0 0 0 1\n";
+        std::string m;
+        try { readAvl(p.string()); } catch (const std::exception& e) { m = e.what(); }
+        return m;
+    };
+    CHECK(ctl("-0.2").find("передней кромки") != std::string::npos);
+    CHECK(ctl("1.5").find("Xhinge") != std::string::npos);
+    CHECK(ctl("0.7").empty());
+    auto okc = readAvl(p.string());
+    CHECK(okc.aircraft.surfaces.size() == 1 && okc.aircraft.surfaces[0].controls.size() == 1);
+    CHECK_NEAR(okc.aircraft.surfaces[0].controls[0].hingeChordFrac, 0.7, 1e-12);
 }
 
 // ================= Движок =================
@@ -879,6 +894,35 @@ TEST(other_schemes_geometry_and_mass) {
     CHECK_NEAR(lo.panels[0].normal.x, std::sin(deg2rad(95)), 1e-9);
     // гондола с tiltWithRotor и масса rotor:/surface: поворачиваются
     MassProperties m0 = simpleMassProperties(t, {}), m90 = simpleMassProperties(t, hover);
+    {   // Проверка №1, п. 9: угол ротора ограничен tiltMaxDeg (95), как в bodyPose
+        FlightCondition o = hover;
+        for (const auto& r : t.rotors) o.rotors[r.id].tiltDeg = 130;
+        FlightCondition lim = hover;
+        for (const auto& r : t.rotors) lim.rotors[r.id].tiltDeg = 95;
+        o.controlsDeg["wing_tilt"] = lim.controlsDeg["wing_tilt"] = 90;
+        MassProperties mo = simpleMassProperties(t, o), ml = simpleMassProperties(t, lim);
+        CHECK_NEAR(mo.cg.x, ml.cg.x, 1e-12);
+        CHECK_NEAR(mo.cg.z, ml.cg.z, 1e-12);
+        geom::Transform Tb = geom::bodyPose(t.bodies[0], t, o), Tm = geom::rotorTransform(t.rotors[0], o);
+        CHECK_NEAR(Tb.apply({0.2, 0.4, 0}).z, Tm.apply({0.2, 0.4, 0}).z, 1e-15);
+        CHECK_NEAR(geom::rotorTiltDeg(t.rotors[0], o), 95, 0);
+    }
+    {   // Проверка №1, п. 9: собственный тензор массы на стойке шасси поворачивается при выпуске
+        Aircraft g;
+        MassItem w{"колесо", 0.2, 1, {0, 0, -0.1}, "gear", "gear:0,0,0:1,0,0", Mat3{}};
+        (*w.inertiaOwn)[0][0] = 1; (*w.inertiaOwn)[1][1] = 2; (*w.inertiaOwn)[2][2] = 3;
+        g.masses = {w};
+        FlightCondition up;
+        up.controlsDeg["gear"] = 90;   // поворот на 90° вокруг x: y <-> z
+        MassProperties a = simpleMassProperties(g, {}), b = simpleMassProperties(g, up);
+        CHECK_NEAR(a.inertia[1][1], 2, 1e-12);
+        CHECK_NEAR(b.inertia[0][0], 1, 1e-12);
+        CHECK_NEAR(b.inertia[1][1], 3, 1e-12);
+        CHECK_NEAR(b.inertia[2][2], 2, 1e-12);
+        CHECK_NEAR(b.inertia[1][2], 0, 1e-12);
+        CHECK_NEAR(b.cg.y, 0.1, 1e-12);   // (0,0,-0.1) повёрнута на +90° вокруг +x -> (0, 0.1, 0)
+        CHECK_NEAR(b.cg.z, 0, 1e-12);
+    }
     CHECK_NEAR(m0.mass, m90.mass, 1e-15);
     CHECK_NEAR(m0.cg.z, 0, 1e-15);
     // мотор (0.25 впереди оси 0.5 на 0.25) -> z = +0.25; крыло (0.55, за осью на 0.05) -> z = −0.05

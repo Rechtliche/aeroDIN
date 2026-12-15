@@ -202,7 +202,11 @@ MassProperties simpleMassProperties(const Aircraft& ac, const FlightCondition& f
                 double px, py, pz, ax, ay, az;
                 if (std::sscanf(it.attachedTo.c_str(), "gear:%lf,%lf,%lf:%lf,%lf,%lf", &px, &py, &pz, &ax, &ay, &az) == 6) {
                     auto g = fc.controlsDeg.find("gear");
-                    if (g != fc.controlsDeg.end()) r = Transform::aboutPivot({px, py, pz}, {ax, ay, az}, deg2rad(g->second)).apply(r);
+                    if (g != fc.controlsDeg.end()) {
+                        Transform T = Transform::aboutPivot({px, py, pz}, {ax, ay, az}, deg2rad(g->second));
+                        r = T.apply(r);
+                        Iown = mul(mul(T.R, Iown), transpose(T.R));  // собственный тензор поворачивается вместе со стойкой
+                    }
                 }
             } else if (it.attachedTo.rfind("surface:", 0) == 0) {
                 std::string sid = it.attachedTo.substr(8);
@@ -217,9 +221,7 @@ MassProperties simpleMassProperties(const Aircraft& ac, const FlightCondition& f
                 std::string rid = it.attachedTo.rfind("rotor:", 0) == 0 ? it.attachedTo.substr(6) : it.attachedTo;
                 for (const auto& rot : ac.rotors)
                     if (rot.id == rid) {
-                        auto st = fc.rotors.find(rot.id);
-                        double tilt = st != fc.rotors.end() ? st->second.tiltDeg : 0;
-                        Transform T = Transform::aboutPivot(rot.tiltPivot, rot.tiltAxis, deg2rad(tilt));
+                        Transform T = geom::rotorTransform(rot, fc);  // угол ограничен tiltMin..Max, как в bodyPose
                         r = T.apply(r);
                         Iown = mul(mul(T.R, Iown), transpose(T.R));
                     }

@@ -15,6 +15,11 @@ namespace vtol::geom {
 double jointAngleDeg(const TiltJoint& j, const FlightCondition& fc);
 Transform jointTransform(const TiltJoint& j, double angleDeg);
 
+// Угол наклона ротора в точке: RotorState::tiltDeg, ограниченный tiltMinDeg..tiltMaxDeg; нет записи — 0
+// (тоже с ограничением). Одно правило для геометрии (bodyPose) и масс (rotor:<id>).
+double rotorTiltDeg(const Rotor& r, const FlightCondition& fc);
+Transform rotorTransform(const Rotor& r, const FlightCondition& fc);
+
 Transform surfacePose(const LiftingSurface& s, const FlightCondition& fc);
 Transform bodyPose(const Body& b, const Aircraft& ac, const FlightCondition& fc);
 

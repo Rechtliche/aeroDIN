@@ -328,6 +328,46 @@ TEST(gmsh_msh_and_run) {
     writeVtu(toFieldMesh(g, "n0012_mesh"), (tmpDir() / "n0012_mesh.vtu").string());
 }
 
+// Проверка №1, п. 6: профиль полосы — по сегменту и ближайшему сечению, на обеих половинах.
+TEST(lattice_strip_airfoil_three_sections) {
+    LiftingSurface w;
+    w.id = "w";
+    auto sec = [](Vec3 le, double c, const char* af) {  // по полям: не зависит от состава структур контракта
+        WingSection s;
+        s.leadingEdge = le;
+        s.chord = c;
+        s.airfoil.name = af;
+        return s;
+    };
+    w.sections = {sec({0, 0, 0}, 1.0, "NACA 2412"),
+                  sec({0, 0.6, 0}, 0.8, "NACA 0012"),   // излом на eta 0.3
+                  sec({0, 2.0, 0}, 0.5, "NACA 0009")};
+    LatticeOptions o;
+    o.nChord = 2; o.nSpan = 24;
+    auto lat = buildLattice(w, o, 0);
+    int n = 0;
+    for (const auto& st : lat.strips) {
+        double eta = std::fabs(st.yCenter) / 2.0;
+        std::string exp = eta < 0.15 ? "NACA 2412" : eta < 0.65 ? "NACA 0012" : "NACA 0009";
+        if (std::fabs(eta - 0.15) < 1e-3 || std::fabs(eta - 0.65) < 1e-3) continue;  // ровно на середине сегмента
+        CHECK(st.airfoil == exp);
+        if (st.airfoil != exp) std::printf("    eta %.3f: %s, ожидалось %s\n", eta, st.airfoil.c_str(), exp.c_str());
+        ++n;
+    }
+    CHECK(n == int(lat.strips.size()) || n > 40);
+    // Две половины одинаковы
+    std::vector<std::string> r, l;
+    for (const auto& st : lat.strips) (st.yCenter > 0 ? r : l).push_back(st.airfoil);
+    CHECK(r.size() == l.size());
+    // Ровно у излома с обеих сторон — профиль излома
+    bool nearKinkOk = true;
+    for (const auto& st : lat.strips) {
+        double eta = std::fabs(st.yCenter) / 2.0;
+        if (eta > 0.25 && eta < 0.35 && st.airfoil != "NACA 0012") nearKinkOk = false;
+    }
+    CHECK(nearKinkOk);
+}
+
 int main() {
     for (auto& [name, fn] : tests()) {
         int before = g_fail;
