@@ -279,9 +279,10 @@ AvlImport readAvl(const std::string& path) {
                         L.fail("CONTROL " + c.name + ": Xhinge < 0 — руль у передней кромки (0…" + std::to_string(-c.xhinge) +
                                " хорды) не поддерживается: в контракте только рули у задней кромки");
                     }
-                    if (!(c.xhinge > 0 && c.xhinge < 1)) {
+                    // Xhinge = 0 — цельноповоротная поверхность (вся хорда), в контракте hingeChordFrac = 0.
+                    if (!(c.xhinge >= 0 && c.xhinge < 1)) {
                         --L.i;
-                        L.fail("CONTROL " + c.name + ": Xhinge должен быть в (0, 1)");
+                        L.fail("CONTROL " + c.name + ": Xhinge должен быть в [0, 1)");
                     }
                     secs.back().controls.push_back(c);
                 } else if (kk == "COMP" || kk == "INDE" || kk == "CLAF") {

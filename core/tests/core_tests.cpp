@@ -559,6 +559,28 @@ TEST(avl_errors) {
     };
     CHECK(ctl("-0.2").find("передней кромки") != std::string::npos);
     CHECK(ctl("1.5").find("Xhinge") != std::string::npos);
+    CHECK(ctl("1").find("Xhinge") != std::string::npos);
+    {   // Xhinge = 0 — цельноповоротная поверхность: читается, все панели отклоняются, validate без ошибок
+        CHECK(ctl("0").empty());
+        auto am = readAvl(p.string());
+        CHECK(am.aircraft.surfaces[0].controls.size() == 1);
+        CHECK_NEAR(am.aircraft.surfaces[0].controls[0].hingeChordFrac, 0, 0);
+        auto eng0 = createEngine(testRegistry());
+        auto ve = eng0->validate(am.aircraft);
+        CHECK(std::none_of(ve.begin(), ve.end(), [](const std::string& x) { return x.find("hingeChordFrac") != std::string::npos; }));
+        FlightCondition fc;
+        fc.controlsDeg["slat"] = 5;
+        auto l0 = geom::buildLattice(am.aircraft, FlightCondition{}), l5 = geom::buildLattice(am.aircraft, fc);
+        CHECK(l0.panels.size() == l5.panels.size());
+        size_t moved = 0;
+        for (size_t k = 0; k < l5.panels.size(); ++k)
+            if ((l5.panels[k].normal - l0.panels[k].normal).norm() > 1e-6) ++moved;
+        CHECK(moved == l5.panels.size());   // отклоняется вся хорда
+        Aircraft neg = am.aircraft;
+        neg.surfaces[0].controls[0].hingeChordFrac = -0.1;
+        auto vn = eng0->validate(neg);
+        CHECK(std::any_of(vn.begin(), vn.end(), [](const std::string& x) { return x.find("hingeChordFrac") != std::string::npos; }));
+    }
     CHECK(ctl("0.7").empty());
     auto okc = readAvl(p.string());
     CHECK(okc.aircraft.surfaces.size() == 1 && okc.aircraft.surfaces[0].controls.size() == 1);

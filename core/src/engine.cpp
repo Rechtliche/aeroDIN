@@ -593,7 +593,7 @@ public:
             for (const auto& c : s.controls) {
                 std::string w = "поверхность \"" + s.id + "\", руль \"" + c.name + "\": ";
                 if (c.name.empty()) e.push_back(w + "пустое имя");
-                if (!(c.hingeChordFrac > 0 && c.hingeChordFrac < 1)) e.push_back(w + "hingeChordFrac вне (0, 1)");
+                if (!(c.hingeChordFrac >= 0 && c.hingeChordFrac < 1)) e.push_back(w + "hingeChordFrac вне [0, 1) (0 — цельноповоротная)");
                 if (!(c.etaStart >= 0 && c.etaEnd <= 1 && c.etaStart < c.etaEnd)) e.push_back(w + "неверный диапазон eta");
                 if (c.minDeg > c.maxDeg) e.push_back(w + "minDeg > maxDeg");
                 if (c.gainSym == 0 && c.gainAnti == 0) e.push_back(w + "gainSym и gainAnti равны 0 — руль не отклоняется");
