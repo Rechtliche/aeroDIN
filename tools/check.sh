@@ -10,7 +10,7 @@ if [[ -n "${VTOL_BUILD_GUI:-}" ]]; then
 else
   GUI=OFF
   P=$(mktemp -d)
-  printf 'cmake_minimum_required(VERSION 3.21)\nproject(p CXX)\nfind_package(Qt6 6.5 REQUIRED COMPONENTS Widgets OpenGLWidgets)\n' > "$P/CMakeLists.txt"
+  printf 'cmake_minimum_required(VERSION 3.21)\nproject(p CXX)\nfind_package(Qt6 6.4 REQUIRED COMPONENTS Widgets OpenGLWidgets)\n' > "$P/CMakeLists.txt"
   if cmake -S "$P" -B "$P/b" >/dev/null 2>&1; then GUI=ON; fi
   rm -rf "$P"
 fi
