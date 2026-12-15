@@ -1,4 +1,4 @@
-# Контракт модулей aeroDIN (v0.3, 2026-12-15)
+# Контракт модулей aeroDIN (v0.4, 2026-12-15)
 
 Программа универсальная: самолёт любой схемы, мультиротор, VTOL любого вида (tilt-rotor, tilt-wing, lift+cruise, tailsitter, tilt-tri), планер. Ни один модуль не зашивает конкретный аппарат: число поверхностей, тел и роторов любое, имена берутся из данных, роли (`SurfaceRole`, `RotorRole`) только для GUI и отчётов. Tilt-tri ред. 7.4 — первый тестовый проект, а не цель.
 
@@ -12,7 +12,7 @@
 | `core/geom/` | ядро | профили NACA/.dat, сплайны, VLM-решётка из `LiftingSurface`, генерация лопасти и поза ротора при tilt, поверхностные сетки, STL, .msh, запись VTU/VTP/PVD, `Atmosphere::isa` | `vtol::geom` (STATIC) |
 | `physics/` | физика и массы | решатели (`ISolver`), анализ профилей (`IAirfoilAnalyzer`), массы (`computeMassProperties`) | `vtol::physics` (STATIC) |
 | `core/` | ядро | `IEngine`: проект, JSON, реестр решателей, запуск sweep в потоках, экспорт CSV/VTK/AVL, `Atmosphere::isa` | `vtol::core` (STATIC) |
-| `gui/` | интерфейс | Qt 6 Widgets + VTK, работает только через `IEngine` | `vtol_gui` (exe) |
+| `gui/` | интерфейс | Qt 6 Widgets + OpenGL 3.3, работает только через `IEngine` | `vtol_gui` (exe) |
 | `app/` | интеграция | `vtol_cli` (пакетный запуск), интеграционные тесты | `vtol_cli` (exe) |
 | `data/` | интеграция | проект аппарата, чертежи, CAD, параметры | — |
 
@@ -26,7 +26,7 @@
 4. Пустое поле результата = «не считалось». GUI показывает только заполненное.
 5. `id` решателей: `panel2d`, `llt`, `vlm`, `bemt`, `coupled` (винт + крыло), `trim`, `panel3d`, `rans2d`. Новые id — сообщить интеграции.
 6. Изменение контракта: добавлять поля можно в любой момент (минорная версия), переименование или удаление — только через интеграцию (мажорная версия, `kContractVersionMajor`).
-7. Внешние библиотеки: JSON — собственный парсер ядра (порядок и неизвестные ключи сохраняются, BOM читается), Qt 6.5+ и VTK 9.3 (gui), GoogleTest (тесты). Подключение через vcpkg (`vcpkg.json` в корне) или `find_package`; без найденной библиотеки модуль должен собираться с понятной ошибкой CMake.
+7. Внешние библиотеки: JSON — собственный парсер ядра (порядок и неизвестные ключи сохраняются, BOM читается), Qt 6.4+ (gui; 3D — собственный OpenGL 3.3, VTK не обязателен, файлы VTU/VTP пишет geom для ParaView), GoogleTest (тесты). Подключение через vcpkg (`vcpkg.json` в корне) или `find_package`; без найденной библиотеки модуль должен собираться с понятной ошибкой CMake.
 8. Сборка: `cmake -S . -B build && cmake --build build && ctest --test-dir build`. Цель — MSVC 2022 на Windows; Linux GCC 13 — для проверки в облаке. Без предупреждений на `/W4` и `-Wall -Wextra`.
 
 ## Универсальность (v0.3)
@@ -59,6 +59,19 @@
 
 Пороги — значения по умолчанию, пользователь меняет их в проекте (`designChecks` в JSON). Новые коды — сообщить интеграции.
 
+## Опции решателей (`RunCase.options`, строки)
+
+Ключи чувствительны к регистру. Значения по умолчанию задаёт physics и выдаёт в `SolverInfo.options`; GUI строит форму из них, а не из этой таблицы.
+
+| id | Ключи |
+| --- | --- |
+| `panel2d` | `surface`, `section` (индекс) или `airfoil` (имя), `Re`, `Mach`, `nCrit`, `viscous` (0/1). α — из `FlightCondition.alphaDeg`, поляра — через `Sweep` по `alpha`. Результат: `polars[0]` (одна точка), `fields`/`lines` с Cp(x), `coeffs` CL/CD/Cm |
+| `llt` | как `vlm`, одна панель по хорде (Вайсингер) |
+| `vlm` | `nSpanWing`, `nSpanOther`, `nChord`, `bodies`, `viscous`, `derivatives`, `modes`, `ref` (`ref`/`cg`), `dragAreaExtra_m2`, `groundEffect` |
+| `bemt` | `nPsi`, `driveEfficiency`; роторы и `rpm`/`thrustN` — из `FlightCondition.rotors` |
+| `coupled` | опции `vlm` + `slipstream` |
+| `trim` | `full6`, `oei`, `corridor`, `mass`, `freeControls` (через запятую) |
+
 ## Данные аппарата
 
 - `data/vtol_tilt_tri_rev7.4.vtol.json` — проект tilt-tri ред. 7.4 (геометрия, роторы, кейсы, эталонные значения и список допущений).
@@ -77,5 +90,6 @@
 
 ## История
 
+- v0.4 (2026-12-15): `Coefficients.filled` (биты посчитанных полей, 0 = решатель до v0.4); таблица опций решателей; VTK в GUI не обязателен.
 - v0.3 (2026-12-15): универсальная модель аппарата (роли поверхностей и роторов, `TiltJoint` для tilt-wing, формы сечений тел, ducted/variablePitch/coaxial, `collectiveDeg`, Sweep по высоте и геометрии, `Aircraft.configuration`); `DesignFinding`, `CaseResult.findings`, `PointResult.findings`, `IEngine::reviewDesign` (с реализацией по умолчанию, v0.2-код собирается). Только добавления, мажорная версия прежняя.
 - v0.2 (2026-12-15): цель `vtol::geom` (core/geom) до physics; полный набор операторов `Vec3` и макрос `VTOL_VEC3_FULL_OPS`; JSON без nlohmann.
