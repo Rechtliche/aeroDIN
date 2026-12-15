@@ -126,6 +126,29 @@ void testIntegration() {
     }
 }
 
+void testStation() {
+    VT_SECTION("Нагрузки на станции у борта (loadsAtStation)");
+    const double L = 100, sHalf = 1.5;
+    const int N = 37;
+    std::vector<LoadStrip> st;
+    for (int i = 0; i < N; ++i) st.push_back(strip(sHalf * i / N, sHalf * (i + 1) / N, 0.3, 0.25, {0, 0, L / 2 / N}));
+    const double w = L / 2 / sHalf;
+    for (double s0 : {0.0, 0.11, 0.4321, 1.2}) {
+        StationLoads a = loadsAtStation(st, {}, s0);
+        T::rel("равномерная: изгиб на станции " + std::to_string(s0) + " = w(s − s0)²/2", a.bending, w * std::pow(sHalf - s0, 2) / 2, 1e-9);
+        T::rel("равномерная: перерезывающая на станции = w(s − s0)", a.shear, w * (sHalf - s0), 1e-9);
+    }
+    HalfLoads h = integrateHalf(st, {}, {0.075, 0, 0});
+    StationLoads m = loadsAtStation(st, {}, h.s[5]);
+    T::rel("станция в середине полосы = значение integrateHalf", m.bending, h.bending[5], 1e-12);
+    PointLoad pm;
+    pm.s = 0.3; pm.point = {0.075, 0.3, 0}; pm.force = {0, 0, -5};
+    T::rel("точечная нагрузка внутри станции не учитывается", loadsAtStation(st, {pm}, 0.35).bending,
+           w * std::pow(sHalf - 0.35, 2) / 2, 1e-9);
+    T::rel("точечная нагрузка снаружи станции: −5·(0.3 − 0.2)", loadsAtStation(st, {pm}, 0.2).bending,
+           w * std::pow(sHalf - 0.2, 2) / 2 - 5 * 0.1, 1e-9);
+}
+
 void testVn() {
     VT_SECTION("Диаграмма V–n и порыв по Пратту (ручной расчёт)");
     // m 16.68 кг, S 0.95 м², c 0.322 м, a 5.0 1/рад, ρ 1.225, VC 25, VD 31.25 м/с EAS, CLmax 1.3, CLmin −0.6
@@ -142,19 +165,40 @@ void testVn() {
     T::rel("kg", k, 0.6781384, 1e-6);
     T::rel("Δn порыва при VC", dn, 4.595431, 1e-6);
     VnResult r = vnDiagram(in);
-    T::rel("n порыва + при VC", r.nGustCpos, 5.595431, 1e-6);
-    T::rel("n порыва − при VC", r.nGustCneg, -3.595431, 1e-6);
-    T::rel("n порыва + при VD (Ude/2)", r.nGustDpos, 3.872145, 1e-6);
-    T::rel("n порыва − при VD", r.nGustDneg, -1.872145, 1e-6);
+    T::rel("Пратт: n+ при VC без ограничения", r.prattCpos, 5.595431, 1e-6);
+    T::rel("Пратт: n− при VC без ограничения", r.prattCneg, -3.595431, 1e-6);
+    T::rel("Пратт: n+ при VD (Ude/2)", r.prattDpos, 3.872145, 1e-6);
+    T::rel("Пратт: n− при VD", r.prattDneg, -1.872145, 1e-6);
+    // ограничение линией сваливания: n ≤ (V/VS1)², n ≥ −(V/VS−)²
+    // при VC 25: (25/14.70523)² = 2.890256 < 5.595 — порыв упирается в CLmax; −(25/21.64551)² = −1.333964 > −3.595
+    // при VD 31.25: (31.25/14.70523)² = 4.516025 > 3.872 — не ограничен; −(31.25/21.64551)² = −2.084319 < −1.872 — не ограничен
+    T::rel("порыв + при VC ограничен CLmax: (VC/VS1)²", r.nGustCpos, 2.890256, 1e-6);
+    T::rel("порыв − при VC ограничен CLmin: −(VC/VS−)²", r.nGustCneg, -1.333964, 1e-6);
+    T::rel("порыв + при VD не ограничен", r.nGustDpos, 3.872145, 1e-6);
+    T::rel("порыв − при VD не ограничен", r.nGustDneg, -1.872145, 1e-6);
+    T::truth("признак «порыв упирается в CLmax»", r.gustStallLimited);
+    // VB: (V/VS1)² = 1 + k·V, k = 4.595431/25 = 0.1838172 → VB = VS1²·(k + √(k² + 4/VS1²))/2 = 44.59807
+    T::rel("VB — пересечение линии порыва с линией сваливания", r.VB, 44.59807, 1e-6);
     T::rel("VS1", r.VS1, 14.70523, 1e-6);
     T::rel("VA = VS1·√n+", r.VA, 28.66577, 1e-6);
+    T::rel("VA по CS-VLA 335(c) = min(VA, VC) = VC 25", r.VAdesign, 25, 1e-12);
     T::rel("VS−", r.VSneg, 21.64551, 1e-6);
     T::rel("VG", r.VG, 26.51023, 1e-6);
-    T::rel("расчётная n+ = max(манёвр, порыв)", r.nDesignPos, 5.595431, 1e-6);
-    T::rel("расчётная n− = min(манёвр, порыв)", r.nDesignNeg, -3.595431, 1e-6);
+    T::rel("расчётная n+ = max(3.8, 2.890, 3.872)", r.nDesignPos, 3.872145, 1e-6);
+    T::rel("расчётная n− = min(−1.5, −1.334, −1.872)", r.nDesignNeg, -1.872145, 1e-6);
     T::truth("кривая манёвра: начало (0, 0), точка (VD, 3.8)", r.maneuver.points.size() > 20 &&
                                                                   std::fabs(r.maneuver.points[25].x - 31.25) < 1e-12 &&
                                                                   std::fabs(r.maneuver.points[25].y - 3.8) < 1e-12);
+    T::rel("линия порыва vn_gust_pos при VC — по Пратту", r.gustPos.points[1].y, 5.595431, 1e-6);
+    {   // VC 50 > VB 44.6: порыв не ограничен; Δn = 0.1838172·50 = 9.19086; при VD 62.5: 2.872145·2 = 5.74429
+        VnInput h = in;
+        h.VC = 50; h.VD = 62.5;
+        VnResult q = vnDiagram(h);
+        T::rel("VC 50 > VB: n+ порыва = Пратт 10.19086", q.nGustCpos, 10.19086, 1e-6);
+        T::rel("VC 50: n− порыва ограничен CLmin −(50/21.64551)² = −5.335858", q.nGustCneg, -5.335858, 1e-6);
+        T::rel("VC 50: VA по 335(c) = VS1·√3.8", q.VAdesign, 28.66577, 1e-6);
+        T::rel("VC 50: расчётная n+ = 10.19086", q.nDesignPos, 10.19086, 1e-6);
+    }
     // высота 1000 м (ρ 1.11164): μg растёт, kg 0.692845, Δn(VC) 4.69509
     in.rho = 1.111642;
     T::rel("Δn порыва при VC на 1000 м", prattDeltaN(in, 25, 15.24), 4.695094, 1e-6);
@@ -288,7 +332,11 @@ void testSolver() {
     VnInput in;
     in.mass = 4.0; in.S = 0.5; in.meanChord = 0.25; in.CLalpha = a; in.rho = fc.atm.rho; in.VC = 20; in.VD = 25;
     in.CLmax = 1.2; in.CLmin = -0.8;
-    T::rel("n порыва при VC из решателя = 1 + Пратт", sc(pv, "vn_n_gust_VC_pos"), 1 + prattDeltaN(in, 20, 15.24), 1e-9);
+    T::rel("Пратт при VC из решателя = 1 + Δn", sc(pv, "vn_n_gust_VC_pos_pratt"), 1 + prattDeltaN(in, 20, 15.24), 1e-9);
+    T::rel("порыв при VC из решателя = min(Пратт, (VC/VS1)²)", sc(pv, "vn_n_gust_VC_pos"),
+           std::min(1 + prattDeltaN(in, 20, 15.24), std::pow(20 / sc(pv, "vn_VS1_EAS"), 2)), 1e-9);
+    T::rel("расчётная n+ из решателя = max(n+, порывы)", sc(pv, "vn_n_design_pos"),
+           std::max({3.8, sc(pv, "vn_n_gust_VC_pos"), sc(pv, "vn_n_gust_VD_pos")}), 1e-12);
     T::truth("линия vn_maneuver есть", [&] {
         for (const auto& l : pv.lines) if (l.name == "vn_maneuver") return true;
         return false;
@@ -297,14 +345,37 @@ void testSolver() {
     std::map<std::string, std::string> od = ov;
     od["n"] = "design";
     od["mode"] = "alpha";
-    // при VC 20 м/с n 7.55 требует CL 2.4 — недостижимо: статус NotConverged и предупреждение
-    PointResult pd0 = s->solvePoint(am, fc, od, sink);
-    T::truth("n = design при 20 м/с недостижима: NotConverged", pd0.status == Status::NotConverged);
+    // n больше CLmax-линии при этой скорости недостижимо: NotConverged
+    {
+        std::map<std::string, std::string> ox{{"vn", "0"}, {"n", "9"}, {"mode", "alpha"}};
+        PointResult px = s->solvePoint(am, fc, ox, sink);
+        T::truth("n 9 при 20 м/с (CL 2.9, вязкая поляра) недостижима: NotConverged", px.status == Status::NotConverged);
+    }
     FlightCondition f40 = fc;
     f40.airspeed = 40;  // та же V–n (VC задана опцией), нагрузки при 40 м/с: нужное CL 0.6
     PointResult pd = s->solvePoint(am, f40, od, sink);
-    T::rel("n = design: n = расчётная n+ V–n", sc(pd, "loads_n"), sc(pd, "vn_n_design_pos"), 3e-3);
+    // n = design — огибающая V–n при скорости точки; 40 м/с выше VD 25 — там действует точка порыва VD
+    T::rel("n = design при 40 м/с: n = огибающая V–n", sc(pd, "loads_n"), sc(pd, "loads_n_target"), 3e-3);
     T::truth("n = design при 40 м/с: Ok", pd.status == Status::Ok);
+    {
+        VnInput vi;
+        vi.mass = 4; vi.S = 0.5; vi.meanChord = 0.25; vi.CLalpha = sc(pv, "vn_CLalpha_per_rad"); vi.rho = fc.atm.rho;
+        vi.VC = 20; vi.VD = 25; vi.CLmax = 1.2; vi.CLmin = -0.8;
+        VnResult vr = vnDiagram(vi);
+        const double V40 = 40 * std::sqrt(fc.atm.rho / 1.225);
+        T::rel("огибающая при 40 м/с = max(n+, порыв VD) за VD → порыв VD", vnEnvelope(vi, vr, V40, true), vr.prattDpos, 1e-12);
+        // при 20 м/с (= VC) огибающая упирается в CLmax: (20/VS1)²
+        PointResult p20 = s->solvePoint(am, fc, od, sink);
+        T::rel("n = design при VC 20: цель = (VC/VS1)² (порыв упирается в CLmax)", sc(p20, "loads_n_target"),
+               std::pow(20 * std::sqrt(fc.atm.rho / 1.225) / vr.VS1, 2), 1e-9);
+        T::rel("n = design при VC 20: достигнута", sc(p20, "loads_n"), sc(p20, "loads_n_target"), 3e-3);
+        std::map<std::string, std::string> odn = od;
+        odn["n"] = "design-";
+        PointResult pneg = s->solvePoint(am, fc, odn, sink);
+        T::rel("n = design- при 20: цель = max(−(V/VS−)², min(n−, порыв−))", sc(pneg, "loads_n_target"),
+               vnEnvelope(vi, vr, 20 * std::sqrt(fc.atm.rho / 1.225), false), 1e-9);
+        T::rel("n = design- при 20: достигнута", sc(pneg, "loads_n"), sc(pneg, "loads_n_target"), 5e-3);
+    }
     // замечание при малом допуске
     std::map<std::string, std::string> ol = o;
     ol["massRelief"] = "auto";
@@ -313,6 +384,23 @@ void testSolver() {
     bool found = false;
     for (const auto& f : pl.findings) found = found || f.code == "root_bending_over_limit";
     T::truth("замечание root_bending_over_limit", found);
+    {   // масса внутри фюзеляжа у корня крыла (y 0.03 при полуширине 0.06) — не на крыле
+        Aircraft af = am;
+        Body f;
+        f.id = "fuselage";
+        for (double x : {0.0, 0.4, 0.9, 1.3}) {
+            BodyStation b;
+            b.x = x; b.halfWidth = 0.06; b.zTop = 0.06; b.zBottom = -0.06;
+            f.stations.push_back(b);
+        }
+        af.bodies.push_back(f);
+        af.masses.push_back(pointMass("АКБ в фюзеляже", 0.5, {0.56, 0.03, 0}));
+        PointResult pf = s->solvePoint(af, fc, {{"vn", "0"}, {"viscous", "0"}, {"n", "2"}, {"mode", "alpha"}, {"rootStation", "body"}}, sink);
+        T::rel("масса в фюзеляже не отнесена к крылу (на правой только 1 кг)", sc(pf, "loads_relief_mass_kg_wing"), 1.0, 1e-12);
+        T::near("масса в фюзеляже пропущена", sc(pf, "loads_masses_inside_fuselage_skipped"), 1, 0);
+        T::rel("rootStation=body: станция = полуширина фюзеляжа 0.06", sc(pf, "loads_station_s_m_wing"), 0.06, 1e-12);
+        T::truth("изгиб у борта меньше корневого", sc(pf, "loads_station_bending_Nm_wing") < sc(pf, "loads_root_bending_Nm_wing"));
+    }
     // ротор на крыле (rotorMounts): приращение корневого изгиба = x-компонента (r_втулки × F + M_втулки)
     VT_SECTION("Ротор на крыле и балансировка при n = 2");
     {
@@ -329,10 +417,15 @@ void testSolver() {
         FlightCondition fr = fc;
         fr.airspeed = 15;
         fr.rotors["lift"].rpm = 6000;
-        std::map<std::string, std::string> o0{{"vn", "0"}, {"viscous", "0"}, {"massRelief", "none"}, {"slipstream", "0"}};
+        std::map<std::string, std::string> o0{{"vn", "0"}, {"viscous", "0"}, {"massRelief", "none"}, {"slipstream", "0"},
+                                              {"rotorMounts", "none"}};
         PointResult p0 = s->solvePoint(ar, fr, o0, sink);
         o0["rotorMounts"] = "lift:wing";
         PointResult p1 = s->solvePoint(ar, fr, o0, sink);
+        o0.erase("rotorMounts");  // по умолчанию auto
+        PointResult pa1 = s->solvePoint(ar, fr, o0, sink);
+        T::rel("rotorMounts auto = явное lift:wing (изгиб)", sc(pa1, "loads_root_bending_Nm_wing"), sc(p1, "loads_root_bending_Nm_wing"), 1e-12);
+        T::near("auto: закреплён 1 ротор", sc(pa1, "loads_rotors_mounted"), 1, 0);
         T::truth("ротор посчитан", p1.rotors.size() == 1 && p1.rotors[0].thrust > 1);
         if (p1.rotors.size() == 1) {
             const Wrench& hw = p1.rotors[0].hubLoads;
@@ -345,8 +438,18 @@ void testSolver() {
                    F.z, 1e-6);
         }
         bool hint = false;
-        for (const auto& m : p0.messages) hint = hint || m.text.find("rotorMounts=lift:wing") != std::string::npos;
-        T::truth("подсказка: ротор у крыла не указан в rotorMounts", hint);
+        for (const auto& m : pa1.messages) hint = hint || m.text.find("lift:wing") != std::string::npos;
+        T::truth("auto: сообщение, какие роторы закреплены", hint);
+        // масса на штанге (между втулкой и крылом) и мотор rotor:lift относятся к правой половине
+        Aircraft ab = ar;
+        MassItem mot = pointMass("мотор", 0.2, r.hub);
+        mot.attachedTo = "rotor:lift";
+        ab.masses.push_back(mot);
+        ab.masses.push_back(pointMass("штанга", 0.1, {0.58, 0.6, 0.03}));   // на отрезке втулка → упругая ось крыла
+        ab.masses.push_back(pointMass("не на штанге", 0.1, {0.2, 0.3, 0.3}));
+        std::map<std::string, std::string> om{{"vn", "0"}, {"viscous", "0"}, {"slipstream", "0"}};
+        PointResult pm = s->solvePoint(ab, fr, om, sink);
+        T::rel("масса мотора и штанги — на правой половине (1 + 0.2 + 0.1 кг)", sc(pm, "loads_relief_mass_kg_wing"), 1.3, 1e-12);
     }
     {
         Aircraft ct = am;
@@ -415,6 +518,15 @@ void testProject() {
     o["massRelief"] = "auto";
     PointResult pr = s->solvePoint(ac, fc, o, sink);
     T::truth("проект: разгрузка массами уменьшает изгиб", sc(pr, "loads_root_bending_Nm_wing") < B);
+    T::near("проект: на крыле закреплены 2 передних ротора (auto), задний — нет", sc(pr, "loads_rotors_mounted"), 2, 0);
+    // моторы и винты rotor:front_* (проверка №4: 2.02 кг на половину) + массы на штанге
+    T::truth("проект: масса на половине ≥ 2.02 кг (роторы на крыле)", sc(pr, "loads_relief_mass_kg_wing") >= 2.02 - 1e-9);
+    T::rel("проект: масса на половинах одинакова", sc(pr, "loads_relief_mass_kg_wing_left"), sc(pr, "loads_relief_mass_kg_wing"), 1e-9);
+    o["rootStation"] = "body";
+    PointResult ps = s->solvePoint(ac, fc, o, sink);
+    T::truth("проект: изгиб у борта фюзеляжа меньше корневого", sc(ps, "loads_station_bending_Nm_wing") < sc(ps, "loads_root_bending_Nm_wing"));
+    std::printf("    у борта (s %.3f м): M = %.1f Н·м, расчётный %.1f Н·м\n", sc(ps, "loads_station_s_m_wing"),
+                sc(ps, "loads_station_bending_Nm_wing"), sc(ps, "loads_station_bending_ultimate_Nm_wing"));
     std::printf("    корень крыла: Q = %.1f Н, M = %.1f Н·м без разгрузки, %.1f Н·м с разгрузкой (масса на половине %.2f кг)\n",
                 Q, B, sc(pr, "loads_root_bending_Nm_wing"), sc(pr, "loads_relief_mass_kg_wing"));
     std::printf("    V–n: CLα %.3f, CLmax %.2f, VS1 %.1f, VA %.1f м/с, n порыва VC %.2f / %.2f, расчётная n+ %.2f\n",
@@ -424,6 +536,7 @@ void testProject() {
 
 int main() {
     testIntegration();
+    testStation();
     testVn();
     testSolver();
     testProject();

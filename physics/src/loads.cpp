@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <memory>
 #include <optional>
 #include <set>
@@ -95,6 +96,45 @@ HalfLoads integrateHalf(std::vector<LoadStrip> strips, const std::vector<PointLo
     return h;
 }
 
+StationLoads loadsAtStation(const std::vector<LoadStrip>& strips, const std::vector<PointLoad>& loads, double s0) {
+    StationLoads r;
+    r.s = s0;
+    if (strips.empty()) return r;
+    const LoadStrip* ax = &strips.front();
+    double best = 1e30;
+    for (const auto& l : strips) {
+        const double d = s0 < l.s - 0.5 * l.width ? l.s - 0.5 * l.width - s0 : (s0 > l.s + 0.5 * l.width ? s0 - l.s - 0.5 * l.width : 0);
+        if (d < best) { best = d; ax = &l; }
+    }
+    const Vec3 P = ax->axisPoint + ax->eSpan * (s0 - ax->s);
+    Vec3 V, M;
+    for (const auto& l : strips) {
+        const double e0 = l.s - 0.5 * l.width, e1 = l.s + 0.5 * l.width;
+        if (e1 <= s0) continue;
+        if (e0 >= s0) {
+            V += l.force;
+            M += (l.forcePoint - P).cross(l.force) + l.moment;
+        } else {
+            const double f = (e1 - s0) / l.width;
+            const Vec3 F = l.force * f;
+            const Vec3 pt = l.forcePoint + l.eSpan * (0.5 * (s0 + e1) - l.s);
+            V += F;
+            M += (pt - P).cross(F) + l.moment * f;
+        }
+    }
+    for (const auto& pl : loads)
+        if (pl.s > s0) {
+            V += pl.force;
+            M += (pl.point - P).cross(pl.force) + pl.moment;
+        }
+    r.shear = V.dot(ax->eNormal);
+    r.shearChord = V.dot(ax->eChord);
+    r.bending = M.dot(ax->eSpan.cross(ax->eNormal));
+    r.bendingInPlane = M.dot(ax->eNormal);
+    r.torsion = M.dot(ax->eNormal.cross(ax->eChord));
+    return r;
+}
+
 // ---------------------------------------------------------------------------------------------
 double prattDeltaN(const VnInput& in, double V, double Ude, double* muOut, double* kOut) {
     const double WS = in.mass * kG0 / in.S;
@@ -114,10 +154,22 @@ VnResult vnDiagram(const VnInput& in) {
     r.VG = r.VSneg * std::sqrt(std::fabs(in.nNeg));
     const double dC = prattDeltaN(in, in.VC, in.UdeC, &r.muG, &r.kG);
     const double dD = prattDeltaN(in, in.VD, in.UdeD);
-    r.nGustCpos = 1 + dC;
-    r.nGustCneg = 1 - dC;
-    r.nGustDpos = 1 + dD;
-    r.nGustDneg = 1 - dD;
+    r.prattCpos = 1 + dC;
+    r.prattCneg = 1 - dC;
+    r.prattDpos = 1 + dD;
+    r.prattDneg = 1 - dD;
+    auto stallPos = [&](double V) { return std::pow(V / r.VS1, 2); };
+    auto stallNeg = [&](double V) { return r.VSneg > 0 ? -std::pow(V / r.VSneg, 2) : -1e30; };
+    r.nGustCpos = std::min(r.prattCpos, stallPos(in.VC));
+    r.nGustDpos = std::min(r.prattDpos, stallPos(in.VD));
+    r.nGustCneg = std::max(r.prattCneg, stallNeg(in.VC));
+    r.nGustDneg = std::max(r.prattDneg, stallNeg(in.VD));
+    r.gustStallLimited = r.nGustCpos < r.prattCpos || r.nGustDpos < r.prattDpos || r.nGustCneg > r.prattCneg ||
+                         r.nGustDneg > r.prattDneg;
+    // VB: (V/VS1)² = 1 + k·V, k = Δn(VC)/VC
+    const double k = dC / in.VC, v2 = r.VS1 * r.VS1;
+    r.VB = v2 * (k + std::sqrt(k * k + 4 / v2)) / 2;
+    r.VAdesign = std::min(r.VA, in.VC);
     r.nDesignPos = std::max({in.nPos, r.nGustCpos, r.nGustDpos});
     r.nDesignNeg = std::min({in.nNeg, r.nGustCneg, r.nGustDneg});
     // манёвр: положительная кривая сваливания до VA, nPos до VD, вниз до 0, к nNeg при VC, nNeg до VG,
@@ -140,12 +192,25 @@ VnResult vnDiagram(const VnInput& in) {
     }
     for (const auto& p : r.maneuver.points) r.maneuver.scalar.push_back(p.y);
     r.gustPos.name = "vn_gust_pos";
-    r.gustPos.points = {{0, 1, 0}, {in.VC, r.nGustCpos, 0}, {in.VD, r.nGustDpos, 0}};
+    // линии порыва — по Пратту (как на диаграмме CS-VLA); ограничение CLmax видно по кривой манёвра
+    r.gustPos.points = {{0, 1, 0}, {in.VC, r.prattCpos, 0}, {in.VD, r.prattDpos, 0}};
     r.gustNeg.name = "vn_gust_neg";
-    r.gustNeg.points = {{0, 1, 0}, {in.VC, r.nGustCneg, 0}, {in.VD, r.nGustDneg, 0}};
+    r.gustNeg.points = {{0, 1, 0}, {in.VC, r.prattCneg, 0}, {in.VD, r.prattDneg, 0}};
     for (auto* pl : {&r.gustPos, &r.gustNeg})
         for (const auto& p : pl->points) pl->scalar.push_back(p.y);
     return r;
+}
+
+double vnEnvelope(const VnInput& in, const VnResult& r, double V, bool positive) {
+    // линия порыва: 0…VC — по Пратту с Ude(VC), VC…VD — линейно до точки VD
+    double g;
+    if (V <= in.VC) g = 1 + (r.prattCpos - 1) * V / in.VC;
+    else if (V <= in.VD) g = r.prattCpos + (r.prattDpos - r.prattCpos) * (V - in.VC) / (in.VD - in.VC);
+    else g = r.prattDpos;
+    if (positive) return std::min(std::pow(V / r.VS1, 2), std::max(V <= in.VD ? in.nPos : 0.0, g));
+    const double gn = 2 - g;  // симметрично относительно n = 1
+    const double stall = r.VSneg > 0 ? -std::pow(V / r.VSneg, 2) : -1e30;
+    return std::max(stall, std::min(V <= in.VD ? in.nNeg : 0.0, gn));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -219,7 +284,8 @@ public:
                 makeOption("n", "Перегрузка n", "", "пусто — точка как задана; число — подобрать режим под n; design / design- — по V–n"),
                 makeOption("mode", "Как получить n", "", "trim (балансировка, n > 0), alpha (подбор α при заданных рулях), point"),
                 makeOption("elasticAxis", "Упругая ось, доля хорды", "0.25", "ось кручения и точка моментов сечения"),
-                makeOption("rotorMounts", "Роторы на поверхностях", "", "rotorId:surfaceId через запятую; сторона по y втулки"),
+                makeOption("rotorMounts", "Роторы на поверхностях", "auto", "auto — по геометрии; none; или rotorId:surfaceId через запятую"),
+                makeOption("rootStation", "Станция у борта, м", "", "м от оси вдоль половины (изгиб у борта); body — по полуширине фюзеляжа у корневой хорды"),
                 makeOption("massRelief", "Разгрузка массами", "auto", "auto — массы в плане половины и surface:<id>; none — без разгрузки"),
                 makeOption("safetyFactor", "Коэффициент безопасности", "1.5", "расчётная = эксплуатационная × f (CS-VLA 303)"),
                 makeOption("maxRootBending_Nm", "Допустимый корневой изгиб, Н·м", "", "расчётный (×f); пусто — не проверять"),
@@ -273,6 +339,7 @@ private:
 
         // ---- V–n
         std::optional<VnResult> vn;
+        VnInput vnIn;
         const std::string nStr = optStr(o, "n", "");
         if (optNum(o, "vn", 1) != 0 || nStr.rfind("design", 0) == 0) {
             if (M <= 0) {
@@ -301,8 +368,10 @@ private:
                     }
                     if (std::isnan(clMax)) clMax = hi;
                     if (std::isnan(clMin)) clMin = lo;
-                    msg.push_back(makeMessage(Message::Level::Info, "loads: CLmax/CLmin по перебору α −20…24° (VLM + поляры); "
-                                                                    "закрылки и Re у срыва уточняйте опциями CLmax/CLmin"));
+                    msg.push_back(makeMessage(Message::Level::Warning,
+                                              "loads: CLmax/CLmin по перебору α −20…24° (VLM + поляры) без балансировки, рули 0. "
+                                              "У сбалансированного аппарата при нагрузке ГО вниз CLmax меньше, VS1 выше — "
+                                              "для расчётных нагрузок задайте CLmax/CLmin опциями (балансировка, продувка, полёт)"));
                 }
                 in.CLmax = clMax;
                 in.CLmin = clMin;
@@ -316,6 +385,7 @@ private:
                     msg.push_back(makeMessage(Message::Level::Warning, "loads: V–n не строится — CLα, CLmax или VC не положительны"));
                 } else {
                     vn = vnDiagram(in);
+                    vnIn = in;
                     auto& sc = pr.scalars;
                     sc["vn_CLalpha_per_rad"] = in.CLalpha;
                     sc["vn_CLmax"] = in.CLmax;
@@ -326,6 +396,12 @@ private:
                     sc["vn_VD_EAS"] = in.VD;
                     sc["vn_mu_g"] = vn->muG;
                     sc["vn_k_g"] = vn->kG;
+                    sc["vn_VA_design_EAS"] = vn->VAdesign;
+                    sc["vn_VB_EAS"] = vn->VB;
+                    sc["vn_n_gust_VC_pos_pratt"] = vn->prattCpos;
+                    sc["vn_n_gust_VC_neg_pratt"] = vn->prattCneg;
+                    sc["vn_n_gust_VD_pos_pratt"] = vn->prattDpos;
+                    sc["vn_n_gust_VD_neg_pratt"] = vn->prattDneg;
                     sc["vn_n_gust_VC_pos"] = vn->nGustCpos;
                     sc["vn_n_gust_VC_neg"] = vn->nGustCneg;
                     sc["vn_n_gust_VD_pos"] = vn->nGustDpos;
@@ -335,10 +411,27 @@ private:
                     pr.lines.push_back(vn->maneuver);
                     pr.lines.push_back(vn->gustPos);
                     pr.lines.push_back(vn->gustNeg);
+                    char buf[400];
+                    if (vn->gustStallLimited) {
+                        std::snprintf(buf, sizeof buf,
+                                      "loads: порыв упирается в CLmax/CLmin — n порыва ограничен линией сваливания "
+                                      "(при VC %.1f м/с: по Пратту %.2f, предел CLmax %.2f); VB = %.1f м/с EAS. "
+                                      "Расчётная точка — CLmax при этой скорости",
+                                      in.VC, vn->prattCpos, vn->nGustCpos, vn->VB);
+                        msg.push_back(makeMessage(Message::Level::Info, buf));
+                    }
+                    if (in.VC < vn->VA) {
+                        std::snprintf(buf, sizeof buf,
+                                      "loads: VC %.1f м/с ниже VS1·√n+ = %.1f м/с — по CS-VLA 335(c) VA = VC; "
+                                      "при VC манёвр ограничен CLmax (n = %.2f), n+ %.2f достигается от %.1f м/с",
+                                      in.VC, vn->VA, std::pow(in.VC / vn->VS1, 2), in.nPos, vn->VA);
+                        msg.push_back(makeMessage(Message::Level::Warning, buf));
+                    }
                     if (vn->nGustCpos > in.nPos)
                         pr.findings.push_back(makeFinding(
                             DesignFinding::Severity::Warning, "gust_exceeds_maneuver", "structure",
-                            "Перегрузка от порыва при VC больше манёвренной: расчётный случай — порыв", "aircraft",
+                            "Перегрузка от порыва при VC (с ограничением CLmax) больше манёвренной: расчётный случай — порыв",
+                            "aircraft",
                             vn->nGustCpos, in.nPos, "", "конструкцию считать на n порыва; снизить VC или поднять нагрузку на крыло"));
                 }
             }
@@ -348,8 +441,16 @@ private:
         // ---- рабочая точка
         FlightCondition fc = fcIn;
         double nTarget = std::nan("");
-        if (nStr == "design" && vn) nTarget = vn->nDesignPos;
-        else if (nStr == "design-" && vn) nTarget = vn->nDesignNeg;
+        // design — огибающая V–n при скорости точки (EAS): не выше линии сваливания при этой скорости
+        const double Veas = fcIn.airspeed * std::sqrt(fcIn.atm.rho / kRho0);
+        if ((nStr == "design" || nStr == "design-") && vn) {
+            nTarget = vnEnvelope(vnIn, *vn, Veas, nStr == "design");
+            char b[300];
+            std::snprintf(b, sizeof b, "loads: n = %s при %.1f м/с EAS — огибающая V–n %.3f (вся диаграмма: %.3f … %.3f)",
+                          nStr.c_str(), Veas, nTarget, vn->nDesignNeg, vn->nDesignPos);
+            msg.push_back(makeMessage(Message::Level::Info, b));
+            pr.scalars["loads_n_target"] = nTarget;
+        }
         else if (!nStr.empty() && nStr.rfind("design", 0) != 0) nTarget = std::stod(nStr);
         else if (!nStr.empty()) throw std::runtime_error("n = " + nStr + ": нет диаграммы V–n");
         std::string mode = optStr(o, "mode", "");
@@ -499,42 +600,111 @@ private:
                                                       " % (струи винтов: направление сопротивления полос взято по набегающему потоку)"));
         }
 
-        // ---- роторы на поверхностях
+        // ---- роторы на поверхностях: rotorMounts = auto (по геометрии) | none | rotorId:surfaceId,...
         const Vec3 Fext = ev.pr.total.force;
-        std::set<std::string> mountedRotors;
-        {
-            std::stringstream ss(optStr(o, "rotorMounts", ""));
+        struct Mount { Half* half = nullptr; Vec3 hub, pivot, onSurface; };
+        std::map<std::string, Mount> mounts;
+        auto stripAt = [](const Half& h, double s) -> const LoadStrip* {
+            const LoadStrip* best = nullptr;
+            for (const auto& l : h.ls)
+                if (std::fabs(s - l.s) <= 0.5 * l.width + 1e-9) best = &l;
+            return best;
+        };
+        auto hubOf = [&](const Rotor& rot) {
+            for (const auto& r : ev.rotors)
+                if (r.id == rot.id) return r.pose.hub;
+            return rot.hub;
+        };
+        auto addMount = [&](const Rotor& rot, Half* h) {
+            Mount m;
+            m.half = h;
+            m.hub = hubOf(rot);
+            m.pivot = rot.tiltPivot;
+            const double s = std::max(spanOf(*h, rot.tiltPivot), 0.0);
+            const LoadStrip* l = stripAt(*h, s);
+            m.onSurface = l ? l->axisPoint + l->eSpan * (s - l->s) : h->rootPoint + h->rootAx.eSpan * s;
+            mounts[rot.id] = m;
+        };
+        const std::string mountOpt = optStr(o, "rotorMounts", "auto");
+        if (mountOpt == "auto") {
+            std::string list;
+            for (const auto& rot : ac.rotors)
+                for (auto& [k, h] : halves) {
+                    const Vec3& pv = rot.tiltPivot;
+                    if ((h.side > 0 && pv.y < 1e-3 && h.rootAx.eSpan.y > 0.3) || (h.side < 0 && pv.y > -1e-3)) continue;
+                    const double s = spanOf(h, pv);
+                    if (s <= 0.02) continue;
+                    const LoadStrip* l = stripAt(h, s);
+                    if (!l) continue;
+                    const Vec3 d = pv - (l->axisPoint + l->eSpan * (s - l->s));
+                    const double xc = d.dot(l->eChord) / l->chord;
+                    if (std::fabs(xc) <= 3.0 && std::fabs(d.dot(l->eNormal)) <= 0.5 * l->chord) {
+                        addMount(rot, &h);
+                        list += (list.empty() ? "" : ", ") + rot.id + ":" + h.key;
+                        break;
+                    }
+                }
+            if (!list.empty())
+                msg.push_back(makeMessage(Message::Level::Info,
+                                          "loads: роторы на поверхностях определены по геометрии (ось поворота в плане половины, "
+                                          "до 3 хорд от упругой оси): " + list + ". Другое крепление — опция rotorMounts"));
+        } else if (mountOpt != "none") {
+            std::stringstream ss(mountOpt);
             for (std::string t; std::getline(ss, t, ',');) {
                 if (t.empty()) continue;
                 const auto c = t.find(':');
-                if (c == std::string::npos) throw std::runtime_error("rotorMounts: ожидалось rotorId:surfaceId, получено " + t);
+                if (c == std::string::npos) throw std::runtime_error("rotorMounts: ожидалось rotorId:surfaceId, auto или none, получено " + t);
                 const std::string rid = t.substr(0, c), sid = t.substr(c + 1);
-                const RotorEval* re = nullptr;
-                for (const auto& r : ev.rotors)
-                    if (r.id == rid) re = &r;
                 const Rotor* rot = nullptr;
                 for (const auto& r : ac.rotors)
                     if (r.id == rid) rot = &r;
                 if (!rot) throw std::runtime_error("rotorMounts: нет ротора " + rid);
-                const Vec3 hub = re ? re->pose.hub : rot->hub;
                 Half* h = halfFor(sid, rot->tiltPivot.y);
                 if (!h) throw std::runtime_error("rotorMounts: нет поверхности " + sid);
-                mountedRotors.insert(rid);
-                if (re && re->active) {
-                    PointLoad pl;
-                    pl.name = "rotor:" + rid;
-                    pl.point = hub;
-                    pl.force = re->result.hubLoads.force;
-                    pl.moment = re->result.hubLoads.moment - (hub - ev.ref).cross(pl.force);
-                    pl.s = std::max(spanOf(*h, hub), 0.0);
-                    h->pl.push_back(pl);
-                }
+                addMount(*rot, h);
             }
         }
+        for (const auto& [rid, m] : mounts) {
+            for (const auto& re : ev.rotors) {
+                if (re.id != rid || !re.active) continue;
+                PointLoad pl;
+                pl.name = "rotor:" + rid;
+                pl.point = m.hub;
+                pl.force = re.result.hubLoads.force;
+                pl.moment = re.result.hubLoads.moment - (m.hub - re.result.hubLoads.ref).cross(pl.force);
+                pl.s = std::max(spanOf(*m.half, m.hub), 0.0);
+                m.half->pl.push_back(pl);
+            }
+        }
+        pr.scalars["loads_rotors_mounted"] = static_cast<double>(mounts.size());
 
         // ---- разгрузка массами
         const std::string relief = optStr(o, "massRelief", "auto");
         if (relief != "auto" && relief != "none") throw std::runtime_error("massRelief = " + relief + ": ожидалось auto или none");
+        // тела по оси аппарата (фюзеляж): масса внутри них не относится к крылу
+        auto insideCenterBody = [&](const Vec3& r) {
+            for (const Body& b : ac.bodies) {
+                if (!b.tiltWithRotor.empty() || b.tilt || b.mirrorY || std::fabs(b.origin.y) > 1e-3 || b.stations.size() < 2) continue;
+                const double x = r.x - b.origin.x;
+                for (std::size_t i = 0; i + 1 < b.stations.size(); ++i) {
+                    const auto &A = b.stations[i], &B = b.stations[i + 1];
+                    if (x < std::min(A.x, B.x) || x > std::max(A.x, B.x)) continue;
+                    const double t = std::fabs(B.x - A.x) > 1e-12 ? (x - A.x) / (B.x - A.x) : 0;
+                    const double hw = A.halfWidth + (B.halfWidth - A.halfWidth) * t;
+                    const double zt = A.zTop + (B.zTop - A.zTop) * t + b.origin.z;
+                    const double zb = A.zBottom + (B.zBottom - A.zBottom) * t + b.origin.z;
+                    if (std::fabs(r.y - b.origin.y) <= hw && r.z <= zt && r.z >= zb) return true;
+                }
+            }
+            return false;
+        };
+        auto distToSegment = [](const Vec3& p, const Vec3& a, const Vec3& b) {
+            const Vec3 ab = b - a;
+            const double L2 = ab.dot(ab);
+            const double t = L2 > 0 ? clampd((p - a).dot(ab) / L2, 0.0, 1.0) : 0.0;
+            return (p - (a + ab * t)).norm();
+        };
+        int inBody = 0;
         if (relief == "auto" && M > 0 && !ac.masses.empty()) {
             Aircraft one = ac;
             for (const MassItem& it : ac.masses) {
@@ -543,19 +713,11 @@ private:
                 if (mi.mass <= 0) continue;
                 const Vec3 f = Fext * (-mi.mass / M);
                 const Vec3 r = mi.cg;
-                // 1) на роторе, закреплённом на поверхности
-                std::string rid;
-                if (it.attachedTo.rfind("rotor:", 0) == 0) rid = it.attachedTo.substr(6);
                 Half* target = nullptr;
-                if (!rid.empty() && mountedRotors.count(rid)) {
-                    std::stringstream ss(optStr(o, "rotorMounts", ""));
-                    for (std::string t; std::getline(ss, t, ',');)
-                        if (t.rfind(rid + ":", 0) == 0) {
-                            const Rotor* rot = nullptr;
-                            for (const auto& x : ac.rotors)
-                                if (x.id == rid) rot = &x;
-                            target = halfFor(t.substr(rid.size() + 1), rot ? rot->tiltPivot.y : r.y);
-                        }
+                // 1) на роторе, закреплённом на поверхности
+                if (it.attachedTo.rfind("rotor:", 0) == 0) {
+                    auto m = mounts.find(it.attachedTo.substr(6));
+                    if (m != mounts.end()) target = m->second.half;
                 }
                 // 2) surface:<id> на плоскости симметрии — распределить по площади полос обеих половин
                 if (!target && it.attachedTo.rfind("surface:", 0) == 0 && std::fabs(r.y) < 0.02 * std::max(bspan, 0.1)) {
@@ -580,15 +742,27 @@ private:
                         continue;
                     }
                 }
-                // 3) масса в плане половины поверхности
-                if (!target) {
+                // 3) на штанге закреплённого ротора: у отрезков втулка → крепление и ось поворота → крепление
+                if (!target && it.attachedTo.empty())
+                    for (auto& [rid, m] : mounts) {
+                        const LoadStrip* l = stripAt(*m.half, std::max(spanOf(*m.half, m.onSurface), 0.0));
+                        const double tol = std::max(0.05, 0.15 * (l ? l->chord : 0.0));
+                        if (std::min(distToSegment(r, m.hub, m.onSurface), distToSegment(r, m.pivot, m.onSurface)) <= tol) {
+                            target = m.half;
+                            break;
+                        }
+                    }
+                // 4) масса в плане половины поверхности (не внутри фюзеляжа и без привязки к другим узлам)
+                if (!target && (it.attachedTo.empty() || it.attachedTo.rfind("surface:", 0) == 0)) {
+                    if (insideCenterBody(r)) {
+                        if (std::fabs(r.y) > 1e-3) ++inBody;   // вне плоскости симметрии — кандидат на крыло, но в фюзеляже
+                        continue;
+                    }
                     for (auto& [k, h] : halves) {
                         if (h.side > 0 && h.ls.front().eSpan.y > 0.3 && r.y < 1e-3) continue;   // правая — только y > 0
                         if (h.side < 0 && r.y > -1e-3) continue;
-                        const double s = spanOf(h, r);
-                        const LoadStrip* best = nullptr;
-                        for (const auto& l : h.ls)
-                            if (std::fabs(s - l.s) <= 0.5 * l.width + 1e-9) best = &l;
+                        if (it.attachedTo.rfind("surface:", 0) == 0 && it.attachedTo.substr(8) != h.surfaceId) continue;
+                        const LoadStrip* best = stripAt(h, spanOf(h, r));
                         if (!best) continue;
                         const Vec3 d = r - best->axisPoint;
                         const double xc = d.dot(best->eChord) / best->chord + xea;
@@ -606,6 +780,7 @@ private:
                 target->massKg += mi.mass;
             }
         }
+        pr.scalars["loads_masses_inside_fuselage_skipped"] = inBody;
 
         // ---- интегрирование и выход
         // n — по нормали к траектории (CS-VLA 321), n_z — по оси z аппарата (геометрии)
@@ -613,9 +788,41 @@ private:
         pr.scalars["loads_nz"] = M > 0 ? Fext.z / (M * kG0) : std::nan("");
         pr.scalars["loads_mass_kg"] = M;
         const double maxRootB = optNum(o, "maxRootBending_Nm", 0);
+        // станция у борта: число (м от оси вдоль половины) или body — наибольшая полуширина тел по оси аппарата
+        // в пределах корневой хорды поверхности
+        const std::string rsOpt = optStr(o, "rootStation", "");
+        auto bodySide = [&](const Half& h) {
+            double hw = 0;
+            const double x0 = h.rootAx.axisPoint.x - xea * h.rootAx.chord - 0.05, x1 = x0 + h.rootAx.chord + 0.1;
+            for (const Body& b : ac.bodies) {
+                if (!b.tiltWithRotor.empty() || b.tilt || b.mirrorY || std::fabs(b.origin.y) > 1e-3) continue;
+                for (int k = 0; k <= 20; ++k) {   // полуширина по интерполяции станций на корневой хорде
+                    const double x = x0 + (x1 - x0) * k / 20.0 - b.origin.x;
+                    for (std::size_t i = 0; i + 1 < b.stations.size(); ++i) {
+                        const auto &A = b.stations[i], &B = b.stations[i + 1];
+                        if (x < std::min(A.x, B.x) || x > std::max(A.x, B.x)) continue;
+                        const double t = std::fabs(B.x - A.x) > 1e-12 ? (x - A.x) / (B.x - A.x) : 0;
+                        hw = std::max(hw, A.halfWidth + (B.halfWidth - A.halfWidth) * t);
+                    }
+                }
+            }
+            return hw;
+        };
         for (const std::string& key : order) {
             Half& h = halves[key];
             HalfLoads hl = integrateHalf(h.ls, h.pl, h.rootPoint);
+            if (!rsOpt.empty()) {
+                const double s0 = rsOpt == "body" ? bodySide(h) : std::stod(rsOpt);
+                if (s0 > 0) {
+                    StationLoads st = loadsAtStation(h.ls, h.pl, s0);
+                    const std::string ks = keySafe(key);
+                    pr.scalars["loads_station_s_m_" + ks] = s0;
+                    pr.scalars["loads_station_shear_N_" + ks] = st.shear;
+                    pr.scalars["loads_station_bending_Nm_" + ks] = st.bending;
+                    pr.scalars["loads_station_torsion_Nm_" + ks] = st.torsion;
+                    pr.scalars["loads_station_bending_ultimate_Nm_" + ks] = sf * st.bending;
+                }
+            }
             // в SpanLoad — в порядке полос модели (порядок y из evaluateAircraft)
             for (auto& L : pr.spanLoads) {
                 if (L.surfaceId != key) continue;
@@ -669,25 +876,6 @@ private:
                     "Расчётный изгибающий момент в корне больше допустимого", "surface:" + h.surfaceId,
                     std::fabs(sf * hl.rootBending), maxRootB, "Н·м",
                     "усилить лонжерон у корня, снизить перегрузку (VC, n) или разгрузить крыло массами на размахе"));
-        }
-        // ротор вблизи поверхности, но не указан в rotorMounts
-        for (const auto& r : ac.rotors) {
-            if (mountedRotors.count(r.id)) continue;
-            bool hinted = false;
-            for (auto& [k, h] : halves) {
-                if (hinted) break;
-                const double s = spanOf(h, r.tiltPivot);
-                if (s <= 0.02 || (h.side > 0 && r.tiltPivot.y < 0) || (h.side < 0 && r.tiltPivot.y > 0)) continue;
-                for (const auto& l : h.ls)
-                    if (std::fabs(s - l.s) <= 0.5 * l.width && std::fabs((r.tiltPivot - l.axisPoint).dot(l.eNormal)) < 0.5 * l.chord) {
-                        pr.messages.push_back(makeMessage(Message::Level::Info,
-                                                          "loads: ротор " + r.id + " у поверхности " + h.surfaceId +
-                                                              " — если он крепится к ней, укажите rotorMounts=" + r.id + ":" +
-                                                              h.surfaceId));
-                        hinted = true;
-                        break;
-                    }
-            }
         }
     }
 };

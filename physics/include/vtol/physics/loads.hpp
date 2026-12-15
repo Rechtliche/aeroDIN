@@ -64,6 +64,11 @@ struct HalfLoads {
 // rootPoint — точка упругой оси в корне; оси корня — у полосы с наименьшим s.
 HalfLoads integrateHalf(std::vector<LoadStrip> strips, const std::vector<PointLoad>& loads, const Vec3& rootPoint);
 
+// Нагрузки на произвольной станции s0 (например, у борта фюзеляжа): полосы, пересекающие s0, берутся
+// своей внешней частью (равномерная нагрузка), точечные — при s > s0. Оси — у полосы, содержащей s0.
+struct StationLoads { double s = 0, shear = 0, shearChord = 0, bending = 0, bendingInPlane = 0, torsion = 0; };
+StationLoads loadsAtStation(const std::vector<LoadStrip>& strips, const std::vector<PointLoad>& loads, double s0);
+
 // ---- диаграмма V–n (CS-VLA 333–341, ASTM F2245 §4.3): манёвр и порыв по формуле Пратта ----
 struct VnInput {
     double mass = 0;          // кг
@@ -76,16 +81,26 @@ struct VnInput {
     double nPos = 3.8, nNeg = -1.5;   // предельные манёвренные (CS-VLA 337)
     double UdeC = 15.24, UdeD = 7.62; // м/с, EAS
 };
+// Порыв ограничен линией сваливания: квазистатически крыло не создаёт n больше (V/VS1)² (CLmax) и меньше
+// −(V/VS−)² (CLmin). Если ограничение сработало, порыв «упирается в CLmax» — расчётная точка на линии
+// сваливания при этой скорости; VB — скорость, где линия порыва VC пересекает линию сваливания.
 struct VnResult {
-    double VS1 = 0, VA = 0, VSneg = 0, VG = 0;  // EAS
+    double VS1 = 0, VA = 0, VSneg = 0, VG = 0;  // EAS; VA = VS1·√n+
+    double VAdesign = 0;                         // CS-VLA 335(c): min(VS1·√n+, VC)
+    double VB = 0;                               // пересечение линии порыва Ude(VC) с линией сваливания
     double muG = 0, kG = 0;
-    double nGustCpos = 0, nGustCneg = 0, nGustDpos = 0, nGustDneg = 0;
-    double nDesignPos = 0, nDesignNeg = 0;      // огибающая: max/min манёвра и порыва
+    double nGustCpos = 0, nGustCneg = 0, nGustDpos = 0, nGustDneg = 0;  // с ограничением CLmax/CLmin
+    double prattCpos = 0, prattCneg = 0, prattDpos = 0, prattDneg = 0;  // по Пратту без ограничения
+    bool gustStallLimited = false;               // хоть одна точка порыва ограничена линией сваливания
+    double nDesignPos = 0, nDesignNeg = 0;      // огибающая: max/min манёвра и порыва (с ограничением)
     Polyline maneuver, gustPos, gustNeg;        // точки (V_EAS, n, 0)
 };
 // Приращение перегрузки от порыва Ude при скорости V (EAS): Δn = kG·ρ0·Ude·V·a / (2·W/S).
 double prattDeltaN(const VnInput& in, double V, double Ude, double* muG = nullptr, double* kG = nullptr);
 VnResult vnDiagram(const VnInput& in);
+// Огибающая V–n при скорости V (EAS): положительная — min((V/VS1)², max(n+, порыв(V))), отрицательная —
+// max(−(V/VS−)², min(n−, порыв−(V))); порыв(V) — линия Пратта 0…VC…VD (Ude при VC, Ude/2 при VD).
+double vnEnvelope(const VnInput& in, const VnResult& r, double V, bool positive);
 
 void registerLoads(SolverRegistry& reg);
 
