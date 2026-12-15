@@ -479,6 +479,7 @@ PointResult solveStub(const Aircraft& ac, const FlightCondition& fc, const RunCa
             k.Cl = -0.06 * beta + 0.0045 * ail - 0.4 * fc.omega.x * b / (2 * V);
             k.Cm = 0.06 - 0.124 * CLa * ae - 0.012 * rv - 12 * fc.omega.y * c / (2 * V);
             k.Cn = 0.05 * beta - 0.0006 * ail - 0.1 * fc.omega.z * b / (2 * V);
+            k.filled = 0xFF;  // v0.4: все восемь коэффициентов посчитаны
             Vec3 d{std::cos(a), 0, std::sin(a)}, l{-std::sin(a), 0, std::cos(a)};
             pr.total.ref = ac.refPoint;
             pr.total.force = (d * k.CD + l * k.CL + Vec3{0, k.CY, 0}) * (q * S);
@@ -692,9 +693,9 @@ public:
         return {
             {"panel2d", "Профиль 2D (панельный + ПС)", "заглушка: тонкий профиль + эмпирика",
              CapAirfoil2D | CapViscous, "stub",
-             {O{"airfoil", "Профиль", "NACA 4412", "имя NACA или файл .dat"}, O{"re", "Re (через запятую)", "200000,300000,500000", ""},
-              O{"mach", "Mach", "0", ""}, O{"ncrit", "N крит.", "9", "e^N"}, O{"alphaFrom", "α от, °", "-6", ""},
-              O{"alphaTo", "α до, °", "18", ""}, O{"alphaStep", "шаг α, °", "0.5", ""}, O{"cpAlpha", "Cp при α, °", "4", ""}}},
+             {O{"airfoil", "Профиль", "NACA 4412", "имя NACA"}, O{"surface", "Поверхность", "", "id, вместо airfoil"},
+              O{"section", "Сечение", "0", "индекс"}, O{"Re", "Re", "300000", ""}, O{"Mach", "Mach", "0", ""},
+              O{"nCrit", "N крит.", "9", "e^N"}, O{"viscous", "Вязкость", "1", "0/1"}}},
             {"llt", "Несущая линия (LLT)", "заглушка", CapSurface3D | CapViscous | CapLoads, "stub", {}},
             {"vlm", "Вихревая решётка (VLM)", "заглушка", CapSurface3D | CapDerivatives | CapFieldOutput | CapLoads, "stub",
              {O{"derivatives", "Производные устойчивости", "1", "1 = считать"}, O{"nChord", "Панелей по хорде", "8", ""},
@@ -856,34 +857,48 @@ private:
             if (sw.param == Sweep::Param::Geometry)
                 res.messages.push_back({Message::Level::Warning, "Серия по геометрии («" + sw.target + "»): заглушка геометрию не меняет"});
         if (rc.solverId == "panel2d") {
-            PointResult pr;
-            pr.condition = rc.base;
-            Airfoil af;
-            af.name = rc.options.count("airfoil") ? rc.options.at("airfoil") : "NACA 4412";
-            std::vector<double> reList;
-            for (auto& s : QString::fromStdString(rc.options.count("re") ? rc.options.at("re") : "300000").split(',', Qt::SkipEmptyParts))
-                reList.push_back(s.trimmed().toDouble());
-            const double a0 = opt(rc.options, "alphaFrom", -6), a1 = opt(rc.options, "alphaTo", 18);
-            const double da = std::max(0.05, opt(rc.options, "alphaStep", 0.5)), cpA = opt(rc.options, "cpAlpha", 4);
-            for (size_t k = 0; k < reList.size(); ++k) {
-                Polar pol;
-                pol.airfoil = af.name;
-                pol.Re = reList[k];
-                pol.Mach = opt(rc.options, "mach", 0);
-                pol.nCrit = opt(rc.options, "ncrit", 9);
-                for (double a = a0; a <= a1 + 1e-9; a += da) pol.points.push_back(airfoilPoint(af.name, a, pol.Re));
-                const double cl = airfoilPoint(af.name, cpA, pol.Re).cl;
-                auto xy = nacaCoords(af.name, 60);
-                size_t le = 0;
-                for (size_t i = 0; i < xy.size(); ++i) if (xy[i][0] < xy[le][0]) le = i;
-                for (size_t i = 0; i < xy.size(); ++i) { pol.cpX.push_back(xy[i][0]); pol.cp.push_back(stubCp(xy[i][0], i <= le, cl)); }
-                pr.polars.push_back(pol);
-                if (ev && ev->onProgress) ev->onProgress(id, double(k + 1) / reList.size(), "Re = " + std::to_string(int(pol.Re)));
-                std::this_thread::sleep_for(std::chrono::milliseconds(60));
-                if (cancel->load()) { res.status = Status::Cancelled; break; }
+            // v0.4: одна поляра = Sweep по alpha; Re, Mach, nCrit, viscous; профиль — airfoil или surface + section.
+            std::string afName = rc.options.count("airfoil") ? rc.options.at("airfoil") : "";
+            if (afName.empty() && rc.options.count("surface")) {
+                const int sec = int(opt(rc.options, "section", 0));
+                for (const auto& sf : ac.surfaces)
+                    if (sf.id == rc.options.at("surface") && sec >= 0 && sec < int(sf.sections.size()))
+                        afName = sf.sections[size_t(sec)].airfoil.name;
             }
-            if (ev && ev->onPoint) ev->onPoint(id, pr);
-            res.points.push_back(std::move(pr));
+            if (afName.empty()) afName = "NACA 4412";
+            const double Re = opt(rc.options, "Re", 300000);
+            auto conds = expand(rc);
+            auto xy = nacaCoords(afName, 60);
+            size_t le = 0;
+            for (size_t i = 0; i < xy.size(); ++i) if (xy[i][0] < xy[le][0]) le = i;
+            for (size_t i = 0; i < conds.size(); ++i) {
+                if (cancel->load()) { res.status = Status::Cancelled; break; }
+                PointResult pr;
+                pr.condition = conds[i];
+                Polar pol;
+                pol.airfoil = afName;
+                pol.Re = Re;
+                pol.Mach = opt(rc.options, "Mach", 0);
+                pol.nCrit = opt(rc.options, "nCrit", 9);
+                const PolarPoint pp = airfoilPoint(afName, conds[i].alphaDeg, Re);
+                pol.points.push_back(pp);
+                pr.polars.push_back(pol);
+                pr.coeffs.CL = pp.cl;
+                pr.coeffs.CD = pp.cd;
+                pr.coeffs.Cm = pp.cm;
+                pr.coeffs.filled = Coefficients::kCL | Coefficients::kCD | Coefficients::kCm;
+                Polyline cp;
+                cp.name = "Cp";
+                for (size_t j = 0; j < xy.size(); ++j) {
+                    cp.points.push_back({xy[j][0], xy[j][1], 0});
+                    cp.scalar.push_back(stubCp(xy[j][0], j <= le, pp.cl));
+                }
+                pr.lines.push_back(std::move(cp));
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                if (ev && ev->onPoint) ev->onPoint(id, pr);
+                if (ev && ev->onProgress) ev->onProgress(id, double(i + 1) / conds.size(), "α = " + std::to_string(conds[i].alphaDeg));
+                res.points.push_back(std::move(pr));
+            }
         } else {
             auto conds = expand(rc);
             for (size_t i = 0; i < conds.size(); ++i) {

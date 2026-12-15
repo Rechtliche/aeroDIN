@@ -29,7 +29,11 @@ std::vector<std::pair<QString, double>> pointVariables(const PointResult& p);
 using VarRows = std::vector<std::vector<std::pair<QString, double>>>;
 // Имена величин для таблицы и осей в порядке появления. Пустое поле = «не считалось» (контракт, п. 4):
 // величина, равная нулю во всех точках, скрывается (кроме α, β, V), если showZeros = false.
-QStringList shownVariables(const VarRows& rows, bool showZeros);
+// computed — величины, которые решатель явно отметил посчитанными (Coefficients.filled, v0.4):
+// они показываются и при нуле во всех точках.
+QStringList shownVariables(const VarRows& rows, bool showZeros, const QStringList& computed = {});
+// Коэффициенты, отмеченные посчитанными (пусто, если решатель до v0.4: filled == 0).
+QStringList computedVariables(const PointResult& p);
 
 class ResultsPage : public QWidget {
     Q_OBJECT
