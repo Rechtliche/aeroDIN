@@ -703,7 +703,7 @@ TEST(engine_async_cancel_events) {
     ev.onProgress = [&](JobId, double f, const std::string&) {
         ++progress;
         std::lock_guard lk(mu);
-        if (f < 0 || f > 1) monotone = false;
+        if (f < 0 || f > 1 || f < lastFrac) monotone = false;   // в [0, 1] и не убывает
         lastFrac = f;
     };
     ev.onFinished = [&](JobId, const CaseResult& r) {
@@ -734,7 +734,7 @@ TEST(engine_async_cancel_events) {
     CHECK(monotone);
     // второй запуск после отмены, до конца
     rc.sweeps = {{Sweep::Param::Alpha, "", 0, 3, 1}};
-    finished = false;
+    { std::lock_guard lk(mu); finished = false; lastFrac = 0; }   // новое задание — прогресс снова с 0
     JobId id2 = eng->run(ac, rc, ev);
     CHECK(id2 != id);
     {
@@ -745,6 +745,21 @@ TEST(engine_async_cancel_events) {
     CHECK(fin.status == Status::Ok);
     CHECK(fin.points.size() == 4);
     CHECK_NEAR(lastFrac, 1.0, 1e-12);
+    CHECK(monotone);
+    // Гонка прогресса (проверка: 0.75 после 1.0): много быстрых точек в 8 потоках, прогресс не убывает
+    for (int rep = 0; rep < 30; ++rep) {
+        RunCase fast = rc;
+        fast.solverId = "plate";
+        fast.sweeps = {{Sweep::Param::Alpha, "", 0, 63, 1}};
+        fast.options["threads"] = "8";
+        { std::lock_guard lk(mu); finished = false; lastFrac = 0; }
+        eng->run(ac, fast, ev);
+        std::unique_lock lk(mu);
+        cv.wait_for(lk, std::chrono::seconds(10), [&] { return finished; });
+        CHECK(finished);
+        CHECK_NEAR(lastFrac, 1.0, 1e-12);
+    }
+    CHECK(monotone);
     // разрушение движка с работающим заданием не виснет и не падает
     rc.sweeps = {{Sweep::Param::Alpha, "", 0, 100, 1}};
     eng->run(ac, rc, {});

@@ -788,6 +788,14 @@ private:
         }
         res.solverId = solverId;
         std::mutex evMu;
+        // Прогресс отправляется только под evMu и никогда не убывает: точки завершаются в разных
+        // потоках, и без этого поздний поток мог прислать 0.75 после 1.0 (гонка, найдена проверкой).
+        double sentFrac = 0;
+        auto emitProgressLocked = [&](double f, const std::string& stage) {
+            if (!ev.onProgress) return;
+            sentFrac = std::max(sentFrac, std::clamp(f, 0.0, 1.0));
+            try { ev.onProgress(id, sentFrac, stage); } catch (...) {}
+        };
         auto log = [&](Message m) {
             std::lock_guard lk(evMu);
             if (ev.onLog) { try { ev.onLog(id, m); } catch (...) {} }
@@ -849,10 +857,8 @@ private:
                 sink.log = [&](const Message& m) { log(m); };
                 sink.progress = [&, i](double f, const std::string& stage) {
                     std::lock_guard lk(evMu);
-                    if (ev.onProgress) {
-                        double tot = (double(done.load()) + std::clamp(f, 0.0, 1.0)) / double(n);
-                        try { ev.onProgress(id, std::min(tot, 1.0), "точка " + std::to_string(i + 1) + "/" + std::to_string(n) + ": " + stage); } catch (...) {}
-                    }
+                    double tot = (double(done.load()) + std::clamp(f, 0.0, 1.0)) / double(n);
+                    emitProgressLocked(tot, "точка " + std::to_string(i + 1) + "/" + std::to_string(n) + ": " + stage);
                 };
                 PointResult pr;
                 try {
@@ -870,10 +876,10 @@ private:
                 if (!keepSolverCondition) pr.condition = conds[i].condition;
                 res.points[i] = std::move(pr);
                 finished[i] = 1;
-                size_t d = ++done;
                 std::lock_guard lk(evMu);
+                size_t d = ++done;  // под тем же мьютексом, что и отправка: порядок d совпадает с порядком событий
                 if (ev.onPoint) { try { ev.onPoint(id, res.points[i]); } catch (...) {} }
-                if (ev.onProgress) { try { ev.onProgress(id, double(d) / double(n), "готово точек: " + std::to_string(d) + "/" + std::to_string(n)); } catch (...) {} }
+                emitProgressLocked(double(d) / double(n), "готово точек: " + std::to_string(d) + "/" + std::to_string(n));
             }
         };
         if (nThreads == 1) {
