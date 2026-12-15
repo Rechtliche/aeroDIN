@@ -1,0 +1,439 @@
+{
+  "format": "vtol-project",
+  "formatVersion": "0.1",
+  "units": {
+    "length": "m",
+    "mass": "kg",
+    "angle": "deg"
+  },
+  "aircraft": {
+    "name": "VTOL tilt-tri",
+    "revision": "7.4",
+    "refArea": 0.95,
+    "refChord": 0.322,
+    "refSpan": 3.0,
+    "refPoint": [
+      0.7945,
+      0.0,
+      0.132
+    ],
+    "surfaces": [
+      {
+        "id": "wing",
+        "mirrorY": true,
+        "roughnessKs": 3e-05,
+        "sections": [
+          {
+            "leadingEdge": [
+              0.7,
+              0.0,
+              0.1665
+            ],
+            "chord": 0.384,
+            "incidenceDeg": 2.0,
+            "airfoil": {
+              "name": "NACA 4412"
+            }
+          },
+          {
+            "leadingEdge": [
+              0.7335,
+              1.5,
+              0.1665
+            ],
+            "chord": 0.25,
+            "incidenceDeg": 2.0,
+            "airfoil": {
+              "name": "NACA 4412"
+            }
+          }
+        ],
+        "controls": [
+          {
+            "name": "aileron",
+            "hingeChordFrac": 0.75,
+            "etaStart": 0.5333,
+            "etaEnd": 0.9667,
+            "minDeg": -25,
+            "maxDeg": 25,
+            "gainSym": 0,
+            "gainAnti": 1
+          }
+        ]
+      },
+      {
+        "id": "vtail",
+        "mirrorY": true,
+        "roughnessKs": 3e-05,
+        "sections": [
+          {
+            "leadingEdge": [
+              1.25,
+              0.0,
+              0.16
+            ],
+            "chord": 0.275,
+            "incidenceDeg": -2.0,
+            "airfoil": {
+              "name": "NACA 0010"
+            }
+          },
+          {
+            "leadingEdge": [
+              1.28,
+              0.48,
+              0.612
+            ],
+            "chord": 0.275,
+            "incidenceDeg": -2.0,
+            "airfoil": {
+              "name": "NACA 0010"
+            }
+          }
+        ],
+        "controls": [
+          {
+            "name": "ruddervator",
+            "hingeChordFrac": 0.71,
+            "etaStart": 0.0,
+            "etaEnd": 1.0,
+            "minDeg": -20,
+            "maxDeg": 20,
+            "gainSym": 1,
+            "gainAnti": 1
+          }
+        ]
+      }
+    ],
+    "bodies": [
+      {
+        "id": "fuselage",
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "mirrorY": false,
+        "meshFile": "cad/VTOL_rev7_maket_shrinkwrap_1-1.stl",
+        "stations": [
+          {
+            "x": 0.0,
+            "halfWidth": 0.0,
+            "zTop": 0.07,
+            "zBottom": 0.07,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.05,
+            "halfWidth": 0.0446,
+            "zTop": 0.1268,
+            "zBottom": 0.0313,
+            "chamfer": 0.0261
+          },
+          {
+            "x": 0.1,
+            "halfWidth": 0.0608,
+            "zTop": 0.1477,
+            "zBottom": 0.0178,
+            "chamfer": 0.0357
+          },
+          {
+            "x": 0.15,
+            "halfWidth": 0.0716,
+            "zTop": 0.1619,
+            "zBottom": 0.0094,
+            "chamfer": 0.0403
+          },
+          {
+            "x": 0.2,
+            "halfWidth": 0.0793,
+            "zTop": 0.1722,
+            "zBottom": 0.004,
+            "chamfer": 0.0369
+          },
+          {
+            "x": 0.25,
+            "halfWidth": 0.0846,
+            "zTop": 0.1797,
+            "zBottom": 0.001,
+            "chamfer": 0.0341
+          },
+          {
+            "x": 0.3,
+            "halfWidth": 0.088,
+            "zTop": 0.185,
+            "zBottom": 0.0,
+            "chamfer": 0.032
+          },
+          {
+            "x": 0.35,
+            "halfWidth": 0.0897,
+            "zTop": 0.1883,
+            "zBottom": 0.0,
+            "chamfer": 0.0307
+          },
+          {
+            "x": 0.4,
+            "halfWidth": 0.09,
+            "zTop": 0.1899,
+            "zBottom": 0.0,
+            "chamfer": 0.0301
+          },
+          {
+            "x": 0.45,
+            "halfWidth": 0.09,
+            "zTop": 0.19,
+            "zBottom": 0.0,
+            "chamfer": 0.03
+          },
+          {
+            "x": 0.95,
+            "halfWidth": 0.09,
+            "zTop": 0.19,
+            "zBottom": 0.0,
+            "chamfer": 0.03
+          },
+          {
+            "x": 1.0,
+            "halfWidth": 0.0797,
+            "zTop": 0.1878,
+            "zBottom": 0.0212,
+            "chamfer": 0.03
+          },
+          {
+            "x": 1.05,
+            "halfWidth": 0.055,
+            "zTop": 0.1825,
+            "zBottom": 0.0725,
+            "chamfer": 0.03
+          },
+          {
+            "x": 1.1,
+            "halfWidth": 0.0303,
+            "zTop": 0.1772,
+            "zBottom": 0.1238,
+            "chamfer": 0.0157
+          },
+          {
+            "x": 1.15,
+            "halfWidth": 0.02,
+            "zTop": 0.175,
+            "zBottom": 0.145,
+            "chamfer": 0.0088
+          }
+        ]
+      }
+    ],
+    "rotors": [
+      {
+        "id": "front_r",
+        "hub": [
+          0.228,
+          0.75,
+          0.172
+        ],
+        "thrustAxisCruise": [
+          -1,
+          0,
+          0
+        ],
+        "tiltPivot": [
+          0.35,
+          0.75,
+          0.172
+        ],
+        "tiltAxis": [
+          0,
+          1,
+          0
+        ],
+        "tiltMinDeg": 0,
+        "tiltMaxDeg": 100,
+        "diameter": 0.5613,
+        "blades": 2,
+        "spin": 1,
+        "pitchInch": 7.4,
+        "motorId": "V6215-210KV"
+      },
+      {
+        "id": "front_l",
+        "hub": [
+          0.228,
+          -0.75,
+          0.172
+        ],
+        "thrustAxisCruise": [
+          -1,
+          0,
+          0
+        ],
+        "tiltPivot": [
+          0.35,
+          -0.75,
+          0.172
+        ],
+        "tiltAxis": [
+          0,
+          1,
+          0
+        ],
+        "tiltMinDeg": 0,
+        "tiltMaxDeg": 100,
+        "diameter": 0.5613,
+        "blades": 2,
+        "spin": -1,
+        "pitchInch": 7.4,
+        "motorId": "V6215-210KV"
+      },
+      {
+        "id": "rear",
+        "hub": [
+          1.774,
+          0.0,
+          0.16
+        ],
+        "thrustAxisCruise": [
+          -1,
+          0,
+          0
+        ],
+        "tiltPivot": [
+          1.7,
+          0.0,
+          0.16
+        ],
+        "tiltAxis": [
+          0,
+          1,
+          0
+        ],
+        "tiltMinDeg": 0,
+        "tiltMaxDeg": 90,
+        "diameter": 0.5613,
+        "blades": 2,
+        "spin": 1,
+        "pitchInch": 7.4,
+        "motorId": "V6215-210KV"
+      }
+    ],
+    "motors": [
+      {
+        "id": "V6215-210KV",
+        "kv": 210,
+        "r0": 0.0,
+        "i0": 0.0,
+        "maxCurrent": 0,
+        "mass": 0.354
+      }
+    ],
+    "batteries": [
+      {
+        "id": "12S2P_P45B",
+        "nominalVoltage": 43.2,
+        "maxVoltage": 50.4,
+        "minVoltage": 39.6,
+        "energyWh": 778,
+        "internalResistance": 0.0
+      }
+    ],
+    "masses": []
+  },
+  "cases": [
+    {
+      "id": "cruise_20",
+      "solverId": "vlm",
+      "base": {
+        "label": "крейсер 20 м/с",
+        "airspeed": 20,
+        "alphaDeg": 0,
+        "altitude": 0,
+        "rotors": {
+          "front_r": {
+            "tiltDeg": 0
+          },
+          "front_l": {
+            "tiltDeg": 0
+          },
+          "rear": {
+            "tiltDeg": 0
+          }
+        }
+      },
+      "sweeps": [
+        {
+          "param": "alpha",
+          "from": -4,
+          "to": 14,
+          "step": 1
+        }
+      ],
+      "options": {
+        "derivatives": "1"
+      },
+      "trim": false
+    },
+    {
+      "id": "hover",
+      "solverId": "bemt",
+      "base": {
+        "label": "висение",
+        "airspeed": 0,
+        "alphaDeg": 0,
+        "rotors": {
+          "front_r": {
+            "tiltDeg": 90,
+            "thrustN": 54.7
+          },
+          "front_l": {
+            "tiltDeg": 90,
+            "thrustN": 54.7
+          },
+          "rear": {
+            "tiltDeg": 90,
+            "thrustN": 53.6
+          }
+        }
+      },
+      "sweeps": [],
+      "options": {},
+      "trim": false
+    }
+  ],
+  "reference": {
+    "_note": "Известные значения из чертежей ред. 7.4 и AVL ред. 7.3 — эталон для сверки, не входные данные.",
+    "massWithPayloadKg": 16.68,
+    "massEmptyKg": 13.68,
+    "cgX": 0.7945,
+    "cgZ": 0.132,
+    "cgLimitsX": [
+      0.78,
+      0.805
+    ],
+    "neutralPointX_AVL": 0.834,
+    "staticMargin_AVL": 0.124,
+    "stallSpeed_AVL": 15.0,
+    "CLmax_AVL": 1.24,
+    "hoverThrustPerMotorKgf": {
+      "front": 5.58,
+      "rear": 5.47
+    },
+    "hoverPowerW": 2600,
+    "cruisePowerW": [
+      450,
+      560
+    ],
+    "Kmax_rev6": 16.8,
+    "dragGearRetracted_D0q_m2": [
+      0.0025,
+      0.003
+    ]
+  },
+  "assumptions": [
+    "Хорда V-оперения 0.275 м выведена из Vh=0.43 и Vv=0.043 (лист 1), на чертежах не указана.",
+    "z втулок передних винтов = z оси наклона 0.172 (лист 7, ред. 6); положение ред. 7 уточнить по STEP.",
+    "z заднего винта 0.160 (балка); в висении винт уходит под балку (z 0.086, лист 16).",
+    "Лопасть 22.1x7.4 генерируется по шагу; реальная геометрия Hobbywing VSC неизвестна.",
+    "Направления вращения: spin +1/-1 условно; сверить с листом 7 (левый CW, правый CCW).",
+    "Массы (masses) заполняет тред физики из params/VTOL_rev7_komplektaciya.xlsx."
+  ]
+}

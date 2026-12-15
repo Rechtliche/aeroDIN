@@ -1,0 +1,143 @@
+# VTOL tilt-tri ред. 7.2 (убираемое шасси, стойки 45°) — стартовые параметры ArduPlane 4.6 (ред. 7.3: скорости и крен по AVL; выходы и шасси исправлены 12.11.2026; ред. 7.4: скорость касания 0,4 м/с, ток ≤ 180 А) (QuadPlane, tilt-tri с векторным рысканием)
+# Pixhawk 6C, моторы Hobbywing V6215 + XRotor Pro H80A, серво наклона KST X20-8.4-50, рули KST X15-1208.
+# Загрузка: Mission Planner -> Config -> Full Parameter List -> Load from file -> Write -> перезагрузка, затем повторить
+# (часть параметров появляется только после Q_ENABLE=1 и перезагрузки).
+# Это СТАРТОВЫЙ набор: калибровки (акселерометр, компас, ПВД, пульт, ходы серво) и настройку ПИД делать на месте.
+# Сначала прогнать в SITL: sim_vehicle.py -v ArduPlane -f quadplane-tilttrivec
+#
+# --- QuadPlane, рама, наклон ---
+Q_ENABLE,1
+Q_FRAME_CLASS,7
+Q_TILT_ENABLE,1
+# Q_TILT_TYPE 2 = векторное рыскание передними моторами
+Q_TILT_TYPE,2
+# моторы 1, 2, 4 наклоняются (задний — толкающий в крейсере). Экономичный вариант: 3 (см. README, «ARDUPILOT»)
+Q_TILT_MASK,11
+# KST X20 даёт 100° хода: 0…90° + 8° за вертикаль на рыскание
+Q_TILT_YAW_ANGLE,8
+Q_TILT_RATE_UP,40
+Q_TILT_RATE_DN,40
+Q_TILT_MAX,45
+# --- моторы и регуляторы (H80A: ШИМ 1100…1940 мкс) ---
+Q_M_PWM_TYPE,0
+Q_M_PWM_MIN,1100
+Q_M_PWM_MAX,1940
+Q_RC_SPEED,400
+Q_M_SPIN_ARM,0.08
+Q_M_SPIN_MIN,0.12
+# винт VSC 22.1x7.4 допускает 13 кгс, мотор даёт 13,9 — не выходить на 100 %
+Q_M_SPIN_MAX,0.92
+Q_M_THST_HOVER,0.45
+Q_M_HOVER_LEARN,2
+Q_M_BAT_VOLT_MAX,50.4
+Q_M_BAT_VOLT_MIN,39.6
+# ред. 7.4: ограничение тока моторов висения — сумма допустимых токов двух пакетов 12S2P P45B (2 × 90 А)
+Q_M_BAT_CURR_MAX,180
+# --- выходы Pixhawk 6C ---
+# ред. 7.3: в ArduPilot SERVO1…8 = разъём «I/O PWM OUT» (MAIN, IO1…IO8), SERVO9…16 = «FMU PWM OUT» (AUX, FMU1…FMU8).
+# В ред. 7–7.2 функции стояли на SERVO1…7 при подписи «FMU» — моторы оказались бы на разъёме IO, а на FMU1…3 —
+# элероны и руль V. Теперь номера SERVO соответствуют подписям разъёмов в README и на листе 17.
+# FMU1…3 (SERVO9…11) — моторы; группа FMU1…4 на 400 Гц, FMU4 (SERVO12) свободен
+SERVO9_FUNCTION,33
+SERVO10_FUNCTION,34
+SERVO11_FUNCTION,36
+SERVO12_FUNCTION,0
+# FMU5/6 (SERVO13/14) — наклон передний левый/правый (группа FMU5–6, 50 Гц), FMU7 (SERVO15) — наклон задний (группа FMU7–8)
+# ходы выставить по угломеру (KST X20: 900…2100 мкс = 100°)
+SERVO13_FUNCTION,75
+SERVO14_FUNCTION,76
+SERVO15_FUNCTION,45
+SERVO16_FUNCTION,0
+SERVO13_MIN,900
+SERVO13_MAX,2100
+SERVO14_MIN,900
+SERVO14_MAX,2100
+SERVO15_MIN,900
+SERVO15_MAX,2100
+# реверс наклона — сбросить: в ред. 7.2 SERVO14_REVERSED = 1 стоял для шасси (при загрузке поверх старых параметров)
+SERVO13_REVERSED,0
+SERVO14_REVERSED,0
+SERVO15_REVERSED,0
+# IO1/IO2 (SERVO1/2) — элероны (один реверс SERVOn_REVERSED — проверить на модели), IO3/IO4 (SERVO3/4) — рули V лев./прав.
+SERVO1_FUNCTION,4
+SERVO2_FUNCTION,4
+SERVO3_FUNCTION,79
+SERVO4_FUNCTION,80
+SERVO_RATE,50
+# рули V: ход вверх не больше 30° (иначе корни рулей встречаются) — MIN/MAX подобрать на модели.
+# ред. 7.3: V-оперение установлено под −2°, балансировочное отклонение в крейсере 20 м/с ≈ −2,3° (было −4,8°)
+MIXING_GAIN,0.5
+# --- убираемое шасси (ред. 7.2, стойки 45°): серво KST X15-1208 ×3 на IO5…IO7 (SERVO5…7), питание от UBEC №1 ---
+# IO5 (SERVO5) — передняя правая, IO6 (SERVO6) — передняя левая (серво стоит перевёрнутой → реверс), IO7 (SERVO7) — задняя
+# ред. 7.3: в ArduPilot ВЫПУСК = SERVOn_MAX, УБОРКА = SERVOn_MIN (AP_LandingGear: deploy → MAX, retract → MIN; в ред. 7.2 было наоборот).
+# Ход серво ≈ 100° (стойка 135°): для KST это примерно 900…2100 мкс. Если на модели стойка выпускается при MIN — поставить SERVOn_REVERSED.
+# Выставлять на модели: в выпущенном зуб ступицы лежит на упоре, а качалка и тяга на одной прямой (мёртвая точка);
+# серво не должно давить в упор (гудит/греется) — тогда MAX чуть уменьшить/увеличить. В убранном — корыто у гондолы.
+SERVO5_FUNCTION,29
+SERVO6_FUNCTION,29
+SERVO7_FUNCTION,29
+SERVO8_FUNCTION,0
+SERVO5_MIN,900
+SERVO5_MAX,2100
+SERVO6_MIN,900
+SERVO6_MAX,2100
+SERVO6_REVERSED,1
+SERVO7_MIN,900
+SERVO7_MAX,2100
+LGR_ENABLE,1
+# при включении — ВЫПУЩЕНО (2 = Deploy), иначе на земле можно сложить стойки
+LGR_STARTUP,2
+# авто: бит 0 — убрать после взлёта, бит 1 — выпустить при посадке (AUTO, RTL, AUTOLAND)
+LGR_OPTIONS,3
+LGR_RETRACT_ALT,25
+LGR_DEPLOY_ALT,15
+# ручной тумблер шасси (RC7 < 1200 — выпустить, > 1800 — убрать); номер канала поменять под свой пульт
+RC7_OPTION,29
+# ВНИМАНИЕ: перед QLAND/QRTL и любой ручной вертикальной посадкой выпускать шасси тумблером —
+# проверить в SITL, выпускает ли прошивка шасси в VTOL-посадке сама.
+# --- питание: Mauch PL-200 (аналог) в POWER1 ---
+BATT_MONITOR,4
+# BATT_VOLT_MULT и BATT_AMP_PERVLT — взять из протокола проверки (final test) своего датчика Mauch
+BATT_CAPACITY,18000
+BATT_LOW_VOLT,42.0
+BATT_CRT_VOLT,40.5
+BATT_LOW_TIMER,10
+# LOW -> RTL (с Q_RTL_MODE 1 — возврат и вертикальная посадка), CRITICAL -> QLAND
+BATT_FS_LOW_ACT,1
+BATT_FS_CRT_ACT,4
+Q_RTL_MODE,1
+# --- скорости (Plane 4.5+: AIRSPEED_*) ---
+ARSPD_TYPE,1
+ARSPD_USE,1
+# ред. 7.3 (AVL 12.11.2026): при 16,6 кг срыв ≈ 15 м/с (CL 1,24, пик местного cl в середине полуразмаха);
+# наилучшее аэродинамическое качество при CL ≈ 0,67 → ≈ 20 м/с. В крене 45° срыв растёт до ≈ 17,8 м/с — крен ограничен 35°.
+AIRSPEED_MIN,19
+AIRSPEED_CRUISE,20
+AIRSPEED_MAX,28
+ROLL_LIMIT_DEG,35
+# ред. 7.3 (AVL): спиральная мода слабо неустойчива (крен удваивается за ≈ 7 с при отпущенной ручке) — для автопилота
+# не важно, но в MANUAL/ACRO самолёт сам уходит в крен. Ручным режимом на пульте ставить FBWA (держит крен), MANUAL — только для проверки.
+Q_ASSIST_SPEED,16
+Q_TRANSITION_MS,5000
+# --- связь: RP4TD (CRSF) в TELEM2 ---
+SERIAL2_PROTOCOL,23
+RSSI_TYPE,3
+# --- навигация ---
+COMPASS_ENABLE,1
+# компенсация влияния тока на компас (калибровка CompassMot по току)
+COMPASS_MOTCT,2
+# Pixhawk лежит поперёк: 2 (Yaw90) или 6 (Yaw270) — проверить по стрелке на корпусе и наклонами в HUD
+AHRS_ORIENTATION,2
+# --- отказы связи ---
+THR_FAILSAFE,1
+FS_SHORT_ACTN,0
+FS_LONG_ACTN,1
+FS_LONG_TIMEOUT,5
+# --- посадка/RTL ---
+RTL_ALTITUDE,60
+Q_RTL_ALT,25
+# ред. 7.4 (прочность шасси): касание не быстрее 0,4 м/с — при 0,5 м/с 2–3 g на опору, при 1 м/с задняя стойка пробивается (5 g)
+# ArduPlane 4.5+: Q_LAND_FINAL_SPD в м/с. В прошивке до 4.5 вместо него Q_LAND_SPEED,40 (см/с).
+Q_LAND_FINAL_SPD,0.4
+Q_LAND_FINAL_ALT,6
+ARMING_CHECK,1
