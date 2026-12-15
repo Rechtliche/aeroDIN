@@ -571,6 +571,17 @@ public:
                 } else if (sec.airfoil.xy.size() < 5) {
                     e.push_back(w + "у профиля меньше 5 точек");
                 }
+                for (size_t k = 0; k < sec.airfoil.polars.size(); ++k) {
+                    const auto& pk = sec.airfoil.polars[k];
+                    std::string pw = w + "поляра " + std::to_string(k) + (pk.file.empty() ? "" : " (" + pk.file + ")") + ": ";
+                    if (pk.rows.size() < 2) e.push_back(pw + "меньше 2 строк");
+                    if (!(pk.Re > 0)) e.push_back(pw + "Re не задан — решатель не сможет выбрать поляру по Re");
+                    for (size_t m = 0; m < k; ++m) {
+                        const auto& pm = sec.airfoil.polars[m];
+                        if (std::fabs(pm.Re - pk.Re) <= 1e-6 * std::max(1.0, pk.Re) && std::fabs(pm.Mach - pk.Mach) < 1e-6)
+                            e.push_back(pw + "те же Re и Mach, что у поляры " + std::to_string(m) + " — неоднозначно");
+                    }
+                }
                 if (i > 0) {
                     const auto& a = s.sections[i - 1].leadingEdge;
                     if (std::hypot(sec.leadingEdge.y - a.y, sec.leadingEdge.z - a.z) < 1e-9)

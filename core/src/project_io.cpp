@@ -1,6 +1,8 @@
 #include "vtol/core/project_io.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <limits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -10,6 +12,7 @@
 #include <stdexcept>
 
 #include "vtol/geom/airfoil.hpp"
+#include "vtol/geom/polar_io.hpp"
 #include "vtol/geom/vtk_io.hpp"
 
 namespace fs = std::filesystem;
@@ -43,6 +46,10 @@ Vec3 vec3FromJson(const Json& j) {
 static Vec3 vec(const Json& j, std::string_view k, Vec3 def = {}) {
     const Json* v = j.find(k);
     return (v && !v->isNull()) ? vec3FromJson(*v) : def;
+}
+static std::string lower(std::string s) {
+    for (auto& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
 }
 static double num(const Json& j, std::string_view k, double def = 0) { return j.value(k, def); }
 static std::string str(const Json& j, std::string_view k, const char* def = "") { return j.value(k, def); }
@@ -130,13 +137,63 @@ static std::optional<TiltJoint> jointFrom(const Json& o, std::string_view key, d
 static Json airfoilToJson(const Airfoil& a, const std::string& baseDir) {
     Json j = Json::object();
     j["name"] = a.name;
-    (void)baseDir;
     if (!a.xy.empty()) {
         JsonArray pts;
         for (const auto& p : a.xy) pts.push_back(Json(JsonArray{p[0], p[1]}));
         j["xy"] = Json(pts);
     }
+    if (!a.polars.empty()) {
+        JsonArray pol;
+        for (const auto& p : a.polars) {
+            Json o = Json::object();
+            if (!p.file.empty()) o["file"] = makeRelative(p.file, baseDir);
+            o["format"] = p.format;
+            o["Re"] = p.Re;
+            o["Mach"] = p.Mach;
+            o["nCrit"] = p.nCrit;
+            if (!p.source.empty()) o["source"] = p.source;
+            if (p.file.empty()) {  // строки пишем только для поляры без файла
+                JsonArray rows;
+                for (const auto& r : p.rows) rows.push_back(Json(std::vector<double>(r.begin(), r.end())));
+                o["rows"] = Json(rows);
+            }
+            pol.push_back(o);
+        }
+        j["polars"] = Json(pol);
+    }
     return j;
+}
+
+static MeasuredPolar polarFromJson(const Json& o, const std::string& baseDir, const std::string& where) {
+    if (!o.isObject()) throw std::runtime_error(where + ": ожидался объект");
+    MeasuredPolar p;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    p.file = str(o, "file");
+    std::string ext = lower(fs::path(p.file).extension().string());
+    p.format = str(o, "format", ext == ".csv" ? "csv" : "xfoil");
+    if (p.format != "xfoil" && p.format != "csv")
+        throw std::runtime_error(where + ": format = \"" + p.format + "\" (ожидалось xfoil или csv)");
+    p.Re = o.contains("Re") ? num(o, "Re") : nan;
+    p.Mach = o.contains("Mach") ? num(o, "Mach") : nan;
+    p.nCrit = o.contains("nCrit") ? num(o, "nCrit") : nan;
+    p.source = str(o, "source");
+    if (!p.file.empty()) {
+        p.file = makeAbsolute(p.file, baseDir);
+    } else if (const Json* rows = o.find("rows"); rows && rows->isArray()) {
+        for (size_t i = 0; i < rows->size(); ++i) {
+            auto v = (*rows)[i].asNumberArray();
+            if (v.size() != 4) throw std::runtime_error(where + ".rows[" + std::to_string(i) + "]: ожидалось [alpha_deg, cl, cd, cm]");
+            p.rows.push_back({v[0], v[1], v[2], v[3]});
+        }
+    } else {
+        throw std::runtime_error(where + ": нет ни file, ни rows");
+    }
+    try {
+        geom::loadMeasuredPolar(p);
+    } catch (const std::exception& e) {
+        throw std::runtime_error(where + ": " + e.what());
+    }
+    return p;
 }
 static Airfoil airfoilFromJson(const Json& j, const std::string& baseDir) {
     Airfoil a;
@@ -153,6 +210,9 @@ static Airfoil airfoilFromJson(const Json& j, const std::string& baseDir) {
         }
     }
     if (a.name.empty() && a.xy.empty()) throw std::runtime_error("airfoil: нет ни name, ни xy, ни file");
+    if (const Json* pl = j.find("polars"); pl && pl->isArray())
+        for (size_t i = 0; i < pl->size(); ++i)
+            a.polars.push_back(polarFromJson((*pl)[i], baseDir, "airfoil \"" + a.name + "\".polars[" + std::to_string(i) + "]"));
     return a;
 }
 
@@ -781,6 +841,16 @@ void mergeInto(Json& orig, const Json& fresh) {
             if (airfoilFromFile && k == "xy") continue;  // профиль из файла: не раздувать документ точками
             if (orig.contains(k)) mergeInto(orig[k], v);
             else orig[k] = v;
+        }
+        // Поляра: в fresh rows без file — значит, файл убрали, ключ file в orig больше не действует.
+        if (fresh.contains("rows") && !fresh.contains("file") && orig.contains("file")) {
+            auto& o = orig.asObject();
+            o.erase(std::remove_if(o.begin(), o.end(), [](const auto& kv) { return kv.first == "file"; }), o.end());
+        }
+        // Поляра: в fresh file — старые rows из документа убрать.
+        if (fresh.contains("file") && fresh.contains("format") && !fresh.contains("rows") && orig.contains("rows")) {
+            auto& o = orig.asObject();
+            o.erase(std::remove_if(o.begin(), o.end(), [](const auto& kv) { return kv.first == "rows"; }), o.end());
         }
         return;
     }

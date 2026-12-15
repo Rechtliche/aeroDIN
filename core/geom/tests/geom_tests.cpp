@@ -6,12 +6,15 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "vtol/geom/airfoil.hpp"
 #include "vtol/geom/gmsh_io.hpp"
 #include "vtol/geom/lattice.hpp"
+#include "vtol/geom/polar_io.hpp"
 #include "vtol/geom/rotor.hpp"
 #include "vtol/geom/spline.hpp"
 #include "vtol/geom/stl.hpp"
@@ -326,6 +329,132 @@ TEST(gmsh_msh_and_run) {
     for (auto& [k, v] : g.physicalNames) if (v == "wall") wall = true;
     CHECK(wall);
     writeVtu(toFieldMesh(g, "n0012_mesh"), (tmpDir() / "n0012_mesh.vtu").string());
+}
+
+#define GCHECK_THROWS(expr)                                                                        \
+    do {                                                                                           \
+        ++g_checks;                                                                                \
+        bool _t = false;                                                                           \
+        try { (void)(expr); } catch (const std::exception&) { _t = true; }                         \
+        if (!_t) { ++g_fail; std::printf("  FAIL %s:%d: не бросило: %s\n", __FILE__, __LINE__, #expr); } \
+    } while (0)
+
+static std::string writeText(const std::string& name, const std::string& text) {
+    fs::path p = tmpDir() / name;
+    std::ofstream(p, std::ios::binary) << text;
+    return p.string();
+}
+
+// Шапка и колонки — как в файле XFOIL 6.99 (OPER > PACC). Цифры условные: проверяется разбор.
+static const char* kXfoilPol =
+    " \n"
+    "       XFOIL         Version 6.99\n"
+    " \n"
+    " Calculated polar for: NACA 4412\n"
+    " \n"
+    " 1 1 Reynolds number fixed          Mach number fixed         \n"
+    " \n"
+    " xtrf =   1.000 (top)        1.000 (bottom)  \n"
+    " Mach =   0.050     Re =     0.400 e 6     Ncrit =   9.000\n"
+    " \n"
+    "  alpha    CL        CD       CDp       CM     Top_Xtr  Bot_Xtr\n"
+    " ------ -------- --------- --------- -------- -------- --------\n"
+    "   0.000   0.4800   0.00720   0.00210  -0.1050   0.6500   1.0000\n"
+    "   2.000   0.7000   0.00780   0.00250  -0.1040   0.5600   1.0000\n"
+    "   4.000   0.9100   0.00900   0.00330  -0.1020   0.4500   1.0000\n"
+    "   0.000   0.4801   0.00721   0.00210  -0.1050   0.6500   1.0000\n"   // повтор при развороте развёртки
+    "  -2.000   0.2600   0.00740   0.00220  -0.1060   0.7300   0.9500\n";
+
+TEST(polar_xfoil_csv) {
+    PolarHeader h;
+    auto rows = readPolarRows(writeText("n4412.pol", kXfoilPol), "xfoil", &h);
+    CHECK(rows.size() == 4);  // повтор alpha = 0 убран
+    CHECK_NEAR(rows[0][0], -2, 0);
+    CHECK_NEAR(rows[1][1], 0.48, 1e-12);   // первая строка из повторов
+    CHECK_NEAR(rows[3][0], 4, 0);
+    CHECK_NEAR(rows[3][1], 0.91, 1e-12);
+    CHECK_NEAR(rows[3][2], 0.009, 1e-12);
+    CHECK_NEAR(rows[3][3], -0.102, 1e-12);  // CM — 5-я колонка, CDp пропущен
+    CHECK_NEAR(h.Re, 4e5, 1e-6);
+    CHECK_NEAR(h.Mach, 0.05, 1e-12);
+    CHECK_NEAR(h.nCrit, 9, 0);
+    CHECK(h.airfoilName == "NACA 4412");
+
+    // XFLR5: другие имена/порядок колонок, Re без "e"
+    auto x5 = readPolarRows(writeText("x5.txt",
+        "xflr5 v6.47\n\n Calculated polar for: S1223\n\n Mach =   0.000     Re =   200000     Ncrit =   5.000\n\n"
+        "  alpha      CL        CD       CDp       Cm    Top Xtr  Bot Xtr   Cpmin    Chinge\n"
+        " ------- -------- --------- --------- -------- ------- ------- -------- ---------\n"
+        "  1.000   1.2000   0.01500   0.00800  -0.2500   0.5000   0.0100  -2.0000   0.0000\n"
+        "  3.000   1.4000   0.01700   0.00900  -0.2400   0.4000   0.0100  -2.5000   0.0000\n"), "xfoil", &h);
+    CHECK(x5.size() == 2);
+    CHECK_NEAR(x5[1][3], -0.24, 1e-12);
+    CHECK_NEAR(h.Re, 2e5, 0);
+    CHECK_NEAR(h.nCrit, 5, 0);
+
+    // csv с заголовком в другом порядке, ; и BOM
+    auto c1 = readPolarRows(writeText("a.csv", "\xEF\xBB\xBF# продувка\ncd;alpha_deg;cm;cl\r\n0.02;5;-0.1;0.9\r\n0.01;-1;-0.09;0.2\r\n"), "csv");
+    CHECK(c1.size() == 2);
+    CHECK_NEAR(c1[0][0], -1, 0);
+    CHECK_NEAR(c1[0][1], 0.2, 1e-12);
+    CHECK_NEAR(c1[1][2], 0.02, 1e-12);
+    CHECK_NEAR(c1[1][3], -0.1, 1e-12);
+    // csv без заголовка; запись и чтение обратно
+    auto c2 = readPolarRows(writeText("b.csv", "0,0.1,0.01,0\n1,0.2,0.011,-0.01\n"), "csv");
+    CHECK(c2.size() == 2);
+    writePolarCsv((tmpDir() / "rt.csv").string(), rows);
+    auto rt = readPolarRows((tmpDir() / "rt.csv").string(), "csv");
+    CHECK(rt.size() == rows.size());
+    for (size_t i = 0; i < rt.size(); ++i)
+        for (int k = 0; k < 4; ++k) CHECK_NEAR(rt[i][size_t(k)], rows[i][size_t(k)], 1e-6);
+
+    // ошибки
+    GCHECK_THROWS(readPolarRows((tmpDir() / "нет.pol").string(), "xfoil"));
+    GCHECK_THROWS(readPolarRows(writeText("e1.pol", "alpha CL CD\n0 0.1 0.01\n1 0.2 0.01\n"), "xfoil"));   // нет CM
+    GCHECK_THROWS(readPolarRows(writeText("e2.pol", "junk only\n"), "xfoil"));
+    GCHECK_THROWS(readPolarRows(writeText("e3.csv", "alpha,cl,cd\n0,0.1,0.01\n1,0.2,0.01\n"), "csv"));     // нет cm
+    GCHECK_THROWS(readPolarRows(writeText("e4.csv", "0,0.1,0.01,0\n1,x,0.01,0\n"), "csv"));
+    GCHECK_THROWS(readPolarRows(writeText("e5.csv", "0,0.1,0,0\n1,0.2,0.01,0\n"), "csv"));                 // cd = 0
+    GCHECK_THROWS(readPolarRows(writeText("e6.csv", "0,0.1,0.01,0\n0,0.2,0.01,0\n"), "csv"));              // один угол
+    GCHECK_THROWS(readPolarRows(writeText("e7.csv", "0,0.1,0.01,0\n1,0.2,0.01,0\n"), "dat"));
+
+    // loadMeasuredPolar: Re/Mach/nCrit из шапки, совпадение с проектом
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    MeasuredPolar mp;
+    mp.file = (tmpDir() / "n4412.pol").string();
+    mp.Re = nan; mp.Mach = nan; mp.nCrit = nan;
+    loadMeasuredPolar(mp);
+    CHECK(mp.rows.size() == 4);
+    CHECK_NEAR(mp.Re, 4e5, 1e-6);
+    CHECK_NEAR(mp.Mach, 0.05, 1e-12);
+    CHECK_NEAR(mp.nCrit, 9, 0);
+    MeasuredPolar bad = mp;
+    bad.Re = 3e5;
+    GCHECK_THROWS(loadMeasuredPolar(bad));
+    bad = mp; bad.Mach = 0.2;
+    GCHECK_THROWS(loadMeasuredPolar(bad));
+    MeasuredPolar dflt;                       // как создаст GUI: только file, Re/Mach/nCrit по умолчанию контракта
+    dflt.file = mp.file;
+    loadMeasuredPolar(dflt);
+    CHECK_NEAR(dflt.Re, 4e5, 1e-6);
+    CHECK_NEAR(dflt.Mach, 0.05, 1e-12);
+    CHECK_NEAR(dflt.nCrit, 9, 0);
+    MeasuredPolar neg = dflt; neg.Re = -1; neg.Mach = 0;
+    loadMeasuredPolar(neg);
+    CHECK_NEAR(neg.Re, 4e5, 1e-6);
+    MeasuredPolar ok = mp; ok.Re = 4.02e5;  // в пределах 1 %
+    loadMeasuredPolar(ok);
+    CHECK_NEAR(ok.Re, 4.02e5, 0);
+    MeasuredPolar csvp;
+    csvp.file = (tmpDir() / "b.csv").string(); csvp.format = "csv";
+    csvp.Re = nan; csvp.Mach = nan; csvp.nCrit = nan;
+    loadMeasuredPolar(csvp);  // в csv шапки нет — умолчания
+    CHECK_NEAR(csvp.Re, 0, 0);
+    CHECK_NEAR(csvp.nCrit, 9, 0);
+    MeasuredPolar inl;
+    inl.rows = {{4, 0.9, 0.01, -0.1}, {0, 0.5, 0.008, -0.1}};
+    loadMeasuredPolar(inl);
+    CHECK_NEAR(inl.rows[0][0], 0, 0);  // отсортировано
 }
 
 // Проверка №1, п. 6: профиль полосы — по сегменту и ближайшему сечению, на обеих половинах.

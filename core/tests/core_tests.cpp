@@ -964,6 +964,102 @@ TEST(other_schemes_geometry_and_mass) {
     CHECK_NEAR(r.points[3].condition.controlsDeg.at("wing_tilt"), 90, 0);
 }
 
+TEST(project_polars_v05) {
+    fs::path dir = tmp() / "polars";
+    fs::create_directories(dir / "polars");
+    std::ofstream(dir / "polars" / "n4412_re4e5.pol", std::ios::binary) <<
+        " Calculated polar for: NACA 4412\n Mach =   0.000     Re =     0.400 e 6     Ncrit =   9.000\n\n"
+        "  alpha    CL        CD       CDp       CM     Top_Xtr  Bot_Xtr\n"
+        " ------ -------- --------- --------- -------- -------- --------\n"
+        "   4.000   0.9100   0.00900   0.00330  -0.1020   0.4500   1.0000\n"
+        "   0.000   0.4800   0.00720   0.00210  -0.1050   0.6500   1.0000\n";
+    fs::path p = dir / "pl.vtol.json";
+    std::ofstream(p, std::ios::binary) << R"({"format":"vtol-project","formatVersion":"0.2","units":{"length":"m"},
+      "aircraft":{"name":"t","refArea":0.95,"refChord":0.322,"refSpan":3,"refPoint":[0.79,0,0.13],
+        "surfaces":[{"id":"w","sections":[
+          {"leadingEdge":[0.7,0,0],"chord":0.384,"airfoil":{"name":"NACA 4412","polars":[
+             {"file":"polars/n4412_re4e5.pol","format":"xfoil","source":"XFOIL 6.99","_note":"мой комментарий"},
+             {"Re":2e5,"Mach":0,"source":"NACA TR-824","rows":[[2,0.7,0.011,-0.1],[0,0.5,0.01,-0.1]]}]}},
+          {"leadingEdge":[0.73,1.5,0],"chord":0.25,"airfoil":{"name":"NACA 4412"}}]}]},
+      "cases":[]})";
+    auto d = loadProjectDocument(p.string());
+    const auto& pol = d.project.aircraft.surfaces[0].sections[0].airfoil.polars;
+    CHECK(pol.size() == 2);
+    CHECK(fs::path(pol[0].file).is_absolute());
+    CHECK(pol[0].rows.size() == 2);
+    CHECK_NEAR(pol[0].rows[0][0], 0, 0);           // отсортировано
+    CHECK_NEAR(pol[0].rows[1][3], -0.102, 1e-12);
+    CHECK_NEAR(pol[0].Re, 4e5, 1e-6);               // из шапки .pol
+    CHECK_NEAR(pol[0].nCrit, 9, 0);
+    CHECK(pol[0].source == "XFOIL 6.99");
+    CHECK_NEAR(pol[1].Re, 2e5, 0);
+    CHECK_NEAR(pol[1].nCrit, 9, 0);                 // умолчание контракта
+    CHECK_NEAR(pol[1].rows[0][0], 0, 0);
+    CHECK(d.project.aircraft.surfaces[0].sections[1].airfoil.polars.empty());
+    auto eng = createEngine(testRegistry());
+    auto v = eng->validate(d.project.aircraft);
+    CHECK(std::none_of(v.begin(), v.end(), [](const std::string& x) { return x.find("поляра") != std::string::npos; }));
+
+    // сохранение: у поляры с файлом — относительный file и без rows; у встроенной — rows; комментарий цел
+    saveProjectDocument(d.project, p.string(), d.doc);
+    Json s = Json::loadFile(p.string());
+    const Json& sp = s.at("aircraft").at("surfaces")[0].at("sections")[0].at("airfoil").at("polars");
+    CHECK(sp[0].at("file").asString() == "polars/n4412_re4e5.pol");
+    CHECK(!sp[0].contains("rows"));
+    CHECK(sp[0].at("_note").asString() == "мой комментарий");
+    CHECK_NEAR(sp[0].at("Re").asNumber(), 4e5, 1e-6);
+    CHECK(sp[1].at("rows").size() == 2);
+    CHECK(!sp[1].contains("file"));
+    std::string first = slurp(p);
+    auto d2 = loadProjectDocument(p.string());
+    saveProjectDocument(d2.project, p.string(), d2.doc);
+    CHECK(slurp(p) == first);                       // повторное сохранение побайтно то же
+
+    // файл убрали в памяти, строки оставили -> в документе rows, ключа file нет
+    Project pr = d2.project;
+    pr.aircraft.surfaces[0].sections[0].airfoil.polars[0].file.clear();
+    saveProjectDocument(pr, p.string(), d2.doc);
+    Json s2 = Json::loadFile(p.string());
+    const Json& q0 = s2.at("aircraft").at("surfaces")[0].at("sections")[0].at("airfoil").at("polars")[0];
+    CHECK(!q0.contains("file"));
+    CHECK(q0.at("rows").size() == 2);
+    auto d3 = loadProjectDocument(p.string());
+    CHECK(d3.project.aircraft.surfaces[0].sections[0].airfoil.polars[0].rows.size() == 2);
+    // и обратно: снова файл -> старые rows из документа убираются
+    pr.aircraft.surfaces[0].sections[0].airfoil.polars[0].file = (dir / "polars" / "n4412_re4e5.pol").string();
+    saveProjectDocument(pr, p.string(), d3.doc);
+    Json s3 = Json::loadFile(p.string());
+    const Json& r0 = s3.at("aircraft").at("surfaces")[0].at("sections")[0].at("airfoil").at("polars")[0];
+    CHECK(r0.contains("file") && !r0.contains("rows"));
+
+    // ошибки: Re в проекте не совпадает с файлом; нет файла; нет ни file, ни rows; неизвестный format
+    auto expectErr = [&](const std::string& polarJson, const std::string& must) {
+        fs::path b = dir / "bad.vtol.json";
+        std::ofstream(b, std::ios::binary) << R"({"format":"vtol-project","formatVersion":"0.2","aircraft":{"name":"t","refArea":1,"refChord":1,"refSpan":1,
+          "surfaces":[{"id":"w","sections":[{"leadingEdge":[0,0,0],"chord":1,"airfoil":{"name":"NACA 0012","polars":[)" << polarJson
+          << R"(]}},{"leadingEdge":[0,1,0],"chord":1,"airfoil":{"name":"NACA 0012"}}]}]}})";
+        std::string what;
+        try { loadProjectDocument(b.string()); } catch (const std::exception& e) { what = e.what(); }
+        CHECK(what.find(must) != std::string::npos);
+        if (what.find(must) == std::string::npos) std::printf("    сообщение: %s\n", what.c_str());
+    };
+    expectErr(R"({"file":"polars/n4412_re4e5.pol","Re":3e5})", "не совпадает");
+    expectErr(R"({"file":"polars/нет.pol"})", "не открыть");
+    expectErr(R"({"Re":1e5})", "нет ни file, ни rows");
+    expectErr(R"({"file":"polars/n4412_re4e5.pol","format":"dat"})", "format");
+    expectErr(R"({"Re":1e5,"rows":[[0,0.1,0.01]]})", "rows[0]");
+
+    // validate: без Re и два одинаковых Re
+    Aircraft a = d.project.aircraft;
+    auto& pa = a.surfaces[0].sections[0].airfoil.polars;
+    pa[1].Re = 0;
+    pa.push_back(pa[0]);
+    v = eng->validate(a);
+    auto has = [&](const std::string& x) { return std::any_of(v.begin(), v.end(), [&](const std::string& m) { return m.find(x) != std::string::npos; }); };
+    CHECK(has("Re не задан"));
+    CHECK(has("неоднозначно"));
+}
+
 TEST(validate_messages) {
     auto eng = createEngine(testRegistry());
     Aircraft a = tiltWing();
