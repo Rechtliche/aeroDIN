@@ -272,6 +272,8 @@ public:
              makeOption("corridor", "Коридор перехода", "0", "1 — перебрать наклон роторов при этой скорости"),
              makeOption("mass", "Масса, кг", "", "если в проекте нет масс"),
              makeOption("freeControls", "Свободные рули", "", "через запятую; пусто — все"),
+             makeOption("rotorSet", "Работающие роторы", "auto",
+                        "auto — при V ≥ 5 м/с набор с наименьшей мощностью (пары вместе); all — все; или id через запятую"),
              makeOption("nSpanWing", "Панелей по размаху (крыло)", "16", ""),
              makeOption("nChord", "Панелей по хорде", "4", ""),
              makeOption("nPsi", "Точек по азимуту", "12", ""),
@@ -296,9 +298,10 @@ public:
             std::string fcs = optStr(o, "freeControls", "");
             std::stringstream ss(fcs);
             for (std::string t; std::getline(ss, t, ',');) if (!t.empty()) to.freeControls.push_back(t);
-            TrimResult tr = trimAircraft(ac, fc, eo, to);
+            const RotorSetTrim rs = trimWithRotorSet(ac, fc, eo, to, optStr(o, "rotorSet", "auto"));
+            const TrimResult& tr = rs.trim;
             pr = tr.eval.pr;
-            FlightCondition fcOut = fc;
+            FlightCondition fcOut = rs.fc;
             fcOut.alphaDeg = tr.alphaDeg;
             for (auto& [k, v] : tr.controlsDeg) fcOut.controlsDeg[k] = v;
             for (auto& [k, v] : tr.rpm) fcOut.rotors[k].rpm = v;
@@ -315,6 +318,28 @@ public:
             pr.scalars["cg_x_m"] = tr.mass.cg.x;
             for (auto& [k, v] : tr.controlsDeg) pr.scalars["trim_" + k + "_deg"] = v;
             for (auto& [k, v] : tr.rpm) pr.scalars["trim_rpm_" + k] = v;
+            // набор роторов
+            pr.scalars["trim_rotor_sets_tried"] = rs.tried;
+            std::string off;
+            for (const auto& r : ac.rotors) {
+                auto it0 = fc.rotors.find(r.id);
+                const bool wasFree = (it0 == fc.rotors.end() || (it0->second.enabled && it0->second.rpm <= 0));
+                if (!wasFree) continue;
+                const bool on = std::find(rs.used.begin(), rs.used.end(), r.id) != rs.used.end();
+                pr.scalars["trim_rotor_on_" + r.id] = on ? 1 : 0;
+                if (!on) off += (off.empty() ? "" : ", ") + r.id;
+            }
+            if (rs.powerAll > 0) pr.scalars["trim_power_all_rotors_W"] = rs.powerAll;
+            if (!off.empty())
+                pr.messages.push_back(makeMessage(Message::Level::Info, "балансировка: выключены роторы " + off +
+                                                  " (набор с наименьшей мощностью из " + std::to_string(rs.tried) + ")"));
+            if (rs.powerAll > 0 && rs.powerChosen > 0 && rs.powerChosen < 0.85 * rs.powerAll && !off.empty())
+                pr.findings.push_back(makeFinding(DesignFinding::Severity::Info, "cruise_rotor_set_suboptimal", "performance",
+                                       "Со всеми роторами мощность на " +
+                                           std::to_string(static_cast<int>(std::lround(100 * (rs.powerAll / rs.powerChosen - 1)))) +
+                                           " % больше, чем без " + off,
+                                       "case:" + fc.label, rs.powerAll / rs.powerChosen - 1, 0.15, "",
+                                       "в этом режиме выключать (или флюгировать) " + off + "; проверить сопротивление остановленных винтов"));
             if (!tr.note.empty()) pr.messages.push_back(makeMessage(Message::Level::Info, tr.note));
             if (!tr.converged) pr.status = Status::NotConverged;
             if (!tr.feasible)
@@ -322,8 +347,8 @@ public:
                                        "В этой точке нет балансировки в пределах органов управления и оборотов",
                                        "case:" + fc.label, 0, 0, "", "изменить наклон роторов, скорость или центровку"));
             if (sink.isCancelled()) { pr.status = Status::Cancelled; return pr; }
-            if (optNum(o, "oei", 0) != 0) oeiCheck(ac, fc, eo, to, pr, sink);
-            if (optNum(o, "corridor", 0) != 0) corridorCheck(ac, fc, eo, to, pr, sink);
+            if (optNum(o, "oei", 0) != 0) oeiCheck(ac, rs.fc, eo, to, pr, sink);
+            if (optNum(o, "corridor", 0) != 0) corridorCheck(ac, rs.fc, eo, to, pr, sink);
         } catch (const std::exception& e) {
             fail(pr, Status::Error, std::string("trim: ") + e.what());
         }
