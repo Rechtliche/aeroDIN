@@ -565,8 +565,8 @@ TEST(sweeps_expand) {
     CHECK(pts.size() == 9);
     CHECK_NEAR(pts[3].condition.airspeed, 15, 1e-12);   // внешний цикл — sweeps[0]
     CHECK_NEAR(pts[3].condition.betaDeg, -2, 1e-12);
-    CHECK_NEAR(expandSweeps({"", {}, {{Sweep::Param::Alpha, "", 0, 1, 0.1}}, "", {}, false}, ac).size(), 11, 0);  // плавающий шаг
-    CHECK_NEAR(expandSweeps({"", {}, {{Sweep::Param::Alpha, "", 5, -5, -2.5}}, "", {}, false}, ac).size(), 5, 0);
+    CHECK(expandSweeps({"", {}, {{Sweep::Param::Alpha, "", 0, 1, 0.1}}, "", {}, false}, ac).size() == 11);  // плавающий шаг
+    CHECK(expandSweeps({"", {}, {{Sweep::Param::Alpha, "", 5, -5, -2.5}}, "", {}, false}, ac).size() == 5);
     CHECK_THROWS(expandSweeps({"", {}, {{Sweep::Param::Alpha, "", 0, 5, 0}}, "", {}, false}, ac));
     CHECK_THROWS(expandSweeps({"", {}, {{Sweep::Param::Alpha, "", 0, 5, -1}}, "", {}, false}, ac));
     // tilt без target — все роторы
