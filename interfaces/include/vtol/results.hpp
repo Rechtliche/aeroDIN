@@ -19,6 +19,13 @@ struct Coefficients {
     double CL = 0, CD = 0, CY = 0;
     double Cl = 0, Cm = 0, Cn = 0;
     double CDi = 0, CDp = 0;          // индуктивное / профильное
+
+    // v0.4: какие поля посчитаны (0 и «не считалось» различаются). Решатель ставит биты
+    // для каждого заполненного поля; filled == 0 — решатель до v0.4, GUI ведёт себя по-старому.
+    enum Bit : std::uint16_t { kCL = 1, kCD = 2, kCY = 4, kCl = 8, kCm = 16, kCn = 32, kCDi = 64, kCDp = 128 };
+    std::uint16_t filled = 0;
+    bool has(Bit b) const { return (filled & b) != 0; }
+    void set(Bit b) { filled = static_cast<std::uint16_t>(filled | b); }
 };
 
 // Производные устойчивости (1/рад), заполняются при options["derivatives"]="1".
