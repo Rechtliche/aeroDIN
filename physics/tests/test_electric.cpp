@@ -112,6 +112,13 @@ int main() {
         ElectricOptions o;
         const ElectricPoint c = electricPoint(motor(210, 0.0482, 2.6, 40), src, rpm2rad(6500), 2.86, 1, o);
         T::truth("ток больше паспортного maxCurrent — ok = false", !c.ok && c.note.find("паспортного") != std::string::npos);
+        // частичный газ: ток мотора больше тока батареи; предел между ними должен срабатывать (по току мотора)
+        const ElectricPoint pg = electricPoint(motor(210, 0.0482, 2.6), src, rpm2rad(3000), 2.0, 1, o);
+        std::printf("   частичный газ: ток мотора %.1f А, ток батареи %.1f А\n", pg.currentMotor, pg.current);
+        T::truth("частичный газ: ток мотора > тока батареи", pg.currentMotor > pg.current * 1.3);
+        const double lim = 0.5 * (pg.currentMotor + pg.current);
+        const ElectricPoint pl = electricPoint(motor(210, 0.0482, 2.6, lim), src, rpm2rad(3000), 2.0, 1, o);
+        T::truth("предел мотора между током батареи и током мотора — ok = false", !pl.ok && pl.note.find("паспортного") != std::string::npos);
         o.batteryMaxCurrent = 100;
         const ElectricPoint d = electricPoint(motor(210, 0.0482, 2.6), src, rpm2rad(5500), 2.05, 4, o);
         T::truth("общий ток 4 моторов больше предела батареи — ok = false", !d.ok);

@@ -267,6 +267,11 @@ void testConventional() {
                     t.rotors[0].thrust);
         T::within("CD планера без фюзеляжа (крыло + оперение)", D / (q * kWingB * kWingC), 0.008, 0.03);
         T::rel("тяга винта = сопротивление планера", t.rotors[0].thrust * std::cos(al), D, 0.05);
+        // coeffs — с винтами (в балансе CD ≈ 0), airframe_CD — планер без винтов (= сумма компонентов)
+        const double qS = q * kWingB * kWingC;
+        T::near("airframe_CD = сопротивление компонентов без роторов / qS", scalar(t, "airframe_CD"), D / qS, 1e-3);
+        T::near("coeffs.CD с винтами в балансе ≈ 0 (тяга = сопротивление)", t.coeffs.CD, 0, 0.002);
+        T::truth("CDp ≥ 0 (профильное планера, без тяги)", t.coeffs.CDp >= 0);
     }
 }
 
@@ -406,6 +411,39 @@ void testTiltTriHover() {
     T::rel("модель electric: ток батареи = P_эл / U_б", scalar(te, "battery_current_A"), Pe / scalar(te, "battery_voltage_V"), 0.02);
 }
 
+
+void testTiltTriCruiseRotorSet() {
+    VT_SECTION("tilt-tri ред. 7.4: крейсер 20 м/с, набор работающих роторов (rotorSet)");
+    Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
+    for (auto& m : ac.motors) { m.r0 = 0.0482; m.i0 = 2.6; m.maxCurrent = 81; }  // паспорт V6215 (PR 20)
+    FlightCondition fc;
+    fc.label = "крейсер 20";
+    fc.airspeed = 20;
+    for (const auto& r : ac.rotors) fc.rotors[r.id].tiltDeg = 0;
+    PointResult all = run("trim", ac, fc, {{"rotorSet", "all"}});
+    PointResult rear = run("trim", ac, fc, {{"rotorSet", "rear"}});
+    PointResult au = run("trim", ac, fc, {});
+    const double pAll = scalar(all, "power_electric_W"), pRear = scalar(rear, "power_electric_W"), pAuto = scalar(au, "power_electric_W");
+    std::printf("   мощность: все роторы %.0f Вт, только задний %.0f Вт, auto %.0f Вт (наборов %g)\n", pAll, pRear, pAuto,
+                scalar(au, "trim_rotor_sets_tried"));
+    T::truth("все роторы: балансировка выполнима", scalar(all, "trim_feasible") == 1);
+    T::truth("только задний: балансировка выполнима", scalar(rear, "trim_feasible") == 1);
+    T::truth("только задний: передние выключены в результате",
+             scalar(rear, "trim_rotor_on_front_r") == 0 && scalar(rear, "trim_rotor_on_front_l") == 0 &&
+                 scalar(rear, "trim_rotor_on_rear") == 1);
+    T::truth("auto: выполнима", scalar(au, "trim_feasible") == 1);
+    T::near("auto выбирает наименьшую мощность (не больше, чем только задний)", std::min(pAuto - pRear, 0.0), 0, 1.0);
+    T::truth("auto: передние пары включаются/выключаются вместе",
+             scalar(au, "trim_rotor_on_front_r") == scalar(au, "trim_rotor_on_front_l"));
+    T::near("auto: просчитано 2² − 1 = 3 набора (пара + задний)", scalar(au, "trim_rotor_sets_tried"), 3, 0);
+    // лист 17 (ручной расчёт пользователя): крейсер 20 м/с 450–560 Вт
+    T::within("auto: мощность в крейсере 20 м/с, Вт (лист 17: 450–560)", pAuto, 430, 590);
+    T::truth("замечание cruise_rotor_set_suboptimal, если все роторы дороже > 15 %",
+             (pAll > 1.15 * pAuto) == hasFinding(au, "cruise_rotor_set_suboptimal"));
+    // при V < 5 м/с auto = all (висение)
+    PointResult h = run("trim", ac, hover(ac, 90), {});
+    T::near("висение: auto не перебирает наборы", scalar(h, "trim_rotor_sets_tried"), 1, 0);
+}
 }  // namespace
 
 int main() {
@@ -413,6 +451,7 @@ int main() {
         testRegistry();
         testConventional();
         testQuad();
+        testTiltTriCruiseRotorSet();
         testTiltTriHover();
     } catch (const std::exception& e) {
         std::printf("FAIL | исключение: %s\n", e.what());

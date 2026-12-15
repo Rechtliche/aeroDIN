@@ -9,6 +9,8 @@
 #include "support/project_json.hpp"
 #include "vtol/core/avl_io.hpp"
 #include "vtol/geom/pose.hpp"
+#include "vtol/geom/rotor.hpp"
+#include "vtol/physics/bemt.hpp"
 #include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/stability.hpp"
 
@@ -77,6 +79,34 @@ int main() {
                     fc.rotors["x"].tiltDeg = t;
                     std::snprintf(nm, sizeof nm, "ход [%g, %g], наклон %g°", lo, hi, t);
                     T::near(nm, physics::rotorTilt(r, fc), geom::rotorTiltDeg(r, fc), 0);
+                }
+            }
+        }
+        VT_SECTION("Одна лопасть с ядром: physics::defaultBladeStations = geom::bladeStations");
+        {
+            for (auto [d, p] : {std::pair{0.5613, 7.4}, std::pair{0.254, 4.7}, std::pair{1.2, 20.0}}) {
+                Rotor r;
+                r.diameter = d;
+                r.pitchInch = p;
+                r.blades = 2;
+                for (int n : {5, 25, 40}) {
+                    auto a = physics::defaultBladeStations(r, n);
+                    auto b = geom::bladeStations(r, n);
+                    char nm[160];
+                    std::snprintf(nm, sizeof nm, "D %g м, шаг %g″, %d станций: число", d, p, n);
+                    T::near(nm, double(a.size()), double(b.size()), 0);
+                    double dr = 0, dc = 0, dt = 0;
+                    bool sameAf = a.size() == b.size();
+                    for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i) {
+                        dr = std::max(dr, std::abs(a[i].rR - b[i].rR));
+                        dc = std::max(dc, std::abs(a[i].chordR - b[i].chordR));
+                        dt = std::max(dt, std::abs(a[i].twistDeg - b[i].twistDeg));
+                        sameAf = sameAf && a[i].airfoil == b[i].airfoil;
+                    }
+                    std::snprintf(nm, sizeof nm, "D %g м, шаг %g″, %d станций: max |Δr/R|, |Δc/R|, |Δβ|", d, p, n);
+                    T::near(nm, dr + dc + dt, 0, 1e-12);
+                    std::snprintf(nm, sizeof nm, "D %g м, шаг %g″, %d станций: профиль тот же", d, p, n);
+                    T::truth(nm, sameAf);
                 }
             }
         }

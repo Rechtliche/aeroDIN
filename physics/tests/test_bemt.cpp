@@ -5,7 +5,12 @@
 //  4) Косой обдув: H-сила по потоку, асимметрия.
 //  5) Пропеллер в осевом потоке: T(J) убывает, нулевая тяга около геометрического шага, КПД < 1.
 //  6) Стенд Hobbywing V6215 + MV 22.1×7.4 при 46 В — это данные калибровки (не независимый эталон):
-//     проверка, что калибровка не «уплыла» после изменений поляр.
+//     проверка, что калибровка не «уплыла» после изменений поляр (тяга и измеренный момент на валу).
+//  7) UIUC APC 10×4.7 SF — лопасть с известной геометрией, без калибровки: фактическое расхождение
+//     (ограничение: профиль APC неизвестен), см. README physics.
+#include <fstream>
+#include <sstream>
+
 #include "support/check.hpp"
 #include "vtol/physics/bemt.hpp"
 
@@ -25,6 +30,21 @@ Rotor prop22() {
     r.thrustAxisCruise = {0, 0, 1};  // ось вверх
     r.tiltMinDeg = r.tiltMaxDeg = 0;
     return r;
+}
+// таблица чисел из файла UIUC (строки, начинающиеся с цифры)
+std::vector<std::vector<double>> readTable(const std::string& f) {
+    std::ifstream in(f);
+    std::vector<std::vector<double>> v;
+    std::string l;
+    while (std::getline(in, l)) {
+        if (l.empty() || !(std::isdigit(static_cast<unsigned char>(l[0])) || l[0] == '.' || l[0] == ' ')) continue;
+        std::istringstream s(l);
+        std::vector<double> r;
+        double x;
+        while (s >> x) r.push_back(x);
+        if (r.size() >= 2) v.push_back(r);
+    }
+    return v;
 }
 }  // namespace
 
@@ -122,12 +142,78 @@ int main() {
         const double rpm[] = {2931, 3981, 4624, 5533, 6301, 7220};
         const double Tg[] = {2117, 3974, 5429, 7858, 10208, 13879};
         const double Pe[] = {227.3, 534, 840.5, 1467.4, 2214.4, 3733.4};
+        const double Qm[] = {0.56, 1.03, 1.41, 2.05, 2.68, 3.68};  // момент на валу, Н·м (тот же лист стенда)
         for (int i = 0; i < 6; ++i) {
             BemtResult s = solveBemt(b, rpm[i] * kPi / 30, {0, 0}, 1, o);
             const std::string t = "стенд " + std::to_string(static_cast<int>(rpm[i])) + " об/мин: ";
-            T::rel(t + "тяга, г", s.T / 9.80665 * 1000, Tg[i], 0.05);
-            T::rel(t + "эл. мощность (η привода 0.75), Вт", s.P / o.driveEfficiency, Pe[i], 0.15);
+            T::rel(t + "тяга, г", s.T / 9.80665 * 1000, Tg[i], 0.035);
+            T::rel(t + "момент на валу, Н·м", s.Q, Qm[i], 0.035);
+            // FM стенда = T^1,5 / (√(2ρA)·Q·ω): 0,71…0,73
+            const double fmStand = std::pow(Tg[i] * 9.80665e-3, 1.5) / (std::sqrt(2 * rho * A) * Qm[i] * rpm[i] * kPi / 30);
+            T::near(t + "FM против стенда", s.FM, fmStand, 0.04);
+            T::rel(t + "эл. мощность (постоянный η привода 0.8), Вт", s.P / o.driveEfficiency, Pe[i], 0.10);
         }
     }
+    VT_SECTION("UIUC APC 10×4.7 SF: известная геометрия лопасти, без калибровки (фактическое расхождение, ограничение)");
+    {
+        // Brandt & Selig, UIUC Propeller Data Site vol. 1: apcsf_10x4.7_geom (r/R, c/R, β), статика kt0835,
+        // J-развёртка rd0840 при 6020 об/мин. Профиль APC не опубликован — это главное неизвестное:
+        // NACA 4412 даёт заниженную тягу, E63 (тонкий, сильно изогнутый) — завышенную в полёте.
+        // Требование «±10 %» эта сверка НЕ выполняет; полосы ниже фиксируют сегодняшнее поведение, чтобы
+        // изменение модели было видно (и обновлено в README), а не прошло молча.
+        const std::string d = std::string(VTOL_PHYSICS_REF_DIR) + "/uiuc/";
+        auto geomT = readTable(d + "apcsf_10x4.7_geom.txt");
+        T::truth("геометрия APC прочитана (18 станций)", geomT.size() == 18);
+        std::vector<std::array<double, 2>> e63;
+        {
+            std::ifstream in(d + "e63.dat");
+            std::string l;
+            std::getline(in, l);
+            double x, y;
+            while (in >> x >> y) e63.push_back({x, y});
+        }
+        T::truth("координаты E63 прочитаны", e63.size() > 50);
+        struct Case { const char* name; double ctLo, ctHi, cpLo, cpHi, j0Lo, j0Hi; };
+        for (const Case& cs : {Case{"NACA 4412", 0.74, 0.86, 0.58, 0.72, 0.53, 0.61},
+                               Case{"E63", 0.90, 1.22, 0.90, 1.30, 0.72, 0.80}}) {
+            Rotor r;
+            r.diameter = 0.254;
+            r.blades = 2;
+            for (auto& g : geomT) {
+                BladeStation s;
+                s.rR = g[0];
+                s.chordR = g[1];
+                s.twistDeg = g[2];
+                s.airfoil = cs.name;
+                r.blade.push_back(s);
+            }
+            BladeGeom bb = makeBlade(r, 30);
+            T::near(std::string(cs.name) + ": заданная лопасть без калибровки (cdScale)", bb.cdScale, 1.0, 0);
+            if (std::string(cs.name) == "E63")
+                for (auto& a : bb.airfoil) a.xy = e63;
+            double ctMin = 9, ctMax = 0, cpMin = 9, cpMax = 0;
+            for (auto& st : readTable(d + "apcsf_10x4.7_static_kt0835.txt")) {
+                const double nrev = st[0] / 60;
+                BemtResult s = solveBemt(bb, 2 * kPi * nrev, {0, 0}, 1, o);
+                ctMin = std::min(ctMin, s.CT / st[1]); ctMax = std::max(ctMax, s.CT / st[1]);
+                cpMin = std::min(cpMin, s.CP / st[2]); cpMax = std::max(cpMax, s.CP / st[2]);
+            }
+            const std::string t = std::string("APC 10×4.7, профиль ") + cs.name + ": ";
+            T::within(t + "статика CT/CT_UIUC, мин", ctMin, cs.ctLo, cs.ctHi);
+            T::within(t + "статика CT/CT_UIUC, макс", ctMax, cs.ctLo, cs.ctHi);
+            T::within(t + "статика CP/CP_UIUC, мин", cpMin, cs.cpLo, cs.cpHi);
+            T::within(t + "статика CP/CP_UIUC, макс", cpMax, cs.cpLo, cs.cpHi);
+            // J нулевой тяги при 6020 об/мин (UIUC: 0,65)
+            const double nrev = 6020.0 / 60;
+            double jPrev = 0, tPrev = 1, j0 = 0;
+            for (double J = 0.3; J < 1.0; J += 0.01) {
+                BemtResult s = solveBemt(bb, 2 * kPi * nrev, {J * nrev * 0.254, 0}, 1, o);
+                if (tPrev > 0 && s.CT <= 0) { j0 = jPrev + (J - jPrev) * tPrev / (tPrev - s.CT); break; }
+                jPrev = J; tPrev = s.CT;
+            }
+            T::within(t + "J нулевой тяги (UIUC 0,65)", j0, cs.j0Lo, cs.j0Hi);
+        }
+    }
+
     return T::finish("test_bemt");
 }

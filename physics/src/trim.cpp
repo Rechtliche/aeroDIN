@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <sstream>
 
 #include "vtol/physics/wing_geometry.hpp"
 
@@ -193,6 +195,92 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
     tr.feasible = tr.converged && !atBound;
     if (tr.converged && atBound) tr.note = "баланс найден на упоре органа управления или на максимуме оборотов";
     return tr;
+}
+
+namespace {
+double powerOf(const TrimResult& t) {
+    auto it = t.eval.pr.scalars.find("power_electric_W");
+    return it == t.eval.pr.scalars.end() ? -1 : it->second;
+}
+}  // namespace
+
+RotorSetTrim trimWithRotorSet(const Aircraft& ac, const FlightCondition& fc, const EvalOptions& eo, const TrimOptions& to,
+                              const std::string& spec) {
+    // свободные роторы: включены и без заданных оборотов
+    std::vector<const Rotor*> freeR;
+    for (const auto& r : ac.rotors) {
+        auto it = fc.rotors.find(r.id);
+        const RotorState st = it == fc.rotors.end() ? RotorState{} : it->second;
+        if (st.enabled && st.rpm <= 0) freeR.push_back(&r);
+    }
+    auto withSet = [&](const std::vector<std::string>& on) {
+        FlightCondition f = fc;
+        for (const Rotor* r : freeR)
+            if (std::find(on.begin(), on.end(), r->id) == on.end()) f.rotors[r->id].enabled = false;
+        return f;
+    };
+    std::vector<std::string> all;
+    for (const Rotor* r : freeR) all.push_back(r->id);
+    RotorSetTrim out;
+    auto runSet = [&](const std::vector<std::string>& on) {
+        RotorSetTrim t;
+        t.fc = withSet(on);
+        t.trim = trimAircraft(ac, t.fc, eo, to);
+        t.used = on;
+        t.powerChosen = powerOf(t.trim);
+        return t;
+    };
+    std::string sp = spec.empty() ? "auto" : spec;
+    if (sp != "all" && sp != "auto") {  // явный список
+        std::vector<std::string> on;
+        std::stringstream ss(sp);
+        for (std::string id; std::getline(ss, id, ',');) {
+            id.erase(0, id.find_first_not_of(' '));
+            id.erase(id.find_last_not_of(' ') + 1);
+            if (std::find(all.begin(), all.end(), id) == all.end())
+                throw std::runtime_error("rotorSet: ротор '" + id + "' не найден среди включённых без заданных оборотов");
+            on.push_back(id);
+        }
+        out = runSet(on);
+        out.tried = 1;
+        return out;
+    }
+    out = runSet(all);
+    out.tried = 1;
+    if (out.trim.feasible) out.powerAll = out.powerChosen;
+    if (sp == "all" || airVelocity(fc).norm() < 5.0) return out;
+    // зеркальные пары — один «узел» перебора
+    std::vector<std::vector<std::string>> units;
+    std::vector<bool> taken(freeR.size(), false);
+    for (std::size_t i = 0; i < freeR.size(); ++i) {
+        if (taken[i]) continue;
+        taken[i] = true;
+        std::vector<std::string> u{freeR[i]->id};
+        for (std::size_t j = i + 1; j < freeR.size(); ++j) {
+            const Vec3 a = freeR[i]->hub, b = freeR[j]->hub;
+            if (!taken[j] && std::abs(a.x - b.x) < 1e-3 && std::abs(a.z - b.z) < 1e-3 && std::abs(a.y + b.y) < 1e-3 &&
+                std::abs(a.y) > 1e-3) {
+                u.push_back(freeR[j]->id);
+                taken[j] = true;
+            }
+        }
+        units.push_back(u);
+    }
+    if (units.size() < 2 || units.size() > 5) return out;  // > 5 узлов: 31+ балансировок — только all
+    RotorSetTrim best = out;
+    const unsigned full = (1u << units.size()) - 1;
+    for (unsigned mask = 1; mask < full; ++mask) {
+        std::vector<std::string> on;
+        for (std::size_t k = 0; k < units.size(); ++k)
+            if (mask & (1u << k)) on.insert(on.end(), units[k].begin(), units[k].end());
+        RotorSetTrim t = runSet(on);
+        ++out.tried;
+        if (!t.trim.feasible || t.powerChosen < 0) continue;
+        if (!best.trim.feasible || best.powerChosen < 0 || t.powerChosen < best.powerChosen) best = t;
+    }
+    best.tried = out.tried;
+    best.powerAll = out.powerAll;
+    return best;
 }
 
 }  // namespace vtol::physics

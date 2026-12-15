@@ -139,6 +139,7 @@ std::shared_ptr<const Polar360> PolarDB::build(const Airfoil& af, double Re) con
         opt = opt_;
     }
     const auto meas = usablePolars(af);
+    double dataMach = 0;  // Mach, при котором сняты данные таблицы (airfoil2d — несжимаемый, 0)
     if (!meas.empty()) {
         // внешние поляры: две соседние по Re, общий диапазон углов, шаг 1°
         std::size_t j = 0;
@@ -154,6 +155,7 @@ std::shared_ptr<const Polar360> PolarDB::build(const Airfoil& af, double Re) con
         };
         const auto a0 = col(p0, 0), a1 = col(p1, 0);
         const double lo = std::max(a0.front(), a1.front()), hi = std::min(a0.back(), a1.back());
+        dataMach = (1 - t) * p0.Mach + t * p1.Mach;
         for (double a = std::ceil(lo); a <= hi + 1e-9; a += 1) {
             A.push_back(a);
             L.push_back((1 - t) * interp1(a0, col(p0, 1), a) + t * interp1(a1, col(p1, 1), a));
@@ -163,6 +165,7 @@ std::shared_ptr<const Polar360> PolarDB::build(const Airfoil& af, double Re) con
     }
     if (A.size() < 8) {  // нет внешних данных (или их мало) — расчёт airfoil2d
         A.clear(); L.clear(); D.clear(); M.clear();
+        dataMach = 0;
         PanelAirfoil pa(airfoilCoordinates(af, 160));
         ViscousOptions vo;
         vo.Re = Re;
@@ -172,6 +175,7 @@ std::shared_ptr<const Polar360> PolarDB::build(const Airfoil& af, double Re) con
             A.push_back(a); L.push_back(r.cl); D.push_back(r.cd); M.push_back(r.cm);
         }
     }
+    t->machData = dataMach;
     const std::size_t n = A.size();
     const double stepDeg = A.size() > 1 ? A[1] - A[0] : 1.0;
     // линейный участок: МНК по углам -4…+6°
@@ -283,14 +287,19 @@ void PolarDB::eval(const Airfoil& af, double Re, double Mach, double a, double& 
     while (i + 1 < g.size() && g[i] < Re) ++i;
     const double t = (std::log(Re) - std::log(g[i - 1])) / (std::log(g[i]) - std::log(g[i - 1]));
     double l0, d0, m0, l1, d1, m1;
-    table(af, g[i - 1])->eval(a, l0, d0, m0);
-    table(af, g[i])->eval(a, l1, d1, m1);
+    const auto t0 = table(af, g[i - 1]), t1 = table(af, g[i]);
+    t0->eval(a, l0, d0, m0);
+    t1->eval(a, l1, d1, m1);
     cl = l0 + t * (l1 - l0);
     cd = d0 + t * (d1 - d0);
     cm = m0 + t * (m1 - m0);
-    const double beta = std::sqrt(1 - std::pow(clampd(Mach, 0.0, 0.7), 2));
-    cl /= beta;
-    cm /= beta;
+    // Прандтль–Глауэрт от Mach, при котором сняты данные таблицы, до Mach расчёта:
+    // airfoil2d несжимаемый (M_data = 0); внешняя поляра уже содержит сжимаемость своего Mach
+    auto beta = [](double m) { return std::sqrt(1 - std::pow(clampd(m, 0.0, 0.7), 2)); };
+    const double mData = (1 - t) * t0->machData + t * t1->machData;
+    const double k = beta(mData) / beta(Mach);
+    cl *= k;
+    cm *= k;
 }
 
 }  // namespace vtol::physics
