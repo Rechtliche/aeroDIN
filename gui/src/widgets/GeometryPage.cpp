@@ -1,5 +1,7 @@
 #include "widgets/GeometryPage.h"
 
+#include "ContractInit.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -618,8 +620,8 @@ void GeometryPage::storeBody() {
     b.meshFile = bMesh_->text().toStdString();
     b.stations.clear();
     for (int r = 0; r < stations_->rowCount(); ++r)
-        b.stations.push_back({cellNum(stations_, r, 0), cellNum(stations_, r, 1), cellNum(stations_, r, 2),
-                              cellNum(stations_, r, 3), cellNum(stations_, r, 4)});
+        b.stations.push_back(station(cellNum(stations_, r, 0), cellNum(stations_, r, 1), cellNum(stations_, r, 2),
+                                     cellNum(stations_, r, 3), cellNum(stations_, r, 4)));
     renameCurrent(QString::fromStdString(b.id));
     model_->notifyAircraftEdited();
 }
@@ -775,7 +777,7 @@ void GeometryPage::addNode(Kind kind) {
         vtol::Body b;
         b.id = uniq("body", ac.bodies);
         b.shape = SectionShape::Ellipse;
-        b.stations = {{0, 0, 0.05, 0.05, 0}, {0.2, 0.05, 0.1, 0, 0}, {0.6, 0.05, 0.1, 0, 0}, {0.8, 0, 0.05, 0.05, 0}};
+        b.stations = {station(0, 0, 0.05, 0.05, 0), station(0.2, 0.05, 0.1, 0, 0), station(0.6, 0.05, 0.1, 0, 0), station(0.8, 0, 0.05, 0.05, 0)};
         ac.bodies.push_back(b);
         curIndex_ = int(ac.bodies.size()) - 1;
     } else if (kind == Rotor) {

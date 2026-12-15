@@ -1,5 +1,7 @@
 #include "Templates.h"
 
+#include "ContractInit.h"
+
 #include <QObject>
 
 namespace vtol::gui {
@@ -50,7 +52,7 @@ RunCase alphaCase(const char* id, const char* solver, double V) {
     rc.base.label = "крейсер";
     rc.base.airspeed = V;
     rc.base.atm = Atmosphere::isa(0);
-    rc.sweeps = {Sweep{Sweep::Param::Alpha, "", -4, 12, 1}};
+    rc.sweeps = {sweep(Sweep::Param::Alpha, "", -4, 12, 1)};
     rc.options = {{"derivatives", "1"}};
     return rc;
 }
@@ -58,9 +60,9 @@ Body fuselage(double len, double w, double h, SectionShape shape) {
     Body b;
     b.id = "fuselage";
     b.shape = shape;
-    b.stations = {{0, 0, h * 0.5, h * 0.5, 0},           {len * 0.1, w * 0.8, h, 0.05 * h, 0},
-                  {len * 0.35, w, h, 0, 0},               {len * 0.7, w * 0.7, h * 0.85, 0.15 * h, 0},
-                  {len, w * 0.15, h * 0.6, h * 0.45, 0}};
+    b.stations = {station(0, 0, h * 0.5, h * 0.5, 0),           station(len * 0.1, w * 0.8, h, 0.05 * h, 0),
+                  station(len * 0.35, w, h, 0, 0),               station(len * 0.7, w * 0.7, h * 0.85, 0.15 * h, 0),
+                  station(len, w * 0.15, h * 0.6, h * 0.45, 0)};
     return b;
 }
 }  // namespace
@@ -82,9 +84,9 @@ std::vector<ProjectTemplate> projectTemplates() {
         ac.surfaces = {surface("wing", SurfaceRole::Wing, {sec({0.4, 0, 0.06}, 0.25, 2, "NACA 2412"), sec({0.4, 1.0, 0.09}, 0.25, 0, "NACA 2412")}),
                        surface("htail", SurfaceRole::HorizontalTail, {sec({1.15, 0, 0.05}, 0.15, -1, "NACA 0012"), sec({1.18, 0.35, 0.05}, 0.11, -1, "NACA 0012")}),
                        surface("fin", SurfaceRole::VerticalTail, {sec({1.12, 0, 0.08}, 0.18, 0, "NACA 0012"), sec({1.22, 0, 0.32}, 0.10, 0, "NACA 0012")}, false)};
-        ac.surfaces[0].controls = {ControlSurface{"aileron", 0.75, 0.55, 0.95, -20, 20, 0, 1}};
-        ac.surfaces[1].controls = {ControlSurface{"elevator", 0.7, 0, 1, -25, 25, 1, 0}};
-        ac.surfaces[2].controls = {ControlSurface{"rudder", 0.7, 0, 1, -25, 25, 1, 0}};
+        ac.surfaces[0].controls = {control("aileron", 0.75, 0.55, 0.95, -20, 20, 0, 1)};
+        ac.surfaces[1].controls = {control("elevator", 0.7, 0, 1, -25, 25, 1, 0)};
+        ac.surfaces[2].controls = {control("rudder", 0.7, 0, 1, -25, 25, 1, 0)};
         ac.bodies = {fuselage(1.3, 0.06, 0.12, SectionShape::Ellipse)};
         ac.rotors = {rotor("prop", RotorRole::Cruise, {-0.02, 0, 0.06}, {-1, 0, 0}, 0.3, 1)};
         ac.rotors[0].pitchInch = 6;
@@ -103,7 +105,7 @@ std::vector<ProjectTemplate> projectTemplates() {
         Body hub;
         hub.id = "body";
         hub.shape = SectionShape::Revolution;
-        hub.stations = {{-0.08, 0, 0.03, 0.03, 0}, {-0.06, 0.05, 0.06, 0, 0}, {0.06, 0.05, 0.06, 0, 0}, {0.08, 0, 0.03, 0.03, 0}};
+        hub.stations = {station(-0.08, 0, 0.03, 0.03, 0), station(-0.06, 0.05, 0.06, 0, 0), station(0.06, 0.05, 0.06, 0, 0), station(0.08, 0, 0.03, 0.03, 0)};
         ac.bodies = {hub};
         const double a = 0.18;
         const Vec3 up{0, 0, 1};
@@ -118,12 +120,12 @@ std::vector<ProjectTemplate> projectTemplates() {
         hover.solverId = "bemt";
         hover.base.label = "висение";
         hover.base.atm = Atmosphere::isa(0);
-        for (auto& r : ac.rotors) hover.base.rotors[r.id] = RotorState{0, 0, 1.09 * 9.80665 / 4, 0, true};
+        for (auto& r : ac.rotors) hover.base.rotors[r.id] = rotorState(0, 0, 1.09 * 9.80665 / 4, 0, true);
         RunCase fwd = hover;
         fwd.id = "forward";
         fwd.base.label = "полёт вперёд";
         fwd.base.alphaDeg = -8;
-        fwd.sweeps = {Sweep{Sweep::Param::Airspeed, "", 0, 12, 2}};
+        fwd.sweeps = {sweep(Sweep::Param::Airspeed, "", 0, 12, 2)};
         p.cases = {hover, fwd};
         out.push_back({QObject::tr("Квадрокоптер"), QObject::tr("Четыре подъёмных винта на раме X, без крыла."), p});
     }
@@ -136,8 +138,8 @@ std::vector<ProjectTemplate> projectTemplates() {
         ac.refPoint = {0.55, 0, 0.1};
         ac.surfaces = {surface("wing", SurfaceRole::Wing, {sec({0.45, 0, 0.1}, 0.26, 2, "NACA 4412"), sec({0.47, 1.2, 0.1}, 0.24, 1, "NACA 4412")}),
                        surface("vtail", SurfaceRole::VTail, {sec({1.35, 0, 0.12}, 0.18, 0, "NACA 0010"), sec({1.42, 0.25, 0.36}, 0.11, 0, "NACA 0010")})};
-        ac.surfaces[0].controls = {ControlSurface{"aileron", 0.75, 0.5, 0.95, -20, 20, 0, 1}};
-        ac.surfaces[1].controls = {ControlSurface{"ruddervator", 0.7, 0, 1, -25, 25, 1, 1}};
+        ac.surfaces[0].controls = {control("aileron", 0.75, 0.5, 0.95, -20, 20, 0, 1)};
+        ac.surfaces[1].controls = {control("ruddervator", 0.7, 0, 1, -25, 25, 1, 1)};
         ac.bodies = {fuselage(1.4, 0.07, 0.16, SectionShape::Octagon)};
         ac.bodies[0].stations[2].chamfer = ac.bodies[0].stations[3].chamfer = 0.03;
         for (const char* side : {"r", "l"}) {
@@ -150,7 +152,7 @@ std::vector<ProjectTemplate> projectTemplates() {
             n.id = std::string("nacelle_") + side;
             n.shape = SectionShape::Revolution;
             n.origin = {0.28, y, 0.12};
-            n.stations = {{0, 0.0, 0, 0, 0}, {0.04, 0.035, 0, 0, 0}, {0.16, 0.035, 0, 0, 0}, {0.2, 0.0, 0, 0, 0}};
+            n.stations = {station(0, 0.0, 0, 0, 0), station(0.04, 0.035, 0, 0, 0), station(0.16, 0.035, 0, 0, 0), station(0.2, 0.0, 0, 0, 0)};
             n.tiltWithRotor = r.id;
             ac.bodies.push_back(n);
         }
@@ -164,16 +166,16 @@ std::vector<ProjectTemplate> projectTemplates() {
         hover.solverId = "bemt";
         hover.base.label = "висение";
         hover.base.atm = Atmosphere::isa(0);
-        hover.base.rotors = {{"tilt_r", {90, 0, 15, 0, true}}, {"tilt_l", {90, 0, 15, 0, true}}, {"tail", {0, 0, 9, 0, true}}};
+        hover.base.rotors = {{"tilt_r", rotorState(90, 0, 15, 0, true)}, {"tilt_l", rotorState(90, 0, 15, 0, true)}, {"tail", rotorState(0, 0, 9, 0, true)}};
         RunCase trans = hover;
         trans.id = "transition";
         trans.solverId = "coupled";
         trans.base.label = "переход";
         trans.base.airspeed = 12;
-        trans.sweeps = {Sweep{Sweep::Param::Tilt, "", 90, 0, 10}};  // шаг по модулю, направление — от from к to
+        trans.sweeps = {sweep(Sweep::Param::Tilt, "", 90, 0, 10)};  // шаг по модулю, направление — от from к to
         trans.sweeps[0].target = "";
         p.cases = {hover, trans, alphaCase("cruise", "vlm", 20)};
-        p.cases[2].base.rotors = {{"tilt_r", {0, 0, 0, 0, true}}, {"tilt_l", {0, 0, 0, 0, true}}, {"tail", {0, 0, 0, 0, false}}};
+        p.cases[2].base.rotors = {{"tilt_r", rotorState(0, 0, 0, 0, true)}, {"tilt_l", rotorState(0, 0, 0, 0, true)}, {"tail", rotorState(0, 0, 0, 0, false)}};
         out.push_back({QObject::tr("Tilt-rotor"), QObject::tr("Крыло, V-оперение, два поворотных винта с гондолами, хвостовой подъёмный винт."), p});
     }
     return out;

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "ContractInit.h"
 #include "MeshBuilder.h"
 #include "ProjectModel.h"
 #include "stub/StubEngine.h"
@@ -226,7 +227,12 @@ private slots:
         // Точки поляры из polars[] важнее коэффициентов.
         PointResult q;
         Polar pol;
-        pol.points.push_back({2, 0.6, 0.012, -0.09, 1, 1});
+        PolarPoint pp;
+        pp.alphaDeg = 2;
+        pp.cl = 0.6;
+        pp.cd = 0.012;
+        pp.cm = -0.09;
+        pol.points.push_back(pp);
         q.polars.push_back(pol);
         q.coeffs.CL = 99;
         CaseResult r2;
@@ -245,8 +251,14 @@ private slots:
         f.pointScalars["Cp"] = {1.0, 0.1};
         p.fields.push_back(f);
         QCOMPARE(int(AirfoilPage::pointCp(p).size()), 2);
-        Polyline other{"wake", {{0, 0, 0}}, {5.0}};
-        Polyline cp{"Cp_upper", {{0, 0, 0}, {0.5, 0, 0}, {1, 0, 0}}, {1.0, -0.8, 0.2}};
+        Polyline other;
+        other.name = "wake";
+        other.points = {{0, 0, 0}};
+        other.scalar = {5.0};
+        Polyline cp;
+        cp.name = "Cp_upper";
+        cp.points = {{0, 0, 0}, {0.5, 0, 0}, {1, 0, 0}};
+        cp.scalar = {1.0, -0.8, 0.2};
         p.lines = {other, cp};
         auto c = AirfoilPage::pointCp(p);                                // линия с «cp» в имени важнее поля
         QCOMPARE(int(c.size()), 3);
@@ -354,7 +366,7 @@ private slots:
     void cancelStopsRun() {
         auto m = openModel();
         RunCase rc = m->project().cases.at(0);
-        rc.sweeps = {Sweep{Sweep::Param::Alpha, "", -10, 10, 0.01}};  // 2001 точка ≈ 30 с
+        rc.sweeps = {sweep(Sweep::Param::Alpha, "", -10, 10, 0.01)};  // 2001 точка ≈ 30 с
         QSignalSpy fin(m.get(), &ProjectModel::runFinished);
         QVERIFY(m->runCase(rc));
         QTest::qWait(100);
@@ -473,7 +485,7 @@ private slots:
     void bodyShapesAndDuct() {
         Body b;
         b.shape = SectionShape::Revolution;
-        b.stations = {{0, 0.1, 0.3, 0.1, 0}, {1, 0.1, 0.3, 0.1, 0}};
+        b.stations = {station(0, 0.1, 0.3, 0.1, 0), station(1, 0.1, 0.3, 0.1, 0)};
         auto m = bodyMesh(b);
         for (auto& p : m.points) QVERIFY(std::abs(std::hypot(p.y, p.z - 0.2) - 0.1) < 1e-9);  // радиус = полуширина, ось на z = 0,2
         b.shape = SectionShape::Ellipse;
@@ -495,8 +507,8 @@ private slots:
 
     void surfaceTiltJoint() {
         LiftingSurface s;
-        s.sections = {WingSection{{0, 0, 0}, 0.2, 0, {"NACA 0012", {}}}, WingSection{{0, 1, 0}, 0.2, 0, {"NACA 0012", {}}}};
-        s.tilt = TiltJoint{{0, 0, 0}, {0, 1, 0}, 0, 90, "wing_tilt"};
+        s.sections = {section({0, 0, 0}, 0.2, 0, "NACA 0012"), section({0, 1, 0}, 0.2, 0, "NACA 0012")};
+        s.tilt = tiltJoint({0, 0, 0}, {0, 1, 0}, 0, 90, "wing_tilt");
         // Поворот по правилу правой руки вокруг +y, как у роторов (ось тяги −x → +z при 90°):
         // tilt-wing на 90° — носок вверх, задняя кромка внизу, хорда вдоль будущей тяги.
         auto m = surfaceMesh(s, 90);
@@ -515,9 +527,9 @@ private slots:
         p.aircraft.rotors[0].ductChord = 0.07;
         p.aircraft.rotors[0].variablePitch = true;
         p.aircraft.rotors[1].coaxialWith = "tail";
-        p.aircraft.surfaces[0].tilt = TiltJoint{{0.5, 0, 0.1}, {0, 1, 0}, -5, 95, "wing_tilt"};
+        p.aircraft.surfaces[0].tilt = tiltJoint({0.5, 0, 0.1}, {0, 1, 0}, -5, 95, "wing_tilt");
         p.cases[0].base.rotors["tilt_r"].collectiveDeg = 12.5;
-        p.cases[1].sweeps.push_back(Sweep{Sweep::Param::Geometry, "surfaces/wing/sections/1/chord", 0.2, 0.3, 0.05});
+        p.cases[1].sweeps.push_back(sweep(Sweep::Param::Geometry, "surfaces/wing/sections/1/chord", 0.2, 0.3, 0.05));
         m->newProject(p);
         QVERIFY(m->modified());
         QTemporaryDir d;
