@@ -945,6 +945,10 @@ public:
                 pr.messages.push_back(makeMessage(Message::Level::Info,
                     "linear: среднее — расчётом в среднем каждого смещённого входа; p05/p95 — по выборке линейной модели "
                     "(20000), если есть равномерные входы, иначе нормальные квантили"));
+            if (r.q.count("power_hover_W") || r.q.count("power_cruise_W"))
+                pr.messages.push_back(makeMessage(Message::Level::Warning,
+                    "uncertainty: разброс мощности занижен — нет погрешности винта по мощности (err:cp ждёт опцию bladeCdScale). "
+                    "Нижняя оценка: невязка стенда Hobbywing V6215 по моменту −3.2…+1.2 %; перенос на другие винты не установлен"));
             // шум балансировки (trim) ±1–3 Вт: разность меньше 10 шумов — производная ненадёжна
             for (const char* q : {"power_hover_W", "power_cruise_W"}) {
                 auto it = r.q.find(q);
