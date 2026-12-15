@@ -8,43 +8,81 @@
 
 namespace vtol::physics {
 
+namespace {
+// естественный кубический сплайн (тот же алгоритм, что geom::CubicSpline; physics зависит только от interfaces)
+double naturalSpline(const std::vector<double>& x, const std::vector<double>& y, double v) {
+    const std::size_t n = x.size();
+    std::vector<double> m(n, 0.0), c(n, 0.0), d(n, 0.0);
+    for (std::size_t i = 1; i + 1 < n; ++i) {
+        const double h0 = x[i] - x[i - 1], h1 = x[i + 1] - x[i];
+        const double r = 6 * ((y[i + 1] - y[i]) / h1 - (y[i] - y[i - 1]) / h0);
+        const double den = 2 * (h0 + h1) - h0 * c[i - 1];
+        c[i] = h1 / den;
+        d[i] = (r - h0 * d[i - 1]) / den;
+    }
+    for (std::size_t i = n - 2; i >= 1; --i) {
+        m[i] = d[i] - c[i] * m[i + 1];
+        if (i == 1) break;
+    }
+    auto it = std::upper_bound(x.begin(), x.end(), v);
+    std::size_t i = it == x.begin() ? 0 : static_cast<std::size_t>(it - x.begin()) - 1;
+    i = std::min(i, n - 2);
+    const double h = x[i + 1] - x[i], a = (x[i + 1] - v) / h, b = (v - x[i]) / h;
+    return a * y[i] + b * y[i + 1] + ((a * a * a - a) * m[i] + (b * b * b - b) * m[i + 1]) * h * h / 6;
+}
+}  // namespace
+
+std::vector<BladeStation> defaultBladeStations(const Rotor& r, int n) {
+    // ДОЛЖНО совпадать с geom::bladeStations ядра (проверяется в test_avl): та же таблица хорды,
+    // крутка по шагу, NACA 4412, сгущение к концу.
+    const std::vector<double> rr{0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95, 1.00};
+    const std::vector<double> cR{0.120, 0.150, 0.160, 0.155, 0.145, 0.130, 0.115, 0.095, 0.070, 0.045};
+    const double R = 0.5 * r.diameter;
+    const double P = r.pitchInch * 0.0254;
+    std::vector<BladeStation> st;
+    n = std::max(n, 3);
+    for (int i = 0; i < n; ++i) {
+        const double t = double(i) / (n - 1);
+        const double x = 0.15 + 0.85 * std::sin(0.5 * kPi * t);
+        BladeStation b;
+        b.rR = x;
+        b.chordR = std::max(0.01, naturalSpline(rr, cR, x));
+        b.twistDeg = R > 0 ? rad2deg(std::atan(P / (2 * kPi * x * R))) : 0;
+        b.airfoil = "NACA 4412";
+        st.push_back(b);
+    }
+    return st;
+}
+
 BladeGeom makeBlade(const Rotor& rotor, int nStations) {
     BladeGeom b;
     b.R = rotor.diameter / 2;
     b.B = std::max(1, rotor.blades);
-    b.Rhub = 0.12 * b.R;
-    const double pitch = rotor.pitchInch * 0.0254;
+    // Одна лопасть на всю программу: без Rotor::blade берём ту же, что рисует ядро (geom::bladeStations:
+    // хорда, крутка по шагу, NACA 4412). Калибровка расчёта (не геометрии): угол установки +0,8° и
+    // профильное сопротивление ×2 — по стенду Hobbywing V6215 + 22.1×7.4, 46 В (тяга и момент ±3,5 %,
+    // см. bemt.hpp, tests, README). Заданную пользователем лопасть (Rotor::blade) не калибруем.
+    const bool generated = rotor.blade.empty();
+    std::vector<BladeStation> st = generated ? defaultBladeStations(rotor, 25) : rotor.blade;
+    if (generated)
+        for (auto& s : st) s.twistDeg += kGeneratedBladeTwistCalDeg;
+    if (st.size() < 2 || b.R <= 0) return b;
+    if (generated) b.cdScale = kGeneratedBladeCdScale;
+    b.Rhub = st.front().rR * b.R;
+    std::vector<double> rr, cc, tw;
+    for (auto& s : st) { rr.push_back(s.rR); cc.push_back(s.chordR); tw.push_back(s.twistDeg); }
     Airfoil def;
-    def.name = "NACA 4410";
-    if (!rotor.blade.empty()) {
-        b.Rhub = rotor.blade.front().rR * b.R;
-        // равномерно по r между заданными станциями
-        std::vector<double> rr, cc, tw;
-        for (auto& s : rotor.blade) { rr.push_back(s.rR); cc.push_back(s.chordR); tw.push_back(s.twistDeg); }
-        for (int i = 0; i < nStations; ++i) {
-            double x = rr.front() + (rr.back() - rr.front()) * (i + 0.5) / nStations;
-            b.r.push_back(x * b.R);
-            b.chord.push_back(interp1(rr, cc, x) * b.R);
-            b.beta.push_back(deg2rad(interp1(rr, tw, x)));
-            Airfoil af = def;
-            for (auto& s : rotor.blade)
-                if (s.rR <= x && !s.airfoil.empty()) af.name = s.airfoil;
-            b.airfoil.push_back(af);
-        }
-        return b;
-    }
+    def.name = "NACA 4412";
     for (int i = 0; i < nStations; ++i) {
-        // сгущение к концу лопасти
-        double t = (i + 0.5) / nStations;
-        double x = 0.12 + 0.88 * std::sin(0.5 * kPi * t);
-        double cR = x < 0.25 ? 0.08 + 0.03 * (x - 0.12) / 0.13 : 0.11 - 0.06 * std::pow((x - 0.25) / 0.75, 1.3);
-        // калибровка по стендовым данным Hobbywing V6215 + 22.1×7.4 (46 В): хорда ×1,5, установка +1°
-        // даёт тягу в пределах ±4 % на 2900…7200 об/мин (см. tests, README)
-        cR *= 1.5;
+        // равномерно по r между крайними станциями
+        double x = rr.front() + (rr.back() - rr.front()) * (i + 0.5) / nStations;
         b.r.push_back(x * b.R);
-        b.chord.push_back(cR * b.R);
-        b.beta.push_back(std::atan(pitch / (2 * kPi * x * b.R)) + deg2rad(1.0));
-        b.airfoil.push_back(def);
+        b.chord.push_back(interp1(rr, cc, x) * b.R);
+        b.beta.push_back(deg2rad(interp1(rr, tw, x)));
+        Airfoil af = def;
+        for (auto& s : st)
+            if (s.rR <= x && !s.airfoil.empty()) af.name = s.airfoil;
+        b.airfoil.push_back(af);
     }
     return b;
 }
@@ -97,6 +135,7 @@ BemtResult solveBemt(const BladeGeom& b, double omega, const DiskInflow& in, int
                     const double re = o.rho * W * c / o.mu;
                     double cl, cd, cm;
                     db.eval(b.airfoil[i], re, W / o.a, al, cl, cd, cm);
+                    cd *= b.cdScale;
                     const double q = 0.5 * o.rho * W2;
                     const double cn = cl * std::cos(ph) - cd * std::sin(ph);
                     const double ct = cl * std::sin(ph) + cd * std::cos(ph);

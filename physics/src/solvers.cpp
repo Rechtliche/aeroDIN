@@ -151,7 +151,7 @@ public:
                                      [] {
                                          std::vector<SolverInfo::Option> v{
                                              makeOption("nPsi", "Точек по азимуту", "24", ""),
-                                             makeOption("driveEfficiency", "КПД мотор+регулятор", "0.75", "P_эл = P_вал/η, если привод не по модели")};
+                                             makeOption("driveEfficiency", "КПД мотор+регулятор", "0.8", "P_эл = P_вал/η, если привод не по модели")};
                                          v.insert(v.end(), driveOptions().begin(), driveOptions().end());
                                          return v;
                                      }());
@@ -159,7 +159,7 @@ public:
             auto v = common;
             v.push_back(makeOption("slipstream", "Обдув струями", "1", "струи винтов на поверхностях и телах"));
             v.push_back(makeOption("nPsi", "Точек по азимуту", "24", ""));
-            v.push_back(makeOption("driveEfficiency", "КПД мотор+регулятор", "0.75", "P_эл = P_вал/η, если привод не по модели"));
+            v.push_back(makeOption("driveEfficiency", "КПД мотор+регулятор", "0.8", "P_эл = P_вал/η, если привод не по модели"));
             v.insert(v.end(), driveOptions().begin(), driveOptions().end());
             return v;
         }();
@@ -274,7 +274,7 @@ public:
              makeOption("nSpanWing", "Панелей по размаху (крыло)", "16", ""),
              makeOption("nChord", "Панелей по хорде", "4", ""),
              makeOption("nPsi", "Точек по азимуту", "12", ""),
-             makeOption("driveEfficiency", "КПД мотор+регулятор", "0.75", "P_эл = P_вал/η, если привод не по модели")}));
+             makeOption("driveEfficiency", "КПД мотор+регулятор", "0.8", "P_эл = P_вал/η, если привод не по модели")}));
         return i;
     }
     PointResult solvePoint(const Aircraft& ac, const FlightCondition& fc, const std::map<std::string, std::string>& o,
