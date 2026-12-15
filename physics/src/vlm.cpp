@@ -199,12 +199,17 @@ VlmModel::VlmModel(const Aircraft& ac, const VlmOptions& opt)
                     const Vec3 d1 = p.corners[2] - p.corners[0], d2 = p.corners[1] - p.corners[3];
                     p.area = 0.5 * d1.cross(d2).norm();
                     const Vec3 sH = (p.B - p.A).normalized();
-                    const Vec3 n0 = ex.cross(sH).normalized();
+                    // ось поворота нормали (кривизна, установка) — размах полосы в плоскости y–z, как у AVL
+                    // (SPN = (0, ENSZ, −ENSY)): поворот вокруг скошенного присоединённого вихря давал нормали
+                    // y-составляющую ∝ стреловидность отрезка × угол, и скольжение ложно меняло Γ
+                    Vec3 sYZ{0, sH.y, sH.z};
+                    sYZ = sYZ.norm() > 1e-12 ? sYZ.normalized() : sH;
+                    const Vec3 n0 = ex.cross(sYZ).normalized();
                     const double xcp = x0 + 0.75 * (x1 - x0);
                     p.baseAngle = im - std::atan(cl.slopeAt(xcp));
-                    p.nBase = rotate(n0, sH, p.baseAngle);
+                    p.nBase = rotate(n0, sYZ, p.baseAngle);
                     p.strip = static_cast<int>(strips_.size());
-                    if (j == 0) { st.sHat = sH; st.n0 = n0; st.width = (p.B - p.A).norm(); }
+                    if (j == 0) { st.sHat = sH; st.sAxis = sYZ; st.n0 = n0; st.width = (p.B - p.A).norm(); }
                     st.panels.push_back(static_cast<int>(panels_.size()));
                     panels_.push_back(p);
                 }
@@ -349,7 +354,7 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
             const VlmPanel& p = panels_[i];
             const VlmStrip& st = strips_[p.strip];
             const Vec3 n0 = st.n0;
-            const Vec3 n = rotate(n0, st.sHat, p.baseAngle + extra[i] + vt[p.strip]);
+            const Vec3 n = rotate(n0, st.sAxis, p.baseAngle + extra[i] + vt[p.strip]);
             rhs[i] = -vC[i].dot(n);
         }
         sol.gamma = lu_.solve(rhs);

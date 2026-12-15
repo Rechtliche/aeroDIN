@@ -128,6 +128,17 @@ int main() {
     VlmOptions vo;
     vo.nSpanWing = 30;
     vo.nChord = 8;
+    VT_SECTION("Нормали плоского крыла с сужением и кривизной: без y-составляющей (как AVL, ось — размах в y–z)");
+    {
+        // раньше нормаль поворачивалась вокруг скошенного присоединённого вихря: у стреловидных по панели
+        // отрезков (сужение) появлялась y-составляющая, и скольжение ложно меняло Γ (Clβ крыла −0,0002 при AVL +0,0075)
+        Aircraft ac = taperedWing(8, 0.5);
+        for (auto& sec : ac.surfaces[0].sections) { sec.airfoil.name = "NACA 4412"; sec.incidenceDeg = 2; }
+        VlmModel m(ac, vo);
+        double nyMax = 0;
+        for (const auto& p : m.panels()) nyMax = std::max(nyMax, std::abs(p.nBase.y));
+        T::near("max |n_y| по панелям (кривизна + установка 2°)", nyMax, 0, 1e-12);
+    }
 
     VT_SECTION("Эллиптическое крыло");
     for (double AR : {4.0, 8.0, 12.0, 20.0}) {

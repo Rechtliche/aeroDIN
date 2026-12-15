@@ -114,7 +114,7 @@ int main() {
         // допуски — согласие двух реализаций VLM на одном входе; расхождения разобраны в README physics
         // Clb: у нас на 11 % больше по модулю (разбор в README; ноги подковы на поверхности не нагружаем, как AVL)
         const std::vector<std::pair<std::string, double>> tolWings{
-            {"CLtot", 0.03}, {"CLa", 0.02}, {"Cma", 0.03}, {"Xnp", 0.003}, {"CYb", 0.03}, {"Clb", 0.15}, {"Cnb", 0.03},
+            {"CLtot", 0.03}, {"CLa", 0.02}, {"Cma", 0.03}, {"Xnp", 0.003}, {"CYb", 0.03}, {"Clb", 0.10}, {"Cnb", 0.03},
             {"CLq", 0.02}, {"Cmq", 0.02}, {"Clp", 0.02}, {"Clr", 0.03}, {"Cnr", 0.05}};
         {
             core::AvlImport im = core::readAvl(avl + "vtol.avl");
