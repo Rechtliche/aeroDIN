@@ -26,7 +26,9 @@ EvalOptions evalOptionsFrom(const std::map<std::string, std::string>& o, const s
     e.refMode = optStr(o, "ref", "ref");
     e.bemt.nPsi = static_cast<int>(optNum(o, "nPsi", e.bemt.nPsi));
     e.bemt.driveEfficiency = optNum(o, "driveEfficiency", e.bemt.driveEfficiency);
+    e.bemt.bladeChordScale = optNum(o, "bladeChordScale", e.bemt.bladeChordScale);
     e.drive = optStr(o, "drive", "auto");
+    e.stoppedRotorCd = optNum(o, "stoppedRotorCd", e.stoppedRotorCd);
     e.electric.escEfficiency = optNum(o, "escEfficiency", e.electric.escEfficiency);
     e.electric.soc = optNum(o, "soc", e.electric.soc);
     e.electric.maxDuty = optNum(o, "maxDuty", e.electric.maxDuty);
@@ -136,7 +138,7 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                 Vec3 va = vAir - Om.cross(re.pose.hub - ev.ref);
                 for (std::size_t j = 0; j < ev.rotors.size(); ++j)
                     if (j != i && ev.rotors[j].active && pass > 0) va += ev.rotors[j].slip.velocityAt(re.pose.hub);
-                BladeGeom b = makeBlade(r);
+                BladeGeom b = makeBlade(r, opt.bemt);
                 auto it = fc.rotors.find(r.id);
                 const RotorState st = it == fc.rotors.end() ? RotorState{} : it->second;
                 if (r.variablePitch && st.collectiveDeg != 0)
@@ -225,6 +227,42 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                 ev.pr.messages.push_back(makeMessage(Message::Level::Info,
                     "привод: постоянный КПД " + std::to_string(opt.bemt.driveEfficiency).substr(0, 4) +
                     " (у мотора нет R0/I0 или нет батареи; модель electric — опция drive=electric)"));
+        }
+        {
+            std::string gen;
+            for (std::size_t i = 0; i < ev.rotors.size(); ++i)
+                if (ev.rotors[i].active && ac.rotors[i].blade.empty()) gen += (gen.empty() ? "" : ", ") + ac.rotors[i].id;
+            if (!gen.empty())
+                ev.pr.messages.push_back(makeMessage(Message::Level::Info,
+                    "лопасть сгенерирована по диаметру и шагу (" + gen + "), калибровка по одному винту MV 22.1×7.4 "
+                    "(+0,8°, Cd ×2); для других винтов погрешность CT/CP не установлена (UIUC APC 10×4.7: CT −17…−23 %, "
+                    "CP −33…−38 %). Задайте Rotor::blade для точного расчёта"));
+        }
+        // остановленные винты: сопротивление лопастей (не тяга; входит в airframe_*)
+        if (ev.V > 0.5) {
+            for (std::size_t i = 0; i < ev.rotors.size(); ++i) {
+                const RotorEval& re = ev.rotors[i];
+                if (re.active) continue;
+                const Rotor& r = ac.rotors[i];
+                const BladeGeom bg = makeBlade(r, opt.bemt, 24);
+                double S = 0;
+                for (std::size_t k = 0; k < bg.r.size(); ++k) {
+                    const double lo = k == 0 ? bg.Rhub : 0.5 * (bg.r[k - 1] + bg.r[k]);
+                    const double hi = k + 1 == bg.r.size() ? bg.R : 0.5 * (bg.r[k] + bg.r[k + 1]);
+                    S += bg.chord[k] * (hi - lo);
+                }
+                S *= bg.B;
+                const double c = std::abs(re.pose.axis.normalized().dot(vAir / ev.V));
+                const double D = ev.q * S * (opt.stoppedRotorCd * c + 0.05 * (1 - c));
+                Wrench w;
+                w.ref = ev.ref;
+                w.force = vAir / ev.V * D;  // по потоку
+                w.moment = (re.pose.hub - ev.ref).cross(w.force);
+                total.force += w.force;
+                total.moment += w.moment;
+                ev.pr.byComponent["rotor_stopped:" + r.id] = w;
+                ev.pr.scalars["rotor_" + r.id + "_stopped_drag_N"] = D;
+            }
         }
         for (auto& re : ev.rotors) {
             if (!re.active) continue;

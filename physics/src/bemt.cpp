@@ -87,6 +87,12 @@ BladeGeom makeBlade(const Rotor& rotor, int nStations) {
     return b;
 }
 
+BladeGeom makeBlade(const Rotor& rotor, const BemtOptions& o, int nStations) {
+    BladeGeom b = makeBlade(rotor, nStations);
+    for (double& c : b.chord) c *= o.bladeChordScale;
+    return b;
+}
+
 namespace {
 
 double prandtl(int B, double r, double R, double Rhub, double phi) {

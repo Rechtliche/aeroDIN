@@ -93,7 +93,7 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
                 if (sumAz > 0) T += W * (1 - liftShare) * std::max(a.z, 0.0) / sumAz;
                 if (sumAx > 0) T += (q * S * 0.04) * std::max(-a.x, 0.0) / sumAx;
                 T = std::max(T, 2.0);
-                BladeGeom b = makeBlade(r);
+                BladeGeom b = makeBlade(r, eo.bemt);
                 BemtOptions bo = eo.bemt;
                 bo.rho = fc0.atm.rho; bo.mu = fc0.atm.mu; bo.a = fc0.atm.a;
                 const Vec3 va = airVelocity(fc0);
@@ -230,7 +230,7 @@ RotorSetTrim trimWithRotorSet(const Aircraft& ac, const FlightCondition& fc, con
         t.powerChosen = powerOf(t.trim);
         return t;
     };
-    std::string sp = spec.empty() ? "auto" : spec;
+    std::string sp = spec.empty() ? "all" : spec;
     if (sp != "all" && sp != "auto") {  // явный список
         std::vector<std::string> on;
         std::stringstream ss(sp);

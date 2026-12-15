@@ -48,8 +48,12 @@ struct BemtOptions {
     bool tipLoss = true;
     bool swirl = true;
     double rho = 1.225, mu = 1.789e-5, a = 340.3;
+    double bladeChordScale = 1.0;    // множитель хорды лопасти (исследование чувствительности; 1 — как задано)
     double driveEfficiency = 0.80;   // мотор + регулятор: P_эл = P_вал / η (стенд Hobbywing V6215: Qω/P_эл 0,75…0,81)
 };
+
+// То же с множителем хорды BemtOptions::bladeChordScale (калибровка лопасти сохраняется).
+BladeGeom makeBlade(const Rotor& rotor, const BemtOptions& o, int nStations = 24);
 
 // Результат в системе диска: T вдоль оси тяги, H — по x_h (по потоку), Y — по y_h = n × x_h,
 // Mx, My — моменты втулки (крен/тангаж диска), Q — момент сопротивления вращению (> 0).
