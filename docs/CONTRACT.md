@@ -59,6 +59,7 @@
 | `trim_infeasible` | балансировка не найдена в пределах рулей и оборотов | Critical |
 | `transition_corridor_gap` | в коридоре перехода есть V без баланса | Critical |
 | `root_bending_over_limit` | расчётный корневой изгиб (× `safetyFactor`, по умолчанию 1,5) > `maxRootBending_Nm` (решатель `loads`) | Critical |
+| `cruise_rotor_set_suboptimal` | `rotorSet=auto` выбрал набор без части роторов, и со всеми роторами мощность больше более чем на 15 % (решатель `trim`, threshold 0,15) | Info |
 | `gust_exceeds_maneuver` | n порыва при VC (Пратт, с ограничением CLmax/CLmin) > n манёвра (`nPos`, по умолчанию 3,8) | Warning |
 
 Пороги — значения по умолчанию, пользователь меняет их в проекте (`designChecks` в JSON). Новые коды — сообщить интеграции.
@@ -79,11 +80,13 @@
 | `panel2d` | `surface`, `section` (индекс) или `airfoil` (имя), `Re`, `Mach`, `nCrit`, `viscous` (0/1). α — из `FlightCondition.alphaDeg`, поляра — через `Sweep` по `alpha`. Результат: `polars[0]` (одна точка), `fields`/`lines` с Cp(x), `coeffs` CL/CD/Cm |
 | `llt` | как `vlm`, одна панель по хорде (Вайсингер) |
 | `vlm` | `nSpanWing`, `nSpanOther`, `nChord`, `bodies`, `viscous`, `derivatives`, `modes`, `ref` (`ref`/`cg`), `dragAreaExtra_m2`, `groundEffect` |
-| `bemt` | `nPsi`, `driveEfficiency`; привод: `drive` (`auto`/`eta`/`electric`), `escEfficiency`, `soc`, `maxDuty`, `batteryMaxCurrent`, `extraCurrent_A` (общие для всех решателей с роторами, после physics/solvers-v1 @482d2d6); роторы и `rpm`/`thrustN` — из `FlightCondition.rotors` |
+| `bemt` | `nPsi`, `driveEfficiency` (0,8); привод: `drive` (`auto`/`eta`/`electric`), `escEfficiency`, `soc`, `maxDuty`, `batteryMaxCurrent`, `extraCurrent_A` (общие для всех решателей с роторами, после physics/solvers-v1 @482d2d6); роторы и `rpm`/`thrustN` — из `FlightCondition.rotors` |
 | `coupled` | опции `vlm` + `slipstream` |
-| `trim` | `full6`, `oei`, `corridor`, `mass`, `freeControls` (через запятую) |
-| `performance` | `vMin` (пусто — 1,1·Vs), `vMax`, `vStep`, `alphaMaxDeg`, `reserve` (доля энергии АКБ), `mass`, `motorPowerMaxW`, `driveEfficiency`, `nSpanWing`, `nChord`, `nPsi`. Результат: `polars[0]` — сбалансированная поляра CL–CD по V; `lines` `P_electric_W(V)` и `climbRate_mps(V)` (x = V, значение в `scalar`); scalars `perf_*`: `CLmax`, `Vs_mps`, `CD0`, `k`, `oswald_e`, `Kmax`, `V_Kmax_mps`, `Kmax_fit`, `V_minP_mps`, `Pmin_W`, `V_bestRange_mps`, `endurance_min`, `range_km`, `rocMax_mps`, `V_roc_mps`, `excess_thrust_to_weight_max`, `P_at_V_W`, `CL_at_V`, `energy_usable_Wh`. Скороподъёмность = V·min((T−D)/W, 1) на полном газе (предел оборотов модели electric и, если задан, мощности мотора); без мотора с Kv и без предела не выводится |
+| `trim` | `full6`, `oei`, `corridor`, `mass`, `freeControls` (через запятую), `rotorSet` (`auto` — при V ≥ 5 м/с набор роторов с наименьшей мощностью, зеркальные пары вместе; `all`; id через запятую; scalars `trim_rotor_on_<id>`, `trim_power_all_rotors_W`) |
+| `performance` | `vMin` (пусто — 1,1·Vs), `vMax`, `vStep`, `alphaMaxDeg`, `reserve` (доля энергии АКБ), `mass`, `motorPowerMaxW` (предел электрической мощности мотора; пусто — паспортный `Motor.maxCurrent` по току мотора), `driveEfficiency`, `nSpanWing`, `nChord`, `nPsi`. Результат: `polars[0]` — сбалансированная поляра CL–CD по V; `lines` `P_electric_W(V)` и `climbRate_mps(V)` (x = V, значение в `scalar`); scalars `perf_*`: `CLmax` (сбалансированный: Cm(ЦТ) = 0 рулём тангажа оперения), `CLmax_untrimmed`, `CLmax_trimmed` (1/0), `CLmax_trim_limited`, `Vs_mps`, `CD0`, `k`, `oswald_e`, `Kmax`, `V_Kmax_mps`, `Kmax_fit`, `V_Kmax_fit_mps`, `V_minP_mps`, `Pmin_W`, `V_bestRange_mps`, `endurance_min`, `range_km`, `rocMax_mps`, `V_roc_mps`, `sin_gamma_max`, `excess_thrust_to_weight_max`, `vertical_climb_possible`, `V_vertical_from_mps`, `P_at_V_W`, `CL_at_V`, `energy_usable_Wh`. Подъём: sinγ = (T − D(L = W·cosγ))/W на полном газе (предел оборотов модели electric и предел мотора); при (T−D)/W ≥ 1 `rocMax_mps` не выводится, `vertical_climb_possible` = 1 |
 | `loads` | `n` (число, `design`, `design-`), `mode` (`point`/`alpha`/`trim`), `rotorMounts` (`auto`/`none`/`rotor:surface,…`), `elasticAxis` (доля хорды, 0,25), `rootStation` (м или `body`), `safetyFactor` (1,5), `maxRootBending_Nm`, `nPos` (3,8), `nNeg` (−1,5), `VC`, `VD` (1,25·VC), `Ude`, `CLmax`, `CLmin`, `massRelief`, `vn`, `mass`, `nSpanWing`, `nChord`. Результат: `spanLoads` (shear, bendingMoment, torsion), линии `loads_shear|bending|torsion:<поверхность>[:left]`, `vn_maneuver`, `vn_gust_pos`, `vn_gust_neg`; scalars `loads_root_*`, `loads_station_*`, `vn_*`. Изгиб «конец вверх» и кручение «на кабрирование» положительны на обеих половинах |
+
+Результат с роторами (physics ed29d50): `coeffs` — силы аппарата вместе с винтами; планер без винтов — scalars `airframe_CL`, `airframe_CD`, `airframe_CY`, `airframe_Cl`, `airframe_Cm`, `airframe_Cn`; `CDp` — от планера.
 
 ## Данные аппарата
 
@@ -103,7 +106,7 @@
 
 ## История
 
-- Документ ред. 2026-12-15b (контракт v0.6, структуры не менялись): решатели `performance` и `loads` в таблице опций, коды `root_bending_over_limit` и `gust_exceeds_maneuver`.
+- Документ ред. 2026-12-15b (контракт v0.6, структуры не менялись): решатели `performance` и `loads` в таблице опций, опции привода electric и `trim rotorSet`, коды `root_bending_over_limit`, `gust_exceeds_maneuver`, `cruise_rotor_set_suboptimal`, `coeffs` и `airframe_*` с роторами.
 - v0.6 (2026-12-15): `Rotor.mountedOn` и `Rotor.mountedSide` — явное крепление ротора к поверхности (для нагрузок `loads`: опция `rotorMounts=auto` берёт их первыми, геометрия — только для незаданных). Ядро читает, пишет и проверяет (поверхность существует, сторона −1/0/+1).
 - v0.5 (2026-12-15): `MeasuredPolar` и `Airfoil.polars` (внешние поляры XFOIL/продувок, читает ядро); определения CT/CP/J/FM, опорной точки моментов и запаса; коды `local_stall`, `trim_infeasible`.
 - v0.4 (2026-12-15): `Coefficients.filled` (биты посчитанных полей, 0 = решатель до v0.4); таблица опций решателей; VTK в GUI не обязателен.
