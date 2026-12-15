@@ -248,17 +248,32 @@ std::shared_ptr<const Polar360> PolarDB::build(const Airfoil& af, double Re) con
 }
 
 std::shared_ptr<const Polar360> PolarDB::table(const Airfoil& af, double Re) {
-    std::string key = airfoilKey(af) + "@" + std::to_string(static_cast<long long>(Re));
+    const std::string key = airfoilKey(af) + "@" + std::to_string(static_cast<long long>(Re));
+    std::promise<std::shared_ptr<const Polar360>> mine;
+    std::shared_future<std::shared_ptr<const Polar360>> f;
+    bool owner = false;
     {
         std::lock_guard<std::mutex> lk(m_);
         auto it = cache_.find(key);
-        if (it != cache_.end()) return it->second;
+        if (it != cache_.end()) {
+            f = it->second;
+        } else {
+            f = mine.get_future().share();
+            cache_.emplace(key, f);
+            owner = true;
+        }
     }
-    auto t = build(af, Re);  // строим вне блокировки (дублирование при гонке безвредно)
-    std::lock_guard<std::mutex> lk(m_);
-    auto [it, ok] = cache_.emplace(key, t);
-    (void)ok;
-    return it->second;
+    if (!owner) return f.get();  // строит другой поток (параллельная развёртка): ждём его, а не строим заново
+    try {
+        mine.set_value(build(af, Re));  // вне блокировки
+    } catch (...) {
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            cache_.erase(key);  // следующий вызов попробует снова
+        }
+        mine.set_exception(std::current_exception());
+    }
+    return f.get();
 }
 
 void PolarDB::eval(const Airfoil& af, double Re, double Mach, double a, double& cl, double& cd, double& cm) {
