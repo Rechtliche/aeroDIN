@@ -104,6 +104,22 @@ public:
 };
 
 // ---------------------------------------------------------------------------------------------
+static const std::vector<SolverInfo::Option>& driveOptions();
+static SolverInfo withDrive(SolverInfo i) {
+    i.options.insert(i.options.end(), driveOptions().begin(), driveOptions().end());
+    return i;
+}
+static const std::vector<SolverInfo::Option>& driveOptions() {
+    static const std::vector<SolverInfo::Option> v{
+        makeOption("drive", "Привод", "auto", "auto — модель мотор+ESC+батарея, если у мотора есть R0/I0; eta — КПД; electric — модель"),
+        makeOption("escEfficiency", "КПД регулятора", "0.95", "модель electric"),
+        makeOption("soc", "Заряд батареи", "1", "0…1, модель electric"),
+        makeOption("maxDuty", "Доля напряжения на полном газе", "0.83", "калибровка по стенду Hobbywing"),
+        makeOption("batteryMaxCurrent", "Предельный ток батареи, А", "0", "0 — не проверять"),
+        makeOption("extraCurrent_A", "Прочие потребители, А", "0", "авионика на той же батарее")};
+    return v;
+}
+
 // Общая часть для vlm / llt / coupled / bemt
 class AeroSolver final : public ISolver {
 public:
@@ -132,12 +148,19 @@ public:
         static const SolverInfo bemt = makeInfo("bemt", "Винты (BEMT)",
                                      "кольцевая теория импульсов + элемент лопасти, косой обдув, Прандтль, закрутка",
                                      CapRotor | CapViscous | CapGroundEffect, kVersion,
-                                     std::vector<SolverInfo::Option>{makeOption("nPsi", "Точек по азимуту", "24", ""),
-                                      makeOption("driveEfficiency", "КПД мотор+регулятор", "0.75", "P_эл = P_вал/η")});
+                                     [] {
+                                         std::vector<SolverInfo::Option> v{
+                                             makeOption("nPsi", "Точек по азимуту", "24", ""),
+                                             makeOption("driveEfficiency", "КПД мотор+регулятор", "0.75", "P_эл = P_вал/η, если привод не по модели")};
+                                         v.insert(v.end(), driveOptions().begin(), driveOptions().end());
+                                         return v;
+                                     }());
         static std::vector<SolverInfo::Option> cpl = [] {
             auto v = common;
             v.push_back(makeOption("slipstream", "Обдув струями", "1", "струи винтов на поверхностях и телах"));
             v.push_back(makeOption("nPsi", "Точек по азимуту", "24", ""));
+            v.push_back(makeOption("driveEfficiency", "КПД мотор+регулятор", "0.75", "P_эл = P_вал/η, если привод не по модели"));
+            v.insert(v.end(), driveOptions().begin(), driveOptions().end());
             return v;
         }();
         static const SolverInfo coupled = makeInfo("coupled", "Винт + крыло", "BEMT + VLM, струи винтов в набегающем потоке, взаимное влияние роторов",
@@ -239,7 +262,7 @@ private:
 class TrimSolver final : public ISolver {
 public:
     const SolverInfo& info() const override {
-        static const SolverInfo i = makeInfo(
+        static const SolverInfo i = withDrive(makeInfo(
             "trim", "Балансировка (любой режим)",
             "Гаусс–Ньютон минимальной нормы: α, рули, обороты роторов; BEMT + VLM + струи; отказ мотора; коридор перехода",
             CapTrim | CapRotor | CapSurface3D | CapInteraction | CapViscous, kVersion,
@@ -250,7 +273,8 @@ public:
              makeOption("freeControls", "Свободные рули", "", "через запятую; пусто — все"),
              makeOption("nSpanWing", "Панелей по размаху (крыло)", "16", ""),
              makeOption("nChord", "Панелей по хорде", "4", ""),
-             makeOption("nPsi", "Точек по азимуту", "12", "")});
+             makeOption("nPsi", "Точек по азимуту", "12", ""),
+             makeOption("driveEfficiency", "КПД мотор+регулятор", "0.75", "P_эл = P_вал/η, если привод не по модели")}));
         return i;
     }
     PointResult solvePoint(const Aircraft& ac, const FlightCondition& fc, const std::map<std::string, std::string>& o,

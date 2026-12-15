@@ -26,6 +26,12 @@ EvalOptions evalOptionsFrom(const std::map<std::string, std::string>& o, const s
     e.refMode = optStr(o, "ref", "ref");
     e.bemt.nPsi = static_cast<int>(optNum(o, "nPsi", e.bemt.nPsi));
     e.bemt.driveEfficiency = optNum(o, "driveEfficiency", e.bemt.driveEfficiency);
+    e.drive = optStr(o, "drive", "auto");
+    e.electric.escEfficiency = optNum(o, "escEfficiency", e.electric.escEfficiency);
+    e.electric.soc = optNum(o, "soc", e.electric.soc);
+    e.electric.maxDuty = optNum(o, "maxDuty", e.electric.maxDuty);
+    e.electric.batteryMaxCurrent = optNum(o, "batteryMaxCurrent", e.electric.batteryMaxCurrent);
+    e.electric.extraCurrent = optNum(o, "extraCurrent_A", e.electric.extraCurrent);
     e.rotors = solverId == "bemt" || solverId == "coupled" || solverId == "trim";
     e.surfaces = solverId != "bemt";
     e.slipstream = (solverId == "coupled" || solverId == "trim") && optNum(o, "slipstream", 1) != 0;
@@ -179,6 +185,46 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                 if (s.wakeDir.norm() < 0.5) s.wakeDir = re.pose.axis * -1.0;
                 re.electricPower = re.result.power / std::max(opt.bemt.driveEfficiency, 0.05);
             }
+        }
+        // привод: модель мотор + регулятор + батарея (electric) или постоянный КПД
+        {
+            int nActive = 0;
+            for (const auto& re : ev.rotors) nActive += re.active ? 1 : 0;
+            bool usedEta = false, usedModel = false;
+            for (auto& re : ev.rotors) {
+                if (!re.active) continue;
+                const Rotor* rp = nullptr;
+                for (const auto& r : ac.rotors) if (r.id == re.id) rp = &r;
+                const Motor* mp = nullptr;
+                if (rp) for (const auto& m : ac.motors) if (m.id == rp->motorId) mp = &m;
+                const bool haveModel = mp && mp->kv > 0 && !ac.batteries.empty();
+                const bool want = opt.drive == "electric" ||
+                                  (opt.drive == "auto" && haveModel && (mp->r0 > 0 || mp->i0 > 0));
+                if (want && haveModel) {
+                    // допущение: все включённые моторы на одной батарее и нагружены одинаково для просадки
+                    re.electric = electricPoint(*mp, ac.batteries.front(), re.omega, std::max(re.result.torque, 0.0),
+                                                std::max(nActive, 1), opt.electric);
+                    re.electricModel = true;
+                    re.electricPower = re.electric.powerElectric;
+                    usedModel = true;
+                    const std::string k = "rotor_" + re.id + "_";
+                    ev.pr.scalars[k + "current_A"] = re.electric.current;
+                    ev.pr.scalars[k + "eta_motor"] = re.electric.efficiencyMotor;
+                    ev.pr.scalars[k + "rpm_max_under_load"] = re.electric.omegaMaxUnderLoad * 60 / (2 * kPi);
+                    if (!re.electric.ok)
+                        ev.pr.messages.push_back(makeMessage(Message::Level::Warning, "ротор " + re.id + ": " + re.electric.note));
+                    ev.pr.scalars["battery_voltage_V"] = re.electric.voltageBattery;
+                    ev.pr.scalars["battery_current_A"] = re.electric.currentBatteryTotal;
+                } else {
+                    usedEta = true;
+                }
+            }
+            if (usedEta && usedModel)
+                ev.pr.messages.push_back(makeMessage(Message::Level::Info, "привод: часть роторов по модели electric, часть по КПД"));
+            else if (usedEta && nActive > 0)
+                ev.pr.messages.push_back(makeMessage(Message::Level::Info,
+                    "привод: постоянный КПД " + std::to_string(opt.bemt.driveEfficiency).substr(0, 4) +
+                    " (у мотора нет R0/I0 или нет батареи; модель electric — опция drive=electric)"));
         }
         for (auto& re : ev.rotors) {
             if (!re.active) continue;

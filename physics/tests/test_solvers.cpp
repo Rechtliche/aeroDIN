@@ -391,6 +391,19 @@ void testTiltTriHover() {
         T::within("висение: download V-оперения < 2 % веса", -vt->second.force.z / (16.68 * kgf), 0, 0.02);
     }
     T::truth("висение: статус Ok (решение за срывом сошлось по мягкому критерию)", t.status == Status::Ok);
+    // привод по модели electric: паспорт V6215-210KV (R0 0.0482 Ом, I0 2.6 А — по треду справки, PR 15)
+    Aircraft ae = ac;
+    for (auto& m : ae.motors) { m.r0 = 0.0482; m.i0 = 2.6; m.maxCurrent = 81; }
+    PointResult te = run("trim", ae, fc, {});
+    const double Pe = scalar(te, "power_electric_W");
+    double Pshaft = 0;
+    for (const auto& r : te.rotors) Pshaft += r.power;
+    std::printf("   модель electric: P_вал %.0f Вт, P_эл %.0f Вт, η привода %.3f, U_б %.1f В, I_б %.1f А\n", Pshaft, Pe,
+                Pshaft / Pe, scalar(te, "battery_voltage_V"), scalar(te, "battery_current_A"));
+    T::truth("модель electric: ток мотора в результатах", !std::isnan(scalar(te, "rotor_front_r_current_A")));
+    T::within("модель electric: η привода (мотор × ESC 0.95)", Pshaft / Pe, 0.70, 0.95);
+    T::rel("модель electric: мощность висения, Вт (лист 17: 2600)", Pe, 2600, 0.15);
+    T::rel("модель electric: ток батареи = P_эл / U_б", scalar(te, "battery_current_A"), Pe / scalar(te, "battery_voltage_V"), 0.02);
 }
 
 }  // namespace
