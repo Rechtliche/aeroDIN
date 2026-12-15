@@ -230,7 +230,7 @@ RotorSetTrim trimWithRotorSet(const Aircraft& ac, const FlightCondition& fc, con
         t.powerChosen = powerOf(t.trim);
         return t;
     };
-    std::string sp = spec.empty() ? "auto" : spec;
+    std::string sp = spec.empty() ? "all" : spec;
     if (sp != "all" && sp != "auto") {  // явный список
         std::vector<std::string> on;
         std::stringstream ss(sp);

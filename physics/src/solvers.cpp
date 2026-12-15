@@ -118,7 +118,9 @@ static const std::vector<SolverInfo::Option>& driveOptions() {
         makeOption("soc", "Заряд батареи", "1", "0…1, модель electric"),
         makeOption("maxDuty", "Доля напряжения на полном газе", "0.83", "калибровка по стенду Hobbywing"),
         makeOption("batteryMaxCurrent", "Предельный ток батареи, А", "0", "0 — не проверять"),
-        makeOption("extraCurrent_A", "Прочие потребители, А", "0", "авионика на той же батарее")};
+        makeOption("extraCurrent_A", "Прочие потребители, А", "0", "авионика на той же батарее"),
+        makeOption("stoppedRotorCd", "Cd остановленного винта", "1.0",
+                   "по площади лопастей при потоке вдоль оси (флюгер ≈ 0.05); поток поперёк оси — 0.05")};
     return v;
 }
 
@@ -273,8 +275,8 @@ public:
              makeOption("corridor", "Коридор перехода", "0", "1 — перебрать наклон роторов при этой скорости"),
              makeOption("mass", "Масса, кг", "", "если в проекте нет масс"),
              makeOption("freeControls", "Свободные рули", "", "через запятую; пусто — все"),
-             makeOption("rotorSet", "Работающие роторы", "auto",
-                        "auto — при V ≥ 5 м/с набор с наименьшей мощностью (пары вместе); all — все; или id через запятую"),
+             makeOption("rotorSet", "Работающие роторы", "all",
+                        "all — все включённые; auto — при V ≥ 5 м/с набор с наименьшей мощностью (пары вместе, остановленные с сопротивлением stoppedRotorCd); или id через запятую"),
              makeOption("nSpanWing", "Панелей по размаху (крыло)", "16", ""),
              makeOption("nChord", "Панелей по хорде", "4", ""),
              makeOption("nPsi", "Точек по азимуту", "12", ""),
@@ -299,7 +301,7 @@ public:
             std::string fcs = optStr(o, "freeControls", "");
             std::stringstream ss(fcs);
             for (std::string t; std::getline(ss, t, ',');) if (!t.empty()) to.freeControls.push_back(t);
-            const RotorSetTrim rs = trimWithRotorSet(ac, fc, eo, to, optStr(o, "rotorSet", "auto"));
+            const RotorSetTrim rs = trimWithRotorSet(ac, fc, eo, to, optStr(o, "rotorSet", "all"));
             const TrimResult& tr = rs.trim;
             pr = tr.eval.pr;
             FlightCondition fcOut = rs.fc;
