@@ -295,6 +295,8 @@ Json toJson(const Aircraft& ac, const std::string& baseDir) {
         o["ductChord"] = r.ductChord;
         o["variablePitch"] = r.variablePitch;
         o["coaxialWith"] = r.coaxialWith;
+        if (!r.mountedOn.empty()) o["mountedOn"] = r.mountedOn;
+        if (r.mountedSide != 0) o["mountedSide"] = r.mountedSide;
         o["hub"] = toJson(r.hub);
         o["thrustAxisCruise"] = toJson(r.thrustAxisCruise);
         o["tiltPivot"] = toJson(r.tiltPivot);
@@ -427,6 +429,8 @@ Aircraft aircraftFromJson(const Json& j, const std::string& baseDir, double L) {
             r.ductChord = num(o, "ductChord") * L;
             r.variablePitch = o.value("variablePitch", false);
             r.coaxialWith = str(o, "coaxialWith");
+            r.mountedOn = str(o, "mountedOn");
+            r.mountedSide = o.value("mountedSide", 0);
             r.hub = vec(o, "hub") * L;
             r.thrustAxisCruise = vec(o, "thrustAxisCruise", {-1, 0, 0});
             r.tiltPivot = vec(o, "tiltPivot", r.hub * (1.0 / L)) * L;

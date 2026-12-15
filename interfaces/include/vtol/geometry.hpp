@@ -127,6 +127,11 @@ struct Rotor {
     double pitchInch = 0;           // номинальный шаг (для генерации лопасти)
     std::vector<BladeStation> blade;// пусто => генерировать по diameter/pitch
     std::string motorId;
+    // Крепление к несущей поверхности (v0.6): id поверхности; пусто — не задано (решатель может
+    // определить по геометрии). mountedSide: +1 — правая половина, −1 — левая (зеркальная),
+    // 0 — по знаку y втулки.
+    std::string mountedOn;
+    int mountedSide = 0;
 };
 
 struct Motor {

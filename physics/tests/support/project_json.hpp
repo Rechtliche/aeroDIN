@@ -261,6 +261,8 @@ inline Aircraft aircraftFromJson(const Json& root) {
         ro.ductChord = r["ductChord"].num(0);
         ro.variablePitch = r.has("variablePitch") && r["variablePitch"].b;
         ro.coaxialWith = r["coaxialWith"].str();
+        ro.mountedOn = r["mountedOn"].str();
+        ro.mountedSide = static_cast<int>(r["mountedSide"].num(0));
         ro.hub = vec3(r["hub"]);
         ro.thrustAxisCruise = vec3(r["thrustAxisCruise"], {-1, 0, 0});
         ro.tiltPivot = vec3(r["tiltPivot"], ro.hub);
