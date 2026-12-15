@@ -1,5 +1,7 @@
 #include "ProjectModel.h"
 
+#include "CpuState.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QMetaObject>
@@ -112,6 +114,9 @@ bool ProjectModel::runCase(const RunCase& rc) {
             emit self->runFinished(idx);
         }, Qt::QueuedConnection);
     };
+    // Потоки расчёта наследуют векторное состояние этого потока; после виджетов Qt оно «грязное»
+    // и замедляет физику в ~5 раз (см. CpuState.h). Чистим перед созданием потоков.
+    clearUpperVectorState();
     job_ = engine_->run(project_.aircraft, rc, std::move(ev));
     emit runStarted(QString::fromStdString(rc.id));
     return true;

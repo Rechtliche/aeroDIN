@@ -18,6 +18,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <cmath>
+#include <map>
 #include <set>
 #include <tuple>
 
@@ -57,6 +58,8 @@ std::vector<std::pair<QString, double>> pointVariables(const PointResult& p) {
         v.push_back({QString("P %1, Вт").arg(id), r.power});
         v.push_back({QString("Q %1, Н·м").arg(id), r.torque});
         v.push_back({QString("n %1, об/мин").arg(id), r.rpm});
+        v.push_back({QString("CT %1").arg(id), r.CT});
+        v.push_back({QString("CP %1").arg(id), r.CP});
         v.push_back({QString("КПД %1").arg(id), r.efficiency});
         v.push_back({QString("FM %1").arg(id), r.figureOfMerit});
         v.push_back({QString("J %1").arg(id), r.advanceRatio});
@@ -64,12 +67,19 @@ std::vector<std::pair<QString, double>> pointVariables(const PointResult& p) {
     }
     if (const auto& d = p.derivatives) {
         for (auto [n, x] : {std::pair{"CLα", d->CLa}, {"Cmα", d->Cma}, {"CYβ", d->CYb}, {"Clβ", d->Clb}, {"Cnβ", d->Cnb},
-                            {"CLq", d->CLq}, {"Cmq", d->Cmq}, {"Clp", d->Clp}, {"Cnr", d->Cnr}, {"x НФ, м", d->neutralPointX},
+                            {"CLq", d->CLq}, {"Cmq", d->Cmq}, {"Clp", d->Clp}, {"Cnr", d->Cnr}, {"Clr", d->Clr}, {"Cnp", d->Cnp},
+                            {"x НФ, м", d->neutralPointX},
                             {"запас устойчивости, % САХ", d->staticMarginMac * 100}})
             v.push_back({n, x});
     }
     for (const auto& [n, x] : p.scalars) v.push_back({QString::fromStdString(n), x});
     return v;
+}
+
+QString formatValue(double v) {
+    if (!std::isfinite(v)) return QString();
+    if (std::abs(v) < 1e-10) return "0";
+    return QString::number(v, 'g', 5);
 }
 
 QStringList computedVariables(const PointResult& p) {
@@ -236,7 +246,7 @@ void ResultsPage::refreshResult() {
     for (int i = 0; i < int(rows.size()); ++i) {
         table_->setItem(i, 0, new QTableWidgetItem(tr(st[std::min(5, int(r->points[size_t(i)].status))])));
         for (auto& [n, v] : rows[size_t(i)])
-            if (int col = int(vars_.indexOf(n)); col >= 0) table_->setItem(i, col + 1, new QTableWidgetItem(QString::number(v, 'g', 5)));
+            if (int col = int(vars_.indexOf(n)); col >= 0) table_->setItem(i, col + 1, new QTableWidgetItem(formatValue(v)));
     }
     table_->resizeColumnsToContents();
     int warn = 0;
@@ -306,15 +316,25 @@ void ResultsPage::refreshPlot() {
             y_->blockSignals(false);
         }
         const int k = y_->currentIndex();
+        // physics отдаёт половины отдельно: "<id>" (правая, s ≥ 0) и "<id>:left" (левая, s < 0).
+        // Одна поверхность — одна серия и один цвет: половины склеиваются по s.
+        std::vector<QString> order;
+        std::map<QString, PlotSeries> bySurf;
         for (const auto& sl : p.spanLoads) {
-            PlotSeries s;
-            s.name = QString::fromStdString(sl.surfaceId);
+            QString id = QString::fromStdString(sl.surfaceId);
+            if (id.endsWith(":left")) id.chop(5);
+            if (!bySurf.count(id)) { order.push_back(id); bySurf[id].name = id; }
+            PlotSeries& s = bySurf[id];
             for (size_t i = 0; i < sl.y.size(); ++i) {
                 auto at = [&](const std::vector<double>& v) { return i < v.size() ? v[i] : qQNaN(); };
                 double val = k == 0 ? at(sl.cl) : k == 1 ? at(sl.chord) * at(sl.cl) : k == 2 ? at(sl.Re)
                            : k == 3 ? at(sl.shear) : k == 4 ? at(sl.bendingMoment) : k == 5 ? at(sl.torsion) : at(sl.circulation);
                 s.pts.push_back({sl.y[i], val});
             }
+        }
+        for (const auto& id : order) {
+            PlotSeries& s = bySurf[id];
+            std::stable_sort(s.pts.begin(), s.pts.end(), [](const QPointF& a, const QPointF& b) { return a.x() < b.x(); });
             s.markers = false;
             plot_->addSeries(s);
         }
@@ -451,6 +471,19 @@ void FieldsPage::rebuildGeometry() {
     }
 }
 
+void FieldsPage::highlightElement(const QString& layer) {
+    viewer_->clearGroup("highlight");
+    if (!layer.isEmpty() && !geom_->isChecked())
+        for (const auto& m : aircraftMeshes(model_->aircraft(), cond_ ? &*cond_ : nullptr)) {
+            const QString n = QString::fromStdString(m.name);
+            if (n != layer && !n.startsWith(layer + "_")) continue;
+            FieldMesh mm = m;
+            mm.pointScalars.clear();
+            viewer_->addMesh("highlight", mm, QColor("#f2a600"), 0.55f);
+        }
+    viewer_->setHighlight(layer);
+}
+
 void FieldsPage::reloadCad() {
     viewer_->clearGroup("cad");
     if (!cad_->isChecked()) return;
@@ -469,9 +502,15 @@ void FieldsPage::showPoint(int ri, int pi) {
     if (ri < 0 || ri >= int(res.size()) || pi < 0 || pi >= int(res[size_t(ri)].points.size())) return;
     const auto& p = res[size_t(ri)].points[size_t(pi)];
     viewer_->clearGroup("results");
-    int li = 0;
+    viewer_->clearGroup("highlight");
     for (const auto& fm : p.fields) viewer_->addMesh("results", fm, QColor("#9db4cc"));
-    for (const auto& l : p.lines) viewer_->addPolyline("results", l, PlotWidget::paletteColor(li++ % 2 ? 1 : 0));
+    // Цвет линии — по её имени (одно имя = один слой и один цвет); следы — нейтральным серым.
+    std::map<std::string, int> lineColor;
+    for (const auto& l : p.lines) {
+        const bool wake = l.name.rfind("wake", 0) == 0;
+        if (!wake && !lineColor.count(l.name)) { const int n = int(lineColor.size()); lineColor[l.name] = n; }
+        viewer_->addPolyline("results", l, wake ? QColor("#6b6b6b") : PlotWidget::paletteColor(lineColor[l.name] % 7));
+    }
     cond_ = p.condition;
     // Поля результатов заменяют однотонную модель тех же узлов: модель показываем, только если полей нет.
     {
@@ -483,9 +522,14 @@ void FieldsPage::showPoint(int ri, int pi) {
                         .arg(QString::fromStdString(res[size_t(ri)].caseId)).arg(pi + 1)
                         .arg(p.condition.alphaDeg).arg(p.condition.airspeed));
     refreshScalars();
+    // Величина по умолчанию: давление (Cp у заглушки и panel2d, dCp у vlm/coupled), затем тяга диска, затем любая.
     QStringList sc = viewer_->availableScalars();
-    if (sc.contains("Cp")) field_->setCurrentText("Cp");
-    else if (sc.contains("dT/dr")) field_->setCurrentText("dT/dr");
+    sc.removeAll("upper");
+    bool picked = false;
+    for (const char* n : {"Cp", "dCp", "dT/dr", "cl_strip", "Gamma"})   // ячейковые идут с суффиксом « (яч.)»
+        for (const QString& c : {QString(n), QString(n) + tr(" (яч.)")})
+            if (!picked && sc.contains(c)) { field_->setCurrentText(c); picked = true; }
+    if (!picked && !sc.isEmpty()) field_->setCurrentText(sc.front());
     viewer_->setScalar(field_->currentText() == tr("(нет)") ? QString() : field_->currentText());
     viewer_->fitAll();
 }

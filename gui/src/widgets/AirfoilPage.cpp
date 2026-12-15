@@ -91,23 +91,30 @@ std::vector<std::pair<double, double>> AirfoilPage::pointCp(const PointResult& p
             for (size_t i = 0; i < pol.cp.size(); ++i) cp.push_back({pol.cpX[i], pol.cp[i]});
             return cp;
         }
-    // Линия: предпочитаем ту, в имени которой есть «cp»; иначе первую со скаляром.
-    const Polyline* best = nullptr;
+    // Порядок: линия с «cp» в имени → поле с pointScalars["Cp"] (physics: "airfoil_cp") → любая линия со скаляром.
+    const Polyline* named = nullptr;
+    const Polyline* any = nullptr;
     for (const auto& l : p.lines) {
         if (l.scalar.size() != l.points.size() || l.points.empty()) continue;
-        if (QString::fromStdString(l.name).contains("cp", Qt::CaseInsensitive)) { best = &l; break; }
-        if (!best) best = &l;
+        if (!named && QString::fromStdString(l.name).contains("cp", Qt::CaseInsensitive)) named = &l;
+        if (!any) any = &l;
     }
-    if (best) {
-        for (size_t i = 0; i < best->points.size(); ++i) cp.push_back({best->points[i].x, best->scalar[i]});
+    auto fromLine = [&](const Polyline& l) {
+        for (size_t i = 0; i < l.points.size(); ++i) cp.push_back({l.points[i].x, l.scalar[i]});
         return cp;
-    }
+    };
+    if (named) return fromLine(*named);
     for (const auto& f : p.fields) {
         auto it = f.pointScalars.find("Cp");
-        if (it == f.pointScalars.end() || it->second.size() != f.points.size()) continue;
-        for (size_t i = 0; i < f.points.size(); ++i) cp.push_back({f.points[i].x, it->second[i]});
+        if (it == f.pointScalars.end() || it->second.size() != f.points.size() || f.points.empty()) continue;
+        // physics: "airfoil_cp" — точки (x·c, 0, y·c), для сечения проекта c — хорда в метрах; приводим к x/c.
+        double x0 = 1e300, x1 = -1e300;
+        for (const auto& q : f.points) { x0 = std::min(x0, q.x); x1 = std::max(x1, q.x); }
+        const double c = x1 - x0 > 1e-12 ? x1 - x0 : 1;
+        for (size_t i = 0; i < f.points.size(); ++i) cp.push_back({(f.points[i].x - x0) / c, it->second[i]});
         return cp;
     }
+    if (any) return fromLine(*any);
     return cp;
 }
 

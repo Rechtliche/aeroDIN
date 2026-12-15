@@ -2,7 +2,11 @@
 // Проверяют числа, а не «не упало»: геометрию сеток, единицы, разбор ввода, модель проекта,
 // доставку событий движка в UI-поток, отмену, отбор пустых величин результата.
 #include <QDoubleSpinBox>
+#include <QSpinBox>
+#include <QComboBox>
+#include <QRegularExpression>
 #include <QFile>
+#include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
@@ -10,9 +14,16 @@
 #include <QTest>
 #include <QThread>
 #include <cmath>
+#include <atomic>
+#include <map>
+#include <thread>
+#include <QLabel>
+#include <QListWidget>
+#include <QTableWidget>
 #include <cstring>
 
 #include "ContractInit.h"
+#include "CpuState.h"
 #include "MeshBuilder.h"
 #include "ProjectModel.h"
 #include "stub/StubEngine.h"
@@ -43,6 +54,158 @@ std::unique_ptr<ProjectModel> openModel() {
 }
 
 bool waitFinished(QSignalSpy& spy, int ms = 20000) { return spy.count() > 0 || spy.wait(ms); }
+
+// ---- Эталонная «физика» для проверки отображения ----
+// Движок-обёртка над заглушкой: run() отдаёт заранее посчитанный по независимой теории результат,
+// через рабочий поток, как настоящее ядро. Так проверяется весь путь «физика → интерфейс»:
+// поток → модель → таблица/графики/3D/замечания, без зависимости от готовности physics.
+class ReferenceEngine : public IEngine {
+public:
+    explicit ReferenceEngine(std::map<std::string, CaseResult> canned) : base_(createStubEngine()), canned_(std::move(canned)) {}
+    ~ReferenceEngine() override { for (auto& t : th_) if (t.joinable()) t.join(); }
+    Project loadProject(const std::string& p) override { return base_->loadProject(p); }
+    void saveProject(const Project& p, const std::string& f) override { base_->saveProject(p, f); }
+    Aircraft importGeometry(const std::string& f) override { return base_->importGeometry(f); }
+    std::vector<std::string> validate(const Aircraft& ac) const override { return base_->validate(ac); }
+    std::vector<SolverInfo> solvers() const override { return base_->solvers(); }
+    MassProperties massProperties(const Aircraft& ac, const FlightCondition& fc) const override { return base_->massProperties(ac, fc); }
+    JobId run(const Aircraft& ac, const RunCase& rc, JobEvents ev) override {
+        const JobId id = ++last_;
+        CaseResult r = runBlocking(ac, rc);
+        th_.emplace_back([id, r, ev] {
+            for (const auto& p : r.points) if (ev.onPoint) ev.onPoint(id, p);
+            if (ev.onProgress) ev.onProgress(id, 1.0, "готово");
+            if (ev.onFinished) ev.onFinished(id, r);
+        });
+        return id;
+    }
+    void cancel(JobId) override {}
+    CaseResult runBlocking(const Aircraft& ac, const RunCase& rc) override {
+        auto it = canned_.find(rc.id);
+        return it != canned_.end() ? it->second : base_->runBlocking(ac, rc);
+    }
+    void exportCsv(const CaseResult& r, const std::string& f) const override { base_->exportCsv(r, f); }
+    void exportVtk(const PointResult& r, const std::string& d) const override { base_->exportVtk(r, d); }
+    void exportAvl(const Aircraft& ac, const std::string& f) const override { base_->exportAvl(ac, f); }
+    std::vector<DesignFinding> reviewDesign(const Aircraft&, const std::vector<CaseResult>& rs) const override {
+        std::vector<DesignFinding> out;
+        for (const auto& r : rs) out.insert(out.end(), r.findings.begin(), r.findings.end());
+        return out;
+    }
+
+private:
+    std::unique_ptr<IEngine> base_;
+    std::map<std::string, CaseResult> canned_;
+    std::vector<std::thread> th_;
+    JobId last_ = 0;
+};
+
+constexpr double kG = 9.80665, kRho0 = 1.225, kDeg = 3.14159265358979323846 / 180;
+
+// Крейсер tilt-tri, V = 20 м/с, по ручному расчёту docs/handcalc_tilt_tri.md: CLα 4,85 1/рад (Гельмбольд),
+// αL0 −4° (NACA 4412), запас 13 % САХ, поляра CD0 + CL²/(πλe); эллиптическая нагрузка крыла (одна половина, вдоль панели).
+CaseResult tiltTriCruiseReference(const Aircraft& ac) {
+    CaseResult r;
+    r.caseId = "cruise_20";
+    r.solverId = "vlm";
+    const double V = 20, q = 0.5 * kRho0 * V * V, S = ac.refArea, c = ac.refChord, b = ac.refSpan;
+    const double CLa = 4.85, a0 = -4, SM = 0.13, lam = 9.46, e = 0.9;
+    for (double a = -4; a <= 12 + 1e-9; a += 2) {
+        PointResult p;
+        p.condition.airspeed = V;
+        p.condition.alphaDeg = a;
+        auto& k = p.coeffs;
+        k.CL = CLa * (a - a0) * kDeg;
+        k.CDi = k.CL * k.CL / (3.14159265358979323846 * lam * e);
+        k.CDp = 0.025;
+        k.CD = k.CDi + k.CDp;
+        k.Cm = 0.05 - SM * k.CL;   // Cmα = −SM·CLα относительно ЦТ
+        k.filled = Coefficients::kCL | Coefficients::kCD | Coefficients::kCm | Coefficients::kCDi | Coefficients::kCDp;
+        const double ar = a * kDeg;
+        const Vec3 drag{std::cos(ar), 0, std::sin(ar)}, lift{-std::sin(ar), 0, std::cos(ar)};
+        p.total = wrench(drag * (q * S * k.CD) + lift * (q * S * k.CL), Vec3{0, q * S * c * k.Cm, 0}, ac.refPoint);
+        StabilityDerivatives d;
+        d.CLa = CLa;
+        d.Cma = -SM * CLa;
+        d.staticMarginMac = -d.Cma / d.CLa;
+        d.neutralPointX = ac.refPoint.x + SM * c;
+        p.derivatives = d;
+        SpanLoad sl;
+        sl.surfaceId = "wing";
+        const int n = 31;
+        for (int i = 0; i < n; ++i) {
+            const double y = 0.5 * b * i / (n - 1), eta = 2 * y / b;
+            sl.y.push_back(y);
+            const double ccl = 4 * S * k.CL / (3.14159265358979323846 * b) * std::sqrt(std::max(0.0, 1 - eta * eta));
+            const double ch = 0.384 + (0.25 - 0.384) * eta;
+            sl.chord.push_back(ch);
+            sl.cl.push_back(ccl / ch);
+        }
+        p.spanLoads.push_back(sl);
+        r.points.push_back(p);
+    }
+    DesignFinding f;   // по AVL: корень спиральной моды +0,099 1/с, удвоение 7,0 с < 8 с — Critical
+    f.severity = DesignFinding::Severity::Critical;
+    f.code = "spiral_unstable";
+    f.category = "stability";
+    f.text = "Спиральная мода неустойчива";
+    f.where = "aircraft";
+    f.value = 7.0;
+    f.threshold = 8.0;
+    f.unit = "с";
+    r.findings.push_back(f);
+    return r;
+}
+
+// Висение tilt-tri по теории импульса: тяги — по листу 17 (5,58 / 5,47 кгс), FM = 0,70, D из проекта.
+CaseResult tiltTriHoverReference(const Aircraft& ac) {
+    CaseResult r;
+    r.caseId = "hover";
+    r.solverId = "bemt";
+    PointResult p;
+    for (const auto& ro : ac.rotors) {
+        RotorResult rr;
+        rr.rotorId = ro.id;
+        rr.thrust = (ro.id == "rear" ? 5.47 : 5.58) * kG;
+        const double A = 3.14159265358979323846 * ro.diameter * ro.diameter / 4;
+        const double Pid = std::pow(rr.thrust, 1.5) / std::sqrt(2 * kRho0 * A);
+        rr.figureOfMerit = 0.70;
+        rr.power = Pid / rr.figureOfMerit;
+        rr.rpm = 4000;
+        rr.torque = rr.power / (rr.rpm * 2 * 3.14159265358979323846 / 60);
+        const double nrev = rr.rpm / 60;
+        rr.CT = rr.thrust / (kRho0 * nrev * nrev * std::pow(ro.diameter, 4));
+        rr.CP = rr.power / (kRho0 * nrev * nrev * nrev * std::pow(ro.diameter, 5));
+        const double R = ro.diameter / 2;   // dT/dr ∝ r (идеальная крутка), ∫dT = T
+        for (int i = 0; i <= 20; ++i) {
+            const double x = 0.15 + 0.85 * i / 20;
+            rr.rR.push_back(x);
+            rr.dTdr.push_back(2 * rr.thrust * x * R / (R * R * (1 - 0.15 * 0.15)));
+        }
+        p.rotors.push_back(rr);
+        p.condition.rotors[ro.id] = rotorState(90, rr.rpm, 0, 0, true);
+    }
+    p.coeffs.filled = 0;  // в висении аэродинамических коэффициентов нет
+    r.points.push_back(p);
+    return r;
+}
+
+double tableValue(QTableWidget* t, int row, const QString& col) {
+    for (int c = 0; c < t->columnCount(); ++c)
+        if (t->horizontalHeaderItem(c) && t->horizontalHeaderItem(c)->text() == col)
+            return t->item(row, c) ? t->item(row, c)->text().toDouble() : qQNaN();
+    return qQNaN();
+}
+bool hasColumn(QTableWidget* t, const QString& col) {
+    for (int c = 0; c < t->columnCount(); ++c)
+        if (t->horizontalHeaderItem(c) && t->horizontalHeaderItem(c)->text() == col) return true;
+    return false;
+}
+double trapz(const QVector<QPointF>& pts) {
+    double s = 0;
+    for (int i = 1; i < pts.size(); ++i) s += (pts[i].x() - pts[i - 1].x()) * (pts[i].y() + pts[i - 1].y()) / 2;
+    return s;
+}
 }  // namespace
 
 class GuiTests : public QObject {
@@ -247,10 +410,19 @@ private slots:
         PointResult p;
         QVERIFY(AirfoilPage::pointCp(p).empty());
         FieldMesh f;
-        f.points = {{0, 0, 0}, {1, 0, 0}};
-        f.pointScalars["Cp"] = {1.0, 0.1};
+        f.name = "airfoil_cp";
+        f.points = {{0.2, 0, 0}, {0.392, 0, 0.02}, {0.584, 0, 0}};   // хорда 0,384 м, носок в x = 0,2
+        f.pointScalars["Cp"] = {1.0, -0.5, 0.1};
         p.fields.push_back(f);
-        QCOMPARE(int(AirfoilPage::pointCp(p).size()), 2);
+        auto fc = AirfoilPage::pointCp(p);
+        QCOMPARE(int(fc.size()), 3);
+        QVERIFY(std::abs(fc[0].first) < 1e-12 && std::abs(fc[1].first - 0.5) < 1e-12 && std::abs(fc[2].first - 1) < 1e-12);
+        Polyline wake;   // след без «cp» в имени не должен перебить поле Cp
+        wake.name = "wake_wing";
+        wake.points = {{0, 0, 0}, {5, 0, 0}};
+        wake.scalar = {1, 2};
+        p.lines = {wake};
+        QCOMPARE(AirfoilPage::pointCp(p)[1].second, -0.5);
         Polyline other;
         other.name = "wake";
         other.points = {{0, 0, 0}};
@@ -612,13 +784,421 @@ private slots:
                 QVERIFY((a.surfaces[i].sections[j].leadingEdge - b.surfaces[i].sections[j].leadingEdge).norm() < 1e-12);
         }
         QCOMPARE(m2->project().cases.size(), m->project().cases.size());
-        // Без решателей физики расчёт завершается с понятной ошибкой, а не зависает.
+        // С решателями — настоящий расчёт cruise_20 (19 точек, status Ok); без них — понятная ошибка, а не зависание.
+        bool haveVlm = false;
+        for (const auto& si : m->engine().solvers()) haveVlm |= si.id == "vlm";
+        QSignalSpy fin(m.get(), &ProjectModel::runFinished);
+        QElapsedTimer tt;
+        tt.start();
+        QVERIFY(m->runCase(m->project().cases.at(0)));
+        QVERIFY(waitFinished(fin, 120000));
+        qInfo("cruise_20 через окно: %lld мс", tt.elapsed());
+        QVERIFY(!m->running());
+        const auto& r = m->results().back();
+        if (haveVlm) {
+            QCOMPARE(int(r.status), int(Status::Ok));
+            QCOMPARE(int(r.points.size()), 19);
+        } else {
+            QVERIFY(r.status != Status::Ok);
+        }
+    }
+
+    // Шаблоны «Новый проект» считаются настоящей физикой: проверка геометрии проходит, все кейсы — status Ok.
+    void templatesRunWithRealPhysics() {
+        auto eng = vtol::core::createEngine();
+        bool have = false;
+        for (const auto& si : eng->solvers()) have |= si.id == "vlm";
+        if (!have) QSKIP("решатели физики не зарегистрированы");
+        const auto ts = projectTemplates();
+        for (size_t i = 1; i < ts.size(); ++i) {
+            const auto& p = ts[i].project;
+            auto problems = eng->validate(p.aircraft);
+            QVERIFY2(problems.empty(), qPrintable(ts[i].title + ": " + (problems.empty() ? QString() : QString::fromStdString(problems.front()))));
+            for (RunCase c : p.cases) {
+                // Серия сокращается до двух первых точек (знак шага и направление сохраняются): тест проверяет,
+                // что ядро принимает кейс и решатель считает, а не время полного прогона (оно за физикой).
+                for (auto& sw : c.sweeps)
+                    if (std::abs(sw.to - sw.from) > std::abs(sw.step)) sw.to = sw.from + sw.step;
+                clearUpperVectorState();   // runBlocking считает в этом потоке — см. CpuState.h
+                QElapsedTimer ct;
+                ct.start();
+                auto r = eng->runBlocking(p.aircraft, c);
+                qInfo("%s / %s (%s): %d точек, %lld мс", qPrintable(ts[i].title), c.id.c_str(), c.solverId.c_str(), int(r.points.size()), ct.elapsed());
+                QString msg;
+                for (const auto& m : r.messages) if (m.level == Message::Level::Error) msg += QString::fromStdString(m.text) + "; ";
+                QVERIFY2(r.status == Status::Ok && !r.points.empty(), qPrintable(ts[i].title + " / " + QString::fromStdString(c.id) + ": " + msg));
+            }
+        }
+    }
+
+    // Серия «наклон 90 → 0»: в форме шаг по модулю, в проект уходит со знаком (ядро отвергает 90→0 с шагом +10).
+    void sweepStepSignFollowsDirection() {
+        auto m = std::make_unique<ProjectModel>(createStubEngine(), true);
+        const auto ts = projectTemplates();
+        m->newProject(ts[3].project);   // tilt-rotor: hover, transition (90 → 0), cruise
+        CasePage page(m.get());
+        auto* list = page.findChild<QListWidget*>();
+        QVERIFY(list);
+        list->setCurrentRow(1);
+        QCoreApplication::processEvents();
+        QCOMPARE(QString::fromStdString(m->project().cases[1].id), QString("transition"));
+        QDoubleSpinBox* step = nullptr;
+        for (QDoubleSpinBox* sp : page.findChildren<QDoubleSpinBox*>())
+            if (sp->maximum() >= 1e6 && sp->isEnabled() && std::abs(sp->value() - 10) < 1e-9) step = sp;
+        QVERIFY2(step, "в форме шаг должен показываться по модулю (10)");
+        step->setValue(5);
+        const auto& sw = m->project().cases[1].sweeps.at(0);
+        QCOMPARE(sw.from, 90.0);
+        QCOMPARE(sw.to, 0.0);
+        QCOMPARE(sw.step, -5.0);
+    }
+
+    // Регрессия: после текстовых виджетов Qt потоки расчёта не должны наследовать «грязные» старшие
+    // половины YMM (штраф SSE↔AVX, расчёт в 5 раз медленнее). Проверка по XGETBV(1), без замеров времени.
+    void workerThreadsStartWithCleanVectorState() {
+        if (!canInspectVectorState()) QSKIP("XGETBV(1) не поддерживается — проверить состояние нельзя");
+        { QLineEdit e; QDoubleSpinBox s; e.setText("1.5"); s.setValue(2.5); }   // то, что «пачкает» состояние
+        clearUpperVectorState();
+        bool dirtyInWorker = true;
+        std::thread([&] { dirtyInWorker = upperVectorStateDirty(); }).join();
+        QVERIFY(!dirtyInWorker);
+        // И через модель: поток, который создаёт IEngine::run, стартует чистым.
+        auto ref = std::map<std::string, CaseResult>{};
+        struct Probe : public ReferenceEngine {
+            using ReferenceEngine::ReferenceEngine;
+            std::atomic<int> dirty{-1};
+            JobId run(const Aircraft& ac, const RunCase& rc, JobEvents ev) override {
+                std::thread([this] { dirty = upperVectorStateDirty() ? 1 : 0; }).join();
+                return ReferenceEngine::run(ac, rc, std::move(ev));
+            }
+        };
+        auto eng = std::make_unique<Probe>(ref);
+        Probe* probe = eng.get();
+        auto m = std::make_unique<ProjectModel>(std::move(eng), false);
+        QString err;
+        QVERIFY(m->open(kProject, &err));
+        { QLineEdit e; e.setText("снова"); }
         QSignalSpy fin(m.get(), &ProjectModel::runFinished);
         QVERIFY(m->runCase(m->project().cases.at(0)));
         QVERIFY(waitFinished(fin));
-        QVERIFY(!m->running());
+        QCOMPARE(probe->dirty.load(), 0);
+    }
+
+    // Настоящая физика через интерфейс (если решатели зарегистрированы): то, что видит пользователь
+    // в таблице и на графиках, сверяется с ручным расчётом (docs/handcalc_tilt_tri.md) и с самосогласованием
+    // (эпюра по размаху ↔ CL, тяга по радиусу ↔ T), а не только «не упало».
+    void realPhysicsCruiseDisplayed() {
+        auto m = std::make_unique<ProjectModel>(vtol::core::createEngine(), false);
+        QString err;
+        QVERIFY2(m->open(kProject, &err), qPrintable(err));
+        bool haveVlm = false;
+        for (const auto& si : m->engine().solvers()) haveVlm |= si.id == "vlm";
+        if (!haveVlm) QSKIP("решатель vlm не зарегистрирован");
+        ResultsPage page(m.get());
+        QSignalSpy fin(m.get(), &ProjectModel::runFinished);
+        QVERIFY(m->runCase(m->project().cases.at(0)));
+        QVERIFY(waitFinished(fin, 120000));
+        QCoreApplication::processEvents();
+        const CaseResult& r = m->results().back();
+        QCOMPARE(QString::fromStdString(r.caseId), QString("cruise_20"));
+        auto* t = page.findChild<QTableWidget*>();
+        QCOMPARE(t->rowCount(), int(r.points.size()));
+        QVERIFY(r.points.size() >= 10);
+        int i0 = -1;   // точка α = 4°
+        for (int i = 0; i < int(r.points.size()); ++i) if (std::abs(r.points[size_t(i)].condition.alphaDeg - 4) < 1e-9) i0 = i;
+        QVERIFY(i0 >= 0);
+        const auto& p = r.points[size_t(i0)];
+        QVERIFY(p.coeffs.has(Coefficients::kCL));
+        QVERIFY(std::abs(tableValue(t, i0, "CL") - p.coeffs.CL) < 1e-4 * std::max(1.0, std::abs(p.coeffs.CL)));
+        // CLα по таблице (две соседние точки) — порядок Гельмбольда для крыла + оперения (4,85…6 1/рад).
+        const double CLa = (tableValue(t, i0 + 1, "CL") - tableValue(t, i0 - 1, "CL")) / (2 * kDeg);
+        qInfo("CLα по таблице: %.3f 1/рад", CLa);
+        QVERIFY2(CLa > 4.5 && CLa < 6.5, qPrintable(QString::number(CLa)));
+        // Фокус и запас, как их показывает таблица.
+        if (hasColumn(t, "x НФ, м")) {
+            const double xnp = tableValue(t, i0, "x НФ, м"), sm = tableValue(t, i0, "запас устойчивости, % САХ");
+            qInfo("x НФ %.4f м, запас %.2f %% САХ", xnp, sm);
+            QVERIFY2(xnp > 0.815 && xnp < 0.875, qPrintable(QString::number(xnp)));     // ручной 0,835–0,849 ± допуск методики
+            const double smFromXnp = (xnp - m->aircraft().refPoint.x) / m->aircraft().refChord * 100;
+            QVERIFY2(std::abs(sm - smFromXnp) < 0.5, qPrintable(QString("%1 vs %2").arg(sm).arg(smFromXnp)));  // согласованность
+        }
+        // Подъёмная сила вверх в осях геометрии.
+        if (p.coeffs.CL > 0) QVERIFY(tableValue(t, i0, "Fz, Н") > 0);
+        // Эпюра по размаху: Σ по всем поверхностям ∫c·cl ds (обе половины) ≈ CL·S с учётом наклона V-оперения.
+        page.setPlotMode(1);
+        QComboBox* ysel = nullptr;
+        for (QComboBox* c : page.findChildren<QComboBox*>()) if (c->findText("c·cl, м") >= 0) ysel = c;
+        QVERIFY(ysel);
+        auto* ps = page.findChild<QSpinBox*>();
+        QVERIFY(ps);
+        ps->setValue(i0 + 1);
+        ysel->setCurrentText("c·cl, м");
+        QCoreApplication::processEvents();
+        double liftWing = 0;
+        QStringList names;
+        for (const auto& s : page.plot()->series()) {
+            names << s.name;
+            auto pts = s.pts;
+            std::sort(pts.begin(), pts.end(), [](const QPointF& a, const QPointF& b) { return a.x() < b.x(); });
+            if (s.name.startsWith("wing")) liftWing += std::abs(trapz(pts));
+        }
+        qInfo("серии по размаху: %s", qPrintable(names.join(", ")));
+        QVERIFY(names.contains("wing") && !names.contains("wing:left"));   // половины склеены в одну серию
+        const double CLwing = liftWing / m->aircraft().refArea;
+        qInfo("CL крыла по эпюре %.4f, CL аппарата %.4f", CLwing, p.coeffs.CL);
+        QVERIFY2(CLwing > 0.7 * p.coeffs.CL && CLwing < 1.15 * p.coeffs.CL, qPrintable(QString("%1 vs %2").arg(CLwing).arg(p.coeffs.CL)));
+        // Замечания физики видны в панели.
+        FindingsPanel fp(m.get());
+        fp.refresh();
+        QStringList codes;
+        for (const auto& f : m->engine().reviewDesign(m->aircraft(), m->results())) codes << QString::fromStdString(f.code);
+        qInfo("findings: %s", qPrintable(codes.join(", ")));
+        QCOMPARE(fp.tree()->topLevelItemCount() > 0, !codes.isEmpty());
+    }
+
+    void realPhysicsHoverDisplayed() {
+        auto m = std::make_unique<ProjectModel>(vtol::core::createEngine(), false);
+        QString err;
+        QVERIFY2(m->open(kProject, &err), qPrintable(err));
+        bool have = false;
+        for (const auto& si : m->engine().solvers()) have |= si.id == "bemt";
+        if (!have) QSKIP("решатель bemt не зарегистрирован");
+        ResultsPage page(m.get());
+        QSignalSpy fin(m.get(), &ProjectModel::runFinished);
+        int hi = -1;
+        for (int i = 0; i < int(m->project().cases.size()); ++i) if (m->project().cases[size_t(i)].id == "hover") hi = i;
+        QVERIFY(hi >= 0);
+        QVERIFY(m->runCase(m->project().cases[size_t(hi)]));
+        QVERIFY(waitFinished(fin, 120000));
+        QCoreApplication::processEvents();
+        const auto& r = m->results().back();
+        QVERIFY(!r.points.empty());
+        const auto& p = r.points[0];
+        auto* t = page.findChild<QTableWidget*>();
+        double Tsum = 0, Psum = 0;
+        for (const auto& rr : p.rotors) {
+            const QString id = QString::fromStdString(rr.rotorId);
+            const double T = tableValue(t, 0, "T " + id + ", Н"), P = tableValue(t, 0, "P " + id + ", Вт");
+            const double FM = tableValue(t, 0, "FM " + id);
+            qInfo("%s: T %.2f Н, P %.1f Вт, FM %.3f, n %.0f об/мин", qPrintable(id), T, P, FM, rr.rpm);
+            QVERIFY(std::abs(T - rr.thrust) < 1e-3 * std::max(1.0, rr.thrust));
+            // FM по определению контракта из показанных T и P.
+            const auto* ro = &m->aircraft().rotors[0];
+            for (const auto& x : m->aircraft().rotors) if (x.id == rr.rotorId) ro = &x;
+            const double A = 3.14159265358979323846 * ro->diameter * ro->diameter / 4;
+            const double rho = p.condition.atm.rho > 0 ? p.condition.atm.rho : kRho0;
+            const double FMdef = std::pow(T, 1.5) / (std::sqrt(2 * rho * A) * P);
+            QVERIFY2(std::abs(FM - FMdef) < 0.01, qPrintable(QString("%1 vs %2").arg(FM).arg(FMdef)));
+            QVERIFY2(FM > 0.4 && FM < 0.85, qPrintable(QString::number(FM)));
+            Tsum += T;
+            Psum += P;
+        }
+        qInfo("ΣT %.1f Н (вес 163,6 Н), ΣP %.0f Вт (лист 17: 2600 Вт электр.)", Tsum, Psum);
+        QVERIFY(std::abs(Tsum - 16.63 * kG) < 0.03 * Tsum);   // тяги заданы в кейсе
+        page.setPlotMode(2);
+        QCOMPARE(page.plot()->series().size(), int(p.rotors.size()));
+        if (!p.rotors[0].rR.empty()) {
+            const double R = m->aircraft().rotors[0].diameter / 2;
+            const double Tint = trapz(page.plot()->series()[0].pts) * R;
+            qInfo("∫dT/dr по графику %.2f Н, T %.2f Н", Tint, p.rotors[0].thrust);
+            QVERIFY2(std::abs(Tint - p.rotors[0].thrust) < 0.1 * p.rotors[0].thrust, "dT/dr по графику не даёт тягу (единицы оси?)");
+        }
     }
 #endif
+
+
+    // ===== Отображение результатов физики (эталонные данные, tilt-tri) =====
+
+    // Площадь, САХ и удлинение, которые показывает «Геометрия», против ручного расчёта и независимого интегрирования.
+    void geometryInfoMatchesHandcalc() {
+        auto m = openModel();
+        GeometryPage page(m.get());
+        auto info = [&](const char* where) {
+            page.selectElement(where);
+            for (auto* l : page.findChildren<QLabel*>())
+                if (l->text().startsWith("Площадь")) return l->text();
+            return QString();
+        };
+        auto nums = [](const QString& t) {
+            QList<double> v;
+            QRegularExpression re("(\\d+\\.\\d+)");
+            for (auto it = re.globalMatch(t); it.hasNext();) v << it.next().captured(1).toDouble();
+            return v;   // S, размах, САХ, λ
+        };
+        const auto w = nums(info("surface:wing"));
+        QCOMPARE(w.size(), 4);
+        QVERIFY2(std::abs(w[0] - 0.9510) < 5e-4, qPrintable(QString::number(w[0])));   // handcalc: 0,9510 м²
+        QVERIFY(std::abs(w[2] - 0.3217) < 5e-4);                                         // САХ 0,3217 м
+        QVERIFY(std::abs(w[3] - 9.46) < 0.01);                                           // λ 9,46
+        // Любая поверхность: численное интегрирование c(s) и c²(s) по длине панели.
+        for (const auto& sf : m->aircraft().surfaces) {
+            double S = 0, I2 = 0, L = 0;
+            for (size_t i = 0; i + 1 < sf.sections.size(); ++i) {
+                const auto &a = sf.sections[i], &b = sf.sections[i + 1];
+                const double len = std::hypot(b.leadingEdge.y - a.leadingEdge.y, b.leadingEdge.z - a.leadingEdge.z);
+                for (int k = 0; k < 2000; ++k) {
+                    const double t = (k + 0.5) / 2000, ch = a.chord + (b.chord - a.chord) * t;
+                    S += ch * len / 2000;
+                    I2 += ch * ch * len / 2000;
+                }
+                L += len;
+            }
+            const double kk = sf.mirrorY ? 2 : 1;
+            const auto v = nums(info(("surface:" + sf.id).c_str()));
+            QCOMPARE(v.size(), 4);
+            QVERIFY2(std::abs(v[0] - kk * S) < 5e-4, qPrintable(QString::fromStdString(sf.id)));
+            QVERIFY(std::abs(v[2] - I2 / S) < 5e-4);
+            QVERIFY(std::abs(v[3] - (kk * L) * (kk * L) / (kk * S)) < 0.01);
+        }
+    }
+
+    // Крейсер: числа таблицы = числа физики; знаки сил в осях геометрии; эпюра по размаху даёт CL; запас в % САХ.
+    void cruiseReferenceDisplayed() {
+        Project pr = createStubEngine()->loadProject(kProject.toStdString());
+        const CaseResult ref = tiltTriCruiseReference(pr.aircraft);
+        auto m = std::make_unique<ProjectModel>(std::make_unique<ReferenceEngine>(std::map<std::string, CaseResult>{{"cruise_20", ref}}), false);
+        QString err;
+        QVERIFY(m->open(kProject, &err));
+        ResultsPage page(m.get());
+        QSignalSpy fin(m.get(), &ProjectModel::runFinished);
+        QVERIFY(m->runCase(m->project().cases.at(0)));
+        QVERIFY(waitFinished(fin));
+        QCoreApplication::processEvents();
+        auto* t = page.findChild<QTableWidget*>();
+        QVERIFY(t);
+        QCOMPARE(t->rowCount(), int(ref.points.size()));
+        for (int i = 0; i < t->rowCount(); ++i) {
+            const auto& p = ref.points[size_t(i)];
+            const auto rel = [](double a, double b) { return std::abs(a - b) <= 1e-4 * std::max(1.0, std::abs(b)); };
+            QVERIFY(rel(tableValue(t, i, "α, °"), p.condition.alphaDeg));
+            QVERIFY(rel(tableValue(t, i, "CL"), p.coeffs.CL));
+            QVERIFY(rel(tableValue(t, i, "CD"), p.coeffs.CD));
+            QVERIFY(rel(tableValue(t, i, "Cm (тангаж)"), p.coeffs.Cm));
+            QVERIFY(rel(tableValue(t, i, "K = CL/CD"), p.coeffs.CL / p.coeffs.CD));
+            QVERIFY(rel(tableValue(t, i, "Fz, Н"), p.total.force.z));
+            QVERIFY(rel(tableValue(t, i, "запас устойчивости, % САХ"), 13.0));
+            // Подъёмная сила вверх (+z), сопротивление назад (+x) — оси геометрии.
+            if (p.coeffs.CL > 0) QVERIFY(tableValue(t, i, "Fz, Н") > 0);
+            if (std::abs(p.condition.alphaDeg) < 1e-9) QVERIFY(tableValue(t, i, "Fx, Н") > 0);
+        }
+        {   // Fz = q·S·(CL·cos α + CD·sin α): величина считается из коэффициентов, а не только копируется
+            const auto& p4 = ref.points[4];
+            const double ar = p4.condition.alphaDeg * kDeg, qS = 0.5 * kRho0 * 400 * pr.aircraft.refArea;
+            QVERIFY(std::abs(tableValue(t, 4, "Fz, Н") - qS * (p4.coeffs.CL * std::cos(ar) + p4.coeffs.CD * std::sin(ar))) < 0.01);
+        }
+        QVERIFY(hasColumn(t, "CDi") && hasColumn(t, "CDp"));
+        QVERIFY(!hasColumn(t, "CY") && !hasColumn(t, "Cl (крен)") && !hasColumn(t, "Cn (рыскание)"));  // не считались
+        // Эпюра c·cl вдоль панели: 2∫c·cl dy / S = CL (одна половина, зеркальное крыло).
+        page.setPlotMode(1);
+        QComboBox* ysel = nullptr;
+        for (QComboBox* c : page.findChildren<QComboBox*>()) if (c->findText("c·cl, м") >= 0) ysel = c;
+        QVERIFY(ysel);
+        ysel->setCurrentText("c·cl, м");
+        QCoreApplication::processEvents();
+        QCOMPARE(page.plot()->series().size(), 1);
+        const double CLspan = 2 * trapz(page.plot()->series()[0].pts) / pr.aircraft.refArea;
+        const double CLref = ref.points[0].coeffs.CL;   // показана точка 1
+        QVERIFY2(std::abs(CLspan - CLref) < 0.01 * std::abs(CLref) + 1e-3, qPrintable(QString("%1 vs %2").arg(CLspan).arg(CLref)));
+        // Замечание физики попадает в панель первым и критическим.
+        FindingsPanel fp(m.get());
+        fp.refresh();
+        QVERIFY(fp.tree()->topLevelItemCount() >= 1);
+        auto* top = fp.tree()->topLevelItem(0);
+        QVERIFY(top->text(0).contains("критич"));
+        QVERIFY(top->text(2).contains("Спиральная"));
+        QVERIFY(top->text(3).contains("7") && top->text(3).contains("8"));
+    }
+
+    // Висение: T, P, FM, CT, CP винтов показываются как посчитаны; сумма мощностей ≈ ручной расчёт;
+    // ∫dT/dr dr по графику = T; диски в 3D горизонтальны.
+    void hoverReferenceDisplayed() {
+        Project pr = createStubEngine()->loadProject(kProject.toStdString());
+        const CaseResult ref = tiltTriHoverReference(pr.aircraft);
+        auto m = std::make_unique<ProjectModel>(std::make_unique<ReferenceEngine>(std::map<std::string, CaseResult>{{"hover", ref}}), false);
+        QString err;
+        QVERIFY(m->open(kProject, &err));
+        ResultsPage page(m.get());
+        QSignalSpy fin(m.get(), &ProjectModel::runFinished);
+        int hi = -1;
+        for (int i = 0; i < int(m->project().cases.size()); ++i) if (m->project().cases[size_t(i)].id == "hover") hi = i;
+        QVERIFY(hi >= 0);
+        QVERIFY(m->runCase(m->project().cases[size_t(hi)]));
+        QVERIFY(waitFinished(fin));
+        QCoreApplication::processEvents();
+        auto* t = page.findChild<QTableWidget*>();
+        double Pid = 0;
+        for (const auto& rr : ref.points[0].rotors) {
+            const QString id = QString::fromStdString(rr.rotorId);
+            QVERIFY(std::abs(tableValue(t, 0, "T " + id + ", Н") - rr.thrust) < 1e-3);
+            QVERIFY(std::abs(tableValue(t, 0, "P " + id + ", Вт") - rr.power) < 1e-2);
+            QVERIFY(std::abs(tableValue(t, 0, "FM " + id) - 0.70) < 1e-6);
+            QVERIFY2(hasColumn(t, "CT " + id) && hasColumn(t, "CP " + id), "CT/CP винта не показаны");
+            QVERIFY(std::abs(tableValue(t, 0, "CT " + id) - rr.CT) < 1e-4 * rr.CT);
+            Pid += rr.power * rr.figureOfMerit;
+        }
+        QVERIFY2(std::abs(Pid - 1551) < 0.02 * 1551, qPrintable(QString::number(Pid)));  // handcalc: 1551 Вт
+        QVERIFY(!hasColumn(t, "CL"));   // в висении коэффициенты не считались — не показываем нули
+        page.setPlotMode(2);
+        QCOMPARE(page.plot()->series().size(), 3);
+        const double R = pr.aircraft.rotors[0].diameter / 2;
+        const double T = trapz(page.plot()->series()[0].pts) * R;   // ось X — r/R
+        QVERIFY2(std::abs(T - ref.points[0].rotors[0].thrust) < 0.005 * T, qPrintable(QString::number(T)));
+        // 3D: при наклоне 90° ось тяги каждого винта — +z (диск горизонтален).
+        for (const auto& ro : pr.aircraft.rotors) {
+            Vec3 hub, ax;
+            rotorPose(ro, 90, hub, ax);
+            QVERIFY2(std::abs(ax.z - 1) < 1e-6, ro.id.c_str());
+            rotorPose(ro, 0, hub, ax);
+            QVERIFY(std::abs(ax.x + 1) < 1e-6);   // в крейсере тянут вперёд (−x)
+        }
+    }
+
+    // Поля и линии в формате physics: ячейковый dCp выбирается сам, следы — один слой, подсветка узла поверх поля.
+    void fieldsPagePhysicsFormat() {
+        Project pr = createStubEngine()->loadProject(kProject.toStdString());
+        CaseResult r;
+        r.caseId = "cruise_20";
+        r.solverId = "vlm";
+        PointResult p;
+        p.condition.airspeed = 20;
+        FieldMesh f;
+        f.name = "lifting_surfaces";
+        f.points = {{0.7, 0, 0.17}, {1.1, 0, 0.17}, {1.1, 1.5, 0.17}, {0.7, 1.5, 0.17}};
+        f.cells = {{0, 1, 2, 3}};
+        f.cellScalars["dCp"] = {0.8};
+        f.cellScalars["Gamma"] = {1.2};
+        p.fields.push_back(f);
+        for (int i = 0; i < 3; ++i) {
+            Polyline w;
+            w.name = "wake_wing";
+            w.points = {{0.8, 0.5 * i, 0.17}, {5, 0.5 * i, 0.17}};
+            p.lines.push_back(w);
+        }
+        r.points.push_back(p);
+        auto m = std::make_unique<ProjectModel>(std::make_unique<ReferenceEngine>(std::map<std::string, CaseResult>{{"cruise_20", r}}), false);
+        QString err;
+        QVERIFY(m->open(kProject, &err));
+        FieldsPage page(m.get());
+        QSignalSpy fin(m.get(), &ProjectModel::runFinished);
+        QVERIFY(m->runCase(m->project().cases.at(0)));
+        QVERIFY(waitFinished(fin));
+        QCoreApplication::processEvents();
+        page.showPoint(int(m->results().size()) - 1, 0);
+        QStringList names = page.viewer()->layerNames();
+        QCOMPARE(names.count("wake_wing"), 1);
+        QVERIFY(names.contains("lifting_surfaces"));
+        QComboBox* field = nullptr;
+        for (QComboBox* c : page.findChildren<QComboBox*>()) if (c->findText("dCp (яч.)") >= 0) field = c;
+        QVERIFY(field);
+        QCOMPARE(field->currentText(), QString("dCp (яч.)"));   // а не «(нет)»
+        page.highlightElement("wing");
+        QVERIFY(page.viewer()->highlighted().contains("wing"));   // узел виден, хотя модель скрыта полями
+        page.highlightElement("");
+        QVERIFY(page.viewer()->highlighted().isEmpty());
+        QCOMPARE(formatValue(-2.6782e-17), QString("0"));
+        QCOMPARE(formatValue(0.47028), QString("0.47028"));
+        QCOMPARE(formatValue(-6.2336e-15), QString("0"));
+    }
 
     void renameRotorUpdatesReferences() {
         auto m = openModel();
