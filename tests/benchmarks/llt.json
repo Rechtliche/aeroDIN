@@ -1,0 +1,253 @@
+{
+ "id": "llt_glauert",
+ "source": "Несущая линия Прандтля, решение Глауэрта рядом Фурье (81 и 161 член, сходимость < 0.1 %). Anderson §5.3; Glauert, The Elements of Aerofoil and Airscrew Theory. Helmbold — приближение для малых λ (Helmbold 1942).",
+ "use": "vlm/llt, viscous=0, bodies=0, крыло без стреловидности по линии 1/4 хорд, без крутки, плоский профиль (α от нулевой подъёмной силы). Эллиптическое крыло — многими сечениями.",
+ "tolerance": {
+  "note": "Прандтль завышает CLα при малых λ; VLM должен сходиться к LLT с ростом λ",
+  "CLalpha_rel_by_AR": {
+   "50": 0.01,
+   "20": 0.015,
+   "12": 0.03,
+   "10": 0.03,
+   "8": 0.04,
+   "6": 0.05,
+   "4": 0.07
+  },
+  "CLalpha_vs_Helmbold_rel_AR_le_6": 0.04,
+  "e_abs": 0.02
+ },
+ "a0_perRad": 6.283185,
+ "cases": [
+  {
+   "planform": "elliptic",
+   "AR": 4,
+   "taper": null,
+   "CLalpha_perRad": 4.18879,
+   "e": 1.0,
+   "CLalpha_Helmbold_perRad": 3.88322
+  },
+  {
+   "planform": "rect",
+   "AR": 4,
+   "taper": 1.0,
+   "CLalpha_perRad": 4.02839,
+   "e": 0.9723,
+   "CLalpha_Helmbold_perRad": 3.88322
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 4,
+   "taper": 0.5,
+   "CLalpha_perRad": 4.138,
+   "e": 0.9936,
+   "CLalpha_Helmbold_perRad": 3.88322
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 4,
+   "taper": 0.25,
+   "CLalpha_perRad": 4.14903,
+   "e": 0.9924,
+   "CLalpha_Helmbold_perRad": 3.88322
+  },
+  {
+   "planform": "elliptic",
+   "AR": 6,
+   "taper": null,
+   "CLalpha_perRad": 4.71239,
+   "e": 1.0,
+   "CLalpha_Helmbold_perRad": 4.52866
+  },
+  {
+   "planform": "rect",
+   "AR": 6,
+   "taper": 1.0,
+   "CLalpha_perRad": 4.53042,
+   "e": 0.9539,
+   "CLalpha_Helmbold_perRad": 4.52866
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 6,
+   "taper": 0.5,
+   "CLalpha_perRad": 4.65318,
+   "e": 0.9885,
+   "CLalpha_Helmbold_perRad": 4.52866
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 6,
+   "taper": 0.25,
+   "CLalpha_perRad": 4.66787,
+   "e": 0.9873,
+   "CLalpha_Helmbold_perRad": 4.52866
+  },
+  {
+   "planform": "elliptic",
+   "AR": 8,
+   "taper": null,
+   "CLalpha_perRad": 5.02655,
+   "e": 1.0,
+   "CLalpha_Helmbold_perRad": 4.90576
+  },
+  {
+   "planform": "rect",
+   "AR": 8,
+   "taper": 1.0,
+   "CLalpha_perRad": 4.8377,
+   "e": 0.9367,
+   "CLalpha_Helmbold_perRad": 4.90576
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 8,
+   "taper": 0.5,
+   "CLalpha_perRad": 4.96386,
+   "e": 0.9831,
+   "CLalpha_Helmbold_perRad": 4.90576
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 8,
+   "taper": 0.25,
+   "CLalpha_perRad": 4.98091,
+   "e": 0.9824,
+   "CLalpha_Helmbold_perRad": 4.90576
+  },
+  {
+   "planform": "elliptic",
+   "AR": 10,
+   "taper": null,
+   "CLalpha_perRad": 5.23599,
+   "e": 1.0,
+   "CLalpha_Helmbold_perRad": 5.15098
+  },
+  {
+   "planform": "rect",
+   "AR": 10,
+   "taper": 1.0,
+   "CLalpha_perRad": 5.04679,
+   "e": 0.9209,
+   "CLalpha_Helmbold_perRad": 5.15098
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 10,
+   "taper": 0.5,
+   "CLalpha_perRad": 5.17221,
+   "e": 0.9778,
+   "CLalpha_Helmbold_perRad": 5.15098
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 10,
+   "taper": 0.25,
+   "CLalpha_perRad": 5.19079,
+   "e": 0.978,
+   "CLalpha_Helmbold_perRad": 5.15098
+  },
+  {
+   "planform": "elliptic",
+   "AR": 12,
+   "taper": null,
+   "CLalpha_perRad": 5.38559,
+   "e": 1.0,
+   "CLalpha_Helmbold_perRad": 5.32266
+  },
+  {
+   "planform": "rect",
+   "AR": 12,
+   "taper": 1.0,
+   "CLalpha_perRad": 5.19908,
+   "e": 0.9066,
+   "CLalpha_Helmbold_perRad": 5.32266
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 12,
+   "taper": 0.5,
+   "CLalpha_perRad": 5.32193,
+   "e": 0.9727,
+   "CLalpha_Helmbold_perRad": 5.32266
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 12,
+   "taper": 0.25,
+   "CLalpha_perRad": 5.34149,
+   "e": 0.9739,
+   "CLalpha_Helmbold_perRad": 5.32266
+  },
+  {
+   "planform": "elliptic",
+   "AR": 20,
+   "taper": null,
+   "CLalpha_perRad": 5.71199,
+   "e": 1.0,
+   "CLalpha_Helmbold_perRad": 5.6862
+  },
+  {
+   "planform": "rect",
+   "AR": 20,
+   "taper": 1.0,
+   "CLalpha_perRad": 5.54427,
+   "e": 0.8608,
+   "CLalpha_Helmbold_perRad": 5.6862
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 20,
+   "taper": 0.5,
+   "CLalpha_perRad": 5.65281,
+   "e": 0.9543,
+   "CLalpha_Helmbold_perRad": 5.6862
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 20,
+   "taper": 0.25,
+   "CLalpha_perRad": 5.67364,
+   "e": 0.9609,
+   "CLalpha_Helmbold_perRad": 5.6862
+  },
+  {
+   "planform": "elliptic",
+   "AR": 50,
+   "taper": null,
+   "CLalpha_perRad": 6.04153,
+   "e": 1.0,
+   "CLalpha_Helmbold_perRad": 6.03688
+  },
+  {
+   "planform": "rect",
+   "AR": 50,
+   "taper": 1.0,
+   "CLalpha_perRad": 5.92644,
+   "e": 0.7679,
+   "CLalpha_Helmbold_perRad": 6.03688
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 50,
+   "taper": 0.5,
+   "CLalpha_perRad": 5.99885,
+   "e": 0.9084,
+   "CLalpha_Helmbold_perRad": 6.03688
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 50,
+   "taper": 0.25,
+   "CLalpha_perRad": 6.01692,
+   "e": 0.9341,
+   "CLalpha_Helmbold_perRad": 6.03688
+  }
+ ],
+ "exampleWing": {
+  "note": "крыло tilt-tri (λ 9.46, сужение 0.651), теория — не AVL",
+  "AR": 9.4637,
+  "taper": 0.651,
+  "CLalpha_perRad_a0_2pi": 5.0898,
+  "e": 0.9657
+ }
+}

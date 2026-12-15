@@ -1,0 +1,42 @@
+{
+ "id": "thin_airfoil_naca4",
+ "source": "Теория тонкого профиля (Глауэрт): αL0 = −(1/π)∫dz/dx(cosθ−1)dθ, Cm_c/4 = π/4(A2−A1). Anderson, §4.8, примеры для NACA 2412/4412.",
+ "use": "panel2d, viscous=0 при толщине → 0 даёт эти значения; для реальной толщины 12 % невязкий CLα выше 2π примерно на 0.8·t/c (≈10 %), а αL0 совпадает в пределах ±0.3°.",
+ "tolerance": {
+  "alphaL0Deg_abs": 0.3,
+  "Cm_c4_abs": 0.01,
+  "note": "сравнивать с невязким панельным решением; вязкое даёт меньший |Cm|"
+ },
+ "cases": [
+  {
+   "airfoil": "NACA 0012",
+   "alphaL0Deg": 0.0,
+   "Cm_c4": 0.0,
+   "CLalpha_perRad": 6.283185
+  },
+  {
+   "airfoil": "NACA 2412",
+   "alphaL0Deg": -2.0772,
+   "Cm_c4": -0.05312,
+   "CLalpha_perRad": 6.283185
+  },
+  {
+   "airfoil": "NACA 4412",
+   "alphaL0Deg": -4.1545,
+   "Cm_c4": -0.10624,
+   "CLalpha_perRad": 6.283185
+  },
+  {
+   "airfoil": "NACA 6412",
+   "alphaL0Deg": -6.2317,
+   "Cm_c4": -0.15936,
+   "CLalpha_perRad": 6.283185
+  },
+  {
+   "airfoil": "NACA 4415",
+   "alphaL0Deg": -4.1545,
+   "Cm_c4": -0.10624,
+   "CLalpha_perRad": 6.283185
+  }
+ ]
+}
