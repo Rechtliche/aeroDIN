@@ -12,11 +12,13 @@
 #include <cmath>
 #include <cstring>
 
+#include "ContractInit.h"
 #include "MeshBuilder.h"
 #include "ProjectModel.h"
 #include "stub/StubEngine.h"
 #include "Templates.h"
 #include "vtol/engine.hpp"
+#include "widgets/AirfoilPage.h"
 #include "widgets/CasePage.h"
 #include "widgets/FindingsPanel.h"
 #include "widgets/GeometryPage.h"
@@ -164,6 +166,135 @@ private slots:
         QVERIFY(shownVariables(rows, true).contains("CY"));
     }
 
+    // v0.4: Coefficients.filled различает «0» и «не считалось».
+    void coefficientsFilledV04() {
+        PointResult p;
+        p.condition.alphaDeg = 0;
+        p.coeffs.CL = 0;            // посчитан и равен нулю — должен показываться
+        p.coeffs.CD = 0.02;
+        p.coeffs.CY = 0;            // не посчитан
+        p.coeffs.filled = Coefficients::kCL | Coefficients::kCD;
+        auto v = pointVariables(p);
+        auto has = [&](const QString& n) { for (auto& [k, x] : v) if (k == n) return true; return false; };
+        QVERIFY(has("CL") && has("CD") && has("K = CL/CD"));
+        QVERIFY(!has("CY") && !has("Cm (тангаж)") && !has("CDi"));
+        const QStringList comp = computedVariables(p);
+        QCOMPARE(comp, QStringList({"CL", "CD"}));
+        VarRows rows{v, v};
+        QVERIFY(shownVariables(rows, false, comp).contains("CL"));   // ноль, но посчитан
+        QVERIFY(!shownVariables(rows, false).contains("CL"));        // без флагов — старая эвристика
+        PointResult old;                                             // решатель до v0.4
+        old.coeffs.CL = 0.3;
+        QVERIFY(computedVariables(old).isEmpty());
+        bool cy = false;
+        for (auto& [k, x] : pointVariables(old)) if (k == "CY") cy = true;
+        QVERIFY(cy);
+    }
+
+    void airfoilReListParsing() {
+        QString err;
+        auto r = AirfoilPage::parseReList("200000, 3e5; 500 000, 200000", &err);
+        QCOMPARE(int(r.size()), 3);
+        QCOMPARE(r[0], 200000.0);
+        QCOMPARE(r[1], 300000.0);
+        QCOMPARE(r[2], 500000.0);
+        QVERIFY(AirfoilPage::parseReList("200000, -5", &err).empty() && err.contains("-5"));
+        err.clear();
+        QVERIFY(AirfoilPage::parseReList(" , ", &err).empty() && !err.isEmpty());
+        QVERIFY(AirfoilPage::parseReList("abc", &err).empty());
+    }
+
+    void airfoilPolarFromPoints() {
+        CaseResult r;
+        for (double a : {4.0, -2.0, 0.0}) {  // нарочно не по порядку
+            PointResult p;
+            p.condition.alphaDeg = a;
+            p.coeffs.CL = 0.1 * a + 0.4;
+            p.coeffs.CD = 0.01;
+            p.coeffs.filled = Coefficients::kCL | Coefficients::kCD;   // Cm не посчитан
+            r.points.push_back(p);
+        }
+        PointResult bad;
+        bad.status = Status::NotConverged;
+        bad.condition.alphaDeg = 20;
+        r.points.push_back(bad);
+        auto pts = AirfoilPage::polarPoints(r);
+        QCOMPARE(int(pts.size()), 3);                                  // несошедшаяся точка выкинута
+        QCOMPARE(pts[0].alphaDeg, -2.0);
+        QCOMPARE(pts[2].alphaDeg, 4.0);
+        QVERIFY(std::abs(pts[2].cl - 0.8) < 1e-12);
+        QVERIFY(std::isnan(pts[0].cm));                                // Cm не считался — не рисуем ноль
+        // Точки поляры из polars[] важнее коэффициентов.
+        PointResult q;
+        Polar pol;
+        PolarPoint pp;
+        pp.alphaDeg = 2;
+        pp.cl = 0.6;
+        pp.cd = 0.012;
+        pp.cm = -0.09;
+        pol.points.push_back(pp);
+        q.polars.push_back(pol);
+        q.coeffs.CL = 99;
+        CaseResult r2;
+        r2.points.push_back(q);
+        auto p2 = AirfoilPage::polarPoints(r2);
+        QCOMPARE(int(p2.size()), 1);
+        QCOMPARE(p2[0].cl, 0.6);
+        QCOMPARE(p2[0].cm, -0.09);
+    }
+
+    void airfoilCpSources() {
+        PointResult p;
+        QVERIFY(AirfoilPage::pointCp(p).empty());
+        FieldMesh f;
+        f.points = {{0, 0, 0}, {1, 0, 0}};
+        f.pointScalars["Cp"] = {1.0, 0.1};
+        p.fields.push_back(f);
+        QCOMPARE(int(AirfoilPage::pointCp(p).size()), 2);
+        Polyline other;
+        other.name = "wake";
+        other.points = {{0, 0, 0}};
+        other.scalar = {5.0};
+        Polyline cp;
+        cp.name = "Cp_upper";
+        cp.points = {{0, 0, 0}, {0.5, 0, 0}, {1, 0, 0}};
+        cp.scalar = {1.0, -0.8, 0.2};
+        p.lines = {other, cp};
+        auto c = AirfoilPage::pointCp(p);                                // линия с «cp» в имени важнее поля
+        QCOMPARE(int(c.size()), 3);
+        QCOMPARE(c[1].first, 0.5);
+        QCOMPARE(c[1].second, -0.8);
+        Polar pol;
+        pol.cpX = {0, 1};
+        pol.cp = {1, 0};
+        p.polars.push_back(pol);
+        QCOMPARE(int(AirfoilPage::pointCp(p).size()), 2);                // Polar.cp важнее всего
+    }
+
+    // Страница «Профили» через модель: два Re → два RunCase с Sweep по α и ключами panel2d из контракта.
+    void airfoilPageRunsOnePolarPerRe() {
+        auto m = std::make_unique<ProjectModel>(createStubEngine(), true);
+        m->newProject();
+        AirfoilPage page(m.get());
+        auto* re = page.findChild<QLineEdit*>();
+        QVERIFY(re);
+        re->setText("200000, 500000");
+        QSignalSpy fin(m.get(), &ProjectModel::runFinished);
+        page.run();
+        QVERIFY(page.busy());
+        QTRY_VERIFY_WITH_TIMEOUT(!page.busy() && !m->running(), 20000);
+        QCOMPARE(fin.count(), 2);
+        QCOMPARE(page.plot(0)->series().size(), 2);
+        QCOMPARE(page.plot(4)->series().size(), 2);                      // Cp из линий точки
+        QVERIFY(page.plot(0)->series()[0].pts.size() >= 40);             // −6…18 через 0.5 = 49 точек
+        const auto& r = m->results();
+        auto it = std::find_if(r.begin(), r.end(), [](const CaseResult& x) { return x.caseId == AirfoilPage::kCaseId; });
+        QVERIFY(it != r.end());
+        QCOMPARE(int(it->points.size()), 49);
+        QCOMPARE(it->points.front().polars.front().Re, 500000.0);       // последний Re
+        QVERIFY(it->points.front().coeffs.has(Coefficients::kCL));
+    }
+
     void plotCsvExport() {
         PlotWidget w;
         w.setAxisLabels("a", "b");
@@ -235,7 +366,7 @@ private slots:
     void cancelStopsRun() {
         auto m = openModel();
         RunCase rc = m->project().cases.at(0);
-        rc.sweeps = {Sweep{Sweep::Param::Alpha, "", -10, 10, 0.01}};  // 2001 точка ≈ 30 с
+        rc.sweeps = {sweep(Sweep::Param::Alpha, "", -10, 10, 0.01)};  // 2001 точка ≈ 30 с
         QSignalSpy fin(m.get(), &ProjectModel::runFinished);
         QVERIFY(m->runCase(rc));
         QTest::qWait(100);
@@ -354,7 +485,7 @@ private slots:
     void bodyShapesAndDuct() {
         Body b;
         b.shape = SectionShape::Revolution;
-        b.stations = {{0, 0.1, 0.3, 0.1, 0}, {1, 0.1, 0.3, 0.1, 0}};
+        b.stations = {station(0, 0.1, 0.3, 0.1, 0), station(1, 0.1, 0.3, 0.1, 0)};
         auto m = bodyMesh(b);
         for (auto& p : m.points) QVERIFY(std::abs(std::hypot(p.y, p.z - 0.2) - 0.1) < 1e-9);  // радиус = полуширина, ось на z = 0,2
         b.shape = SectionShape::Ellipse;
@@ -376,8 +507,8 @@ private slots:
 
     void surfaceTiltJoint() {
         LiftingSurface s;
-        s.sections = {WingSection{{0, 0, 0}, 0.2, 0, {"NACA 0012", {}, {}}}, WingSection{{0, 1, 0}, 0.2, 0, {"NACA 0012", {}, {}}}};
-        s.tilt = TiltJoint{{0, 0, 0}, {0, 1, 0}, 0, 90, "wing_tilt"};
+        s.sections = {section({0, 0, 0}, 0.2, 0, "NACA 0012"), section({0, 1, 0}, 0.2, 0, "NACA 0012")};
+        s.tilt = tiltJoint({0, 0, 0}, {0, 1, 0}, 0, 90, "wing_tilt");
         // Поворот по правилу правой руки вокруг +y, как у роторов (ось тяги −x → +z при 90°):
         // tilt-wing на 90° — носок вверх, задняя кромка внизу, хорда вдоль будущей тяги.
         auto m = surfaceMesh(s, 90);
@@ -396,9 +527,9 @@ private slots:
         p.aircraft.rotors[0].ductChord = 0.07;
         p.aircraft.rotors[0].variablePitch = true;
         p.aircraft.rotors[1].coaxialWith = "tail";
-        p.aircraft.surfaces[0].tilt = TiltJoint{{0.5, 0, 0.1}, {0, 1, 0}, -5, 95, "wing_tilt"};
+        p.aircraft.surfaces[0].tilt = tiltJoint({0.5, 0, 0.1}, {0, 1, 0}, -5, 95, "wing_tilt");
         p.cases[0].base.rotors["tilt_r"].collectiveDeg = 12.5;
-        p.cases[1].sweeps.push_back(Sweep{Sweep::Param::Geometry, "surfaces/wing/sections/1/chord", 0.2, 0.3, 0.05});
+        p.cases[1].sweeps.push_back(sweep(Sweep::Param::Geometry, "surfaces/wing/sections/1/chord", 0.2, 0.3, 0.05));
         m->newProject(p);
         QVERIFY(m->modified());
         QTemporaryDir d;

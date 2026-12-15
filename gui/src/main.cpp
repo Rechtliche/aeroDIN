@@ -110,8 +110,14 @@ int main(int argc, char** argv) {
     });
     sc.steps.push_back([&](auto done) {
         w.tabs()->setCurrentIndex(2);
-        waitRun(done);
-        w.airfoilPage()->run();
+        w.airfoilPage()->run();  // по одному расчёту на каждое Re — ждём, пока страница не закончит все
+        auto* t = new QTimer(&w);
+        QObject::connect(t, &QTimer::timeout, [&w, &model, t, done] {
+            if (w.airfoilPage()->busy() || model.running()) return;
+            t->deleteLater();
+            QTimer::singleShot(300, done);
+        });
+        t->start(100);
     });
     sc.steps.push_back([&](auto done) { snap("08_airfoil"); done(); });
     sc.steps.push_back([&](auto done) {

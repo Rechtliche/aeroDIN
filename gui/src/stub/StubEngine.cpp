@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "ContractInit.h"
 #include "MeshBuilder.h"
 
 #ifndef VTOL_GUI_HAVE_CORE
@@ -169,8 +170,8 @@ Aircraft aircraftFrom(const QJsonObject& a, const QDir& base) {
         b.tiltWithRotor = ss(bo["tiltWithRotor"]);
         for (auto tv : bo["stations"].toArray()) {
             auto t = tv.toObject();
-            b.stations.push_back({t["x"].toDouble(), t["halfWidth"].toDouble(), t["zTop"].toDouble(),
-                                  t["zBottom"].toDouble(), t["chamfer"].toDouble()});
+            b.stations.push_back(station(t["x"].toDouble(), t["halfWidth"].toDouble(), t["zTop"].toDouble(),
+                                         t["zBottom"].toDouble(), t["chamfer"].toDouble()));
         }
         ac.bodies.push_back(b);
     }
@@ -196,19 +197,36 @@ Aircraft aircraftFrom(const QJsonObject& a, const QDir& base) {
         r.motorId = ss(ro["motorId"]);
         for (auto bv : ro["blade"].toArray()) {
             auto bo = bv.toObject();
-            r.blade.push_back({bo["rR"].toDouble(), bo["chordR"].toDouble(), bo["twistDeg"].toDouble(), ss(bo["airfoil"])});
+            BladeStation st;
+            st.rR = bo["rR"].toDouble();
+            st.chordR = bo["chordR"].toDouble();
+            st.twistDeg = bo["twistDeg"].toDouble();
+            st.airfoil = ss(bo["airfoil"]);
+            r.blade.push_back(st);
         }
         ac.rotors.push_back(r);
     }
     for (auto mv : a["motors"].toArray()) {
         auto mo = mv.toObject();
-        ac.motors.push_back({ss(mo["id"]), mo["kv"].toDouble(), mo["r0"].toDouble(), mo["i0"].toDouble(),
-                             mo["maxCurrent"].toDouble(), mo["mass"].toDouble()});
+        Motor m;
+        m.id = ss(mo["id"]);
+        m.kv = mo["kv"].toDouble();
+        m.r0 = mo["r0"].toDouble();
+        m.i0 = mo["i0"].toDouble();
+        m.maxCurrent = mo["maxCurrent"].toDouble();
+        m.mass = mo["mass"].toDouble();
+        ac.motors.push_back(m);
     }
     for (auto bv : a["batteries"].toArray()) {
         auto bo = bv.toObject();
-        ac.batteries.push_back({ss(bo["id"]), bo["nominalVoltage"].toDouble(), bo["maxVoltage"].toDouble(),
-                                bo["minVoltage"].toDouble(), bo["energyWh"].toDouble(), bo["internalResistance"].toDouble()});
+        Battery b;
+        b.id = ss(bo["id"]);
+        b.nominalVoltage = bo["nominalVoltage"].toDouble();
+        b.maxVoltage = bo["maxVoltage"].toDouble();
+        b.minVoltage = bo["minVoltage"].toDouble();
+        b.energyWh = bo["energyWh"].toDouble();
+        b.internalResistance = bo["internalResistance"].toDouble();
+        ac.batteries.push_back(b);
     }
     for (auto mv : a["masses"].toArray()) {
         auto mo = mv.toObject();
@@ -447,7 +465,7 @@ void rotorPoint(const Rotor& r, const RotorState& st, const FlightCondition& fc,
 PointResult solveStub(const Aircraft& ac, const FlightCondition& fc, const RunCase& rc) {
     PointResult pr;
     pr.condition = fc;
-    pr.messages.push_back({Message::Level::Warning, "Заглушка GUI: значения не физические, только для проверки интерфейса"});
+    pr.messages.push_back(message(Message::Level::Warning, "Заглушка GUI: значения не физические, только для проверки интерфейса"));
     const bool wantWing = rc.solverId != "bemt";
     const bool wantRotors = rc.solverId == "bemt" || rc.solverId == "coupled" || rc.solverId == "trim";
     const double V = fc.airspeed, q = 0.5 * fc.atm.rho * V * V;
@@ -460,7 +478,7 @@ PointResult solveStub(const Aircraft& ac, const FlightCondition& fc, const RunCa
 
     if (wantWing) {
         if (V <= 0.1) {
-            pr.messages.push_back({Message::Level::Info, "V∞ = 0: аэродинамические коэффициенты крыла не определены"});
+            pr.messages.push_back(message(Message::Level::Info, "V∞ = 0: аэродинамические коэффициенты крыла не определены"));
         } else {
             const double a0 = 2 * kPi * 0.95, CLa = a0 / (1 + a0 / (kPi * AR));
             const double ae = a + deg2rad(inc - camberAlphaL0Deg(afName));
@@ -479,13 +497,14 @@ PointResult solveStub(const Aircraft& ac, const FlightCondition& fc, const RunCa
             k.Cl = -0.06 * beta + 0.0045 * ail - 0.4 * fc.omega.x * b / (2 * V);
             k.Cm = 0.06 - 0.124 * CLa * ae - 0.012 * rv - 12 * fc.omega.y * c / (2 * V);
             k.Cn = 0.05 * beta - 0.0006 * ail - 0.1 * fc.omega.z * b / (2 * V);
+            k.filled = 0xFF;  // v0.4: все восемь коэффициентов посчитаны
             Vec3 d{std::cos(a), 0, std::sin(a)}, l{-std::sin(a), 0, std::cos(a)};
             pr.total.ref = ac.refPoint;
             pr.total.force = (d * k.CD + l * k.CL + Vec3{0, k.CY, 0}) * (q * S);
             pr.total.moment = Vec3{k.Cl * b, k.Cm * c, k.Cn * b} * (q * S);
-            pr.byComponent["wing"] = {pr.total.force * 0.9, pr.total.moment * 0.3, ac.refPoint};
-            pr.byComponent["vtail"] = {pr.total.force * 0.06, pr.total.moment * 0.7, ac.refPoint};
-            pr.byComponent["fuselage"] = {pr.total.force * 0.04, {}, ac.refPoint};
+            pr.byComponent["wing"] = wrench(pr.total.force * 0.9, pr.total.moment * 0.3, ac.refPoint);
+            pr.byComponent["vtail"] = wrench(pr.total.force * 0.06, pr.total.moment * 0.7, ac.refPoint);
+            pr.byComponent["fuselage"] = wrench(pr.total.force * 0.04, {}, ac.refPoint);
             pr.scalars["L/D"] = k.CD > 0 ? k.CL / k.CD : 0;
             if (opt(rc.options, "derivatives", 0) > 0) {
                 StabilityDerivatives sd;
@@ -688,19 +707,28 @@ public:
     }
 
     std::vector<SolverInfo> solvers() const override {
-        using O = SolverInfo::Option;
+        auto O = [](std::string key, std::string label, std::string def, std::string hint) {
+            SolverInfo::Option o;
+            o.key = std::move(key); o.label = std::move(label); o.defaultValue = std::move(def); o.hint = std::move(hint);
+            return o;
+        };
+        auto S = [](std::string id, std::string name, std::string method, unsigned caps, std::vector<SolverInfo::Option> opts) {
+            SolverInfo si;
+            si.id = std::move(id); si.displayName = std::move(name); si.method = std::move(method);
+            si.capabilities = caps; si.version = "stub"; si.options = std::move(opts);
+            return si;
+        };
         return {
-            {"panel2d", "Профиль 2D (панельный + ПС)", "заглушка: тонкий профиль + эмпирика",
-             CapAirfoil2D | CapViscous, "stub",
-             {O{"airfoil", "Профиль", "NACA 4412", "имя NACA или файл .dat"}, O{"re", "Re (через запятую)", "200000,300000,500000", ""},
-              O{"mach", "Mach", "0", ""}, O{"ncrit", "N крит.", "9", "e^N"}, O{"alphaFrom", "α от, °", "-6", ""},
-              O{"alphaTo", "α до, °", "18", ""}, O{"alphaStep", "шаг α, °", "0.5", ""}, O{"cpAlpha", "Cp при α, °", "4", ""}}},
-            {"llt", "Несущая линия (LLT)", "заглушка", CapSurface3D | CapViscous | CapLoads, "stub", {}},
-            {"vlm", "Вихревая решётка (VLM)", "заглушка", CapSurface3D | CapDerivatives | CapFieldOutput | CapLoads, "stub",
-             {O{"derivatives", "Производные устойчивости", "1", "1 = считать"}, O{"nChord", "Панелей по хорде", "8", ""},
-              O{"nSpan", "Панелей по размаху", "24", ""}}},
-            {"bemt", "Винт (BEMT)", "заглушка: импульсная теория", CapRotor, "stub", {O{"nRadial", "Сечений по радиусу", "20", ""}}},
-            {"coupled", "Винт + крыло (обдув)", "заглушка", CapSurface3D | CapRotor | CapInteraction | CapFieldOutput | CapLoads, "stub", {}},
+            S("panel2d", "Профиль 2D (панельный + ПС)", "заглушка: тонкий профиль + эмпирика", CapAirfoil2D | CapViscous,
+              {O("airfoil", "Профиль", "NACA 4412", "имя NACA"), O("surface", "Поверхность", "", "id, вместо airfoil"),
+               O("section", "Сечение", "0", "индекс"), O("Re", "Re", "300000", ""), O("Mach", "Mach", "0", ""),
+               O("nCrit", "N крит.", "9", "e^N"), O("viscous", "Вязкость", "1", "0/1")}),
+            S("llt", "Несущая линия (LLT)", "заглушка", CapSurface3D | CapViscous | CapLoads, {}),
+            S("vlm", "Вихревая решётка (VLM)", "заглушка", CapSurface3D | CapDerivatives | CapFieldOutput | CapLoads,
+              {O("derivatives", "Производные устойчивости", "1", "1 = считать"), O("nChord", "Панелей по хорде", "8", ""),
+               O("nSpanWing", "Панелей по размаху крыла", "24", "")}),
+            S("bemt", "Винт (BEMT)", "заглушка: импульсная теория", CapRotor, {O("nPsi", "Азимутальных шагов", "24", "")}),
+            S("coupled", "Винт + крыло (обдув)", "заглушка", CapSurface3D | CapRotor | CapInteraction | CapFieldOutput | CapLoads, {}),
         };
     }
 
@@ -851,39 +879,53 @@ private:
         CaseResult res;
         res.caseId = rc.id;
         res.solverId = rc.solverId;
-        res.messages.push_back({Message::Level::Warning, "Расчёт выполнен ЗАГЛУШКОЙ GUI: ядро ещё не подключено"});
+        res.messages.push_back(message(Message::Level::Warning, "Расчёт выполнен ЗАГЛУШКОЙ GUI: ядро ещё не подключено"));
         for (const auto& sw : rc.sweeps)
             if (sw.param == Sweep::Param::Geometry)
-                res.messages.push_back({Message::Level::Warning, "Серия по геометрии («" + sw.target + "»): заглушка геометрию не меняет"});
+                res.messages.push_back(message(Message::Level::Warning, "Серия по геометрии («" + sw.target + "»): заглушка геометрию не меняет"));
         if (rc.solverId == "panel2d") {
-            PointResult pr;
-            pr.condition = rc.base;
-            Airfoil af;
-            af.name = rc.options.count("airfoil") ? rc.options.at("airfoil") : "NACA 4412";
-            std::vector<double> reList;
-            for (auto& s : QString::fromStdString(rc.options.count("re") ? rc.options.at("re") : "300000").split(',', Qt::SkipEmptyParts))
-                reList.push_back(s.trimmed().toDouble());
-            const double a0 = opt(rc.options, "alphaFrom", -6), a1 = opt(rc.options, "alphaTo", 18);
-            const double da = std::max(0.05, opt(rc.options, "alphaStep", 0.5)), cpA = opt(rc.options, "cpAlpha", 4);
-            for (size_t k = 0; k < reList.size(); ++k) {
-                Polar pol;
-                pol.airfoil = af.name;
-                pol.Re = reList[k];
-                pol.Mach = opt(rc.options, "mach", 0);
-                pol.nCrit = opt(rc.options, "ncrit", 9);
-                for (double a = a0; a <= a1 + 1e-9; a += da) pol.points.push_back(airfoilPoint(af.name, a, pol.Re));
-                const double cl = airfoilPoint(af.name, cpA, pol.Re).cl;
-                auto xy = nacaCoords(af.name, 60);
-                size_t le = 0;
-                for (size_t i = 0; i < xy.size(); ++i) if (xy[i][0] < xy[le][0]) le = i;
-                for (size_t i = 0; i < xy.size(); ++i) { pol.cpX.push_back(xy[i][0]); pol.cp.push_back(stubCp(xy[i][0], i <= le, cl)); }
-                pr.polars.push_back(pol);
-                if (ev && ev->onProgress) ev->onProgress(id, double(k + 1) / reList.size(), "Re = " + std::to_string(int(pol.Re)));
-                std::this_thread::sleep_for(std::chrono::milliseconds(60));
-                if (cancel->load()) { res.status = Status::Cancelled; break; }
+            // v0.4: одна поляра = Sweep по alpha; Re, Mach, nCrit, viscous; профиль — airfoil или surface + section.
+            std::string afName = rc.options.count("airfoil") ? rc.options.at("airfoil") : "";
+            if (afName.empty() && rc.options.count("surface")) {
+                const int sec = int(opt(rc.options, "section", 0));
+                for (const auto& sf : ac.surfaces)
+                    if (sf.id == rc.options.at("surface") && sec >= 0 && sec < int(sf.sections.size()))
+                        afName = sf.sections[size_t(sec)].airfoil.name;
             }
-            if (ev && ev->onPoint) ev->onPoint(id, pr);
-            res.points.push_back(std::move(pr));
+            if (afName.empty()) afName = "NACA 4412";
+            const double Re = opt(rc.options, "Re", 300000);
+            auto conds = expand(rc);
+            auto xy = nacaCoords(afName, 60);
+            size_t le = 0;
+            for (size_t i = 0; i < xy.size(); ++i) if (xy[i][0] < xy[le][0]) le = i;
+            for (size_t i = 0; i < conds.size(); ++i) {
+                if (cancel->load()) { res.status = Status::Cancelled; break; }
+                PointResult pr;
+                pr.condition = conds[i];
+                Polar pol;
+                pol.airfoil = afName;
+                pol.Re = Re;
+                pol.Mach = opt(rc.options, "Mach", 0);
+                pol.nCrit = opt(rc.options, "nCrit", 9);
+                const PolarPoint pp = airfoilPoint(afName, conds[i].alphaDeg, Re);
+                pol.points.push_back(pp);
+                pr.polars.push_back(pol);
+                pr.coeffs.CL = pp.cl;
+                pr.coeffs.CD = pp.cd;
+                pr.coeffs.Cm = pp.cm;
+                pr.coeffs.filled = Coefficients::kCL | Coefficients::kCD | Coefficients::kCm;
+                Polyline cp;
+                cp.name = "Cp";
+                for (size_t j = 0; j < xy.size(); ++j) {
+                    cp.points.push_back({xy[j][0], xy[j][1], 0});
+                    cp.scalar.push_back(stubCp(xy[j][0], j <= le, pp.cl));
+                }
+                pr.lines.push_back(std::move(cp));
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                if (ev && ev->onPoint) ev->onPoint(id, pr);
+                if (ev && ev->onProgress) ev->onProgress(id, double(i + 1) / conds.size(), "α = " + std::to_string(conds[i].alphaDeg));
+                res.points.push_back(std::move(pr));
+            }
         } else {
             auto conds = expand(rc);
             for (size_t i = 0; i < conds.size(); ++i) {

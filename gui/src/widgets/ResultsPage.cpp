@@ -19,6 +19,7 @@
 #include <QVBoxLayout>
 #include <cmath>
 #include <set>
+#include <tuple>
 
 #include "MeshBuilder.h"
 #include "ProjectModel.h"
@@ -38,10 +39,14 @@ std::vector<std::pair<QString, double>> pointVariables(const PointResult& p) {
     for (const auto& [id, st] : c.rotors) v.push_back({QString("наклон %1, °").arg(QString::fromStdString(id)), st.tiltDeg});
     for (const auto& [id, d] : c.controlsDeg) v.push_back({QString("δ %1, °").arg(QString::fromStdString(id)), d});
     if (c.heightAboveGround >= 0) v.push_back({"h над землёй, м", c.heightAboveGround});
-    for (auto [n, x] : {std::pair{"CL", k.CL}, {"CD", k.CD}, {"CY", k.CY}, {"Cl (крен)", k.Cl}, {"Cm (тангаж)", k.Cm},
-                        {"Cn (рыскание)", k.Cn}, {"CDi", k.CDi}, {"CDp", k.CDp}})
-        v.push_back({n, x});
-    if (k.CD > 0) v.push_back({"K = CL/CD", k.CL / k.CD});
+    // v0.4: при filled != 0 непосчитанные коэффициенты не выводятся вовсе; при filled == 0 — все (старое поведение).
+    const bool legacy = k.filled == 0;
+    using B = Coefficients::Bit;
+    for (auto [n, x, bit] : {std::tuple{"CL", k.CL, B::kCL}, {"CD", k.CD, B::kCD}, {"CY", k.CY, B::kCY},
+                             {"Cl (крен)", k.Cl, B::kCl}, {"Cm (тангаж)", k.Cm, B::kCm}, {"Cn (рыскание)", k.Cn, B::kCn},
+                             {"CDi", k.CDi, B::kCDi}, {"CDp", k.CDp, B::kCDp}})
+        if (legacy || k.has(bit)) v.push_back({n, x});
+    if (k.CD > 0 && (legacy || (k.has(B::kCL) && k.has(B::kCD)))) v.push_back({"K = CL/CD", k.CL / k.CD});
     const auto& w = p.total;
     for (auto [n, x] : {std::pair{"Fx, Н", w.force.x}, {"Fy, Н", w.force.y}, {"Fz, Н", w.force.z},
                         {"Mx, Н·м", w.moment.x}, {"My, Н·м", w.moment.y}, {"Mz, Н·м", w.moment.z}})
@@ -67,13 +72,24 @@ std::vector<std::pair<QString, double>> pointVariables(const PointResult& p) {
     return v;
 }
 
-QStringList shownVariables(const VarRows& rows, bool showZeros) {
+QStringList computedVariables(const PointResult& p) {
+    const auto& k = p.coeffs;
+    QStringList out;
+    if (k.filled == 0) return out;
+    using B = Coefficients::Bit;
+    for (auto [n, bit] : {std::pair{"CL", B::kCL}, {"CD", B::kCD}, {"CY", B::kCY}, {"Cl (крен)", B::kCl},
+                          {"Cm (тангаж)", B::kCm}, {"Cn (рыскание)", B::kCn}, {"CDi", B::kCDi}, {"CDp", B::kCDp}})
+        if (k.has(bit)) out << n;
+    return out;
+}
+
+QStringList shownVariables(const VarRows& rows, bool showZeros, const QStringList& computed) {
     QStringList names;
     for (const auto& r : rows) for (const auto& [n, v] : r) if (!names.contains(n)) names << n;
     if (showZeros) return names;
     QStringList out;
     for (const auto& n : names) {
-        bool any = n == "α, °" || n == "β, °" || n == "V, м/с";
+        bool any = n == "α, °" || n == "β, °" || n == "V, м/с" || computed.contains(n);
         for (const auto& r : rows) for (const auto& [k, v] : r) if (k == n && v != 0 && std::isfinite(v)) any = true;
         if (any) out << n;
     }
@@ -205,8 +221,12 @@ void ResultsPage::refreshResult() {
     if (!r) { info_->clear(); plot_->clear(); return; }
     // Объединение имён переменных по всем точкам, в порядке появления.
     VarRows rows;
-    for (const auto& p : r->points) rows.push_back(pointVariables(p));
-    vars_ = shownVariables(rows, zeros_->isChecked());
+    QStringList computed;
+    for (const auto& p : r->points) {
+        rows.push_back(pointVariables(p));
+        for (const auto& n : computedVariables(p)) if (!computed.contains(n)) computed << n;
+    }
+    vars_ = shownVariables(rows, zeros_->isChecked(), computed);
     QStringList heads = vars_;
     heads.prepend(tr("Статус"));
     table_->setColumnCount(int(heads.size()));
