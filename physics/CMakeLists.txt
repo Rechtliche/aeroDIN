@@ -1,15 +1,8 @@
 # vtol::physics — расчётные модули: профили (панели + погранслой), поляры 360°, BEMT, VLM/LLT,
 # винт + крыло, балансировка, устойчивость, массы. Зависит только от vtol::interfaces.
-add_library(vtol_physics STATIC
-  src/airfoil2d.cpp
-  src/polardb.cpp
-  src/bemt.cpp
-  src/vlm.cpp
-  src/aero_eval.cpp
-  src/stability.cpp
-  src/trim.cpp
-  src/mass.cpp
-  src/solvers.cpp)
+# все src/*.cpp: новый модуль добавляется файлами, без правки этого списка
+file(GLOB VTOL_PHYSICS_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+add_library(vtol_physics STATIC ${VTOL_PHYSICS_SOURCES})
 add_library(vtol::physics ALIAS vtol_physics)
 target_include_directories(vtol_physics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(vtol_physics PUBLIC vtol::interfaces)
