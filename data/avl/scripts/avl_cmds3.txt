@@ -1,0 +1,67 @@
+LOAD v_x780.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST r_x780_070.txt
+A C 1.24
+X
+ST r_x780_124.txt
+
+LOAD v_x800.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST r_x800_070.txt
+A C 1.24
+X
+ST r_x800_124.txt
+
+LOAD v_x812.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST r_x812_070.txt
+A C 1.24
+X
+ST r_x812_124.txt
+
+LOAD v_dih3_all.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST r_dih3_070.txt
+
+LOAD v_dih5_out.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST r_dih5o_070.txt
+
+LOAD v_tail-2.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST r_tail2_070.txt
+A C 1.24
+X
+ST r_tail2_124.txt
+
+QUIT

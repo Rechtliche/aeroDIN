@@ -1,0 +1,23 @@
+LOAD vtol.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.64
+X
+ST st_cl064_20ms.txt
+FT ft_cl064_20ms.txt
+FS fs_cl064_20ms.txt
+A C 0.79
+X
+ST st_cl079_18ms.txt
+FT ft_cl079_18ms.txt
+A C 1.10
+X
+ST st_cl110.txt
+FT ft_cl110.txt
+A A 0
+X
+FT ft_a0_trim.txt
+
+QUIT
