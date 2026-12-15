@@ -635,6 +635,10 @@ public:
                     e.push_back(w + "coaxialWith \"" + r.coaxialWith + "\" — нет такого ротора");
             }
             if (!r.motorId.empty() && !motors.count(r.motorId)) e.push_back(w + "мотор \"" + r.motorId + "\" не описан в motors");
+            if (!r.mountedOn.empty() &&
+                std::none_of(ac.surfaces.begin(), ac.surfaces.end(), [&](const LiftingSurface& q) { return q.id == r.mountedOn; }))
+                e.push_back(w + "mountedOn \"" + r.mountedOn + "\" — нет такой поверхности");
+            if (r.mountedSide < -1 || r.mountedSide > 1) e.push_back(w + "mountedSide должен быть −1, 0 или +1");
         }
         for (const auto& m : ac.masses) {
             if (m.mass < 0) e.push_back("масса \"" + m.name + "\": отрицательная");
