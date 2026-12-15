@@ -16,6 +16,7 @@
 - Ротор (`geom::rotorPose`): поворот hub и оси тяги вокруг `tiltPivot`/`tiltAxis` на +tilt по правилу правой руки. `spin = +1`: ω = −t (CCW при взгляде сзади вдоль тяги).
 - Серия `geometry`: `target` — путь через `/`, элементы массивов по `id`/`name` или индексу (`surfaces/vtail/sections/1/chord`, `refPoint/0`), значение в СИ.
 - Gmsh вызывается отдельным процессом (GPL): путь в переменной окружения `VTOL_GMSH` или `gmsh` в `PATH`. Физические группы сеток: `wall`, `farfield`, `fluid`.
+- Внешние поляры (`Airfoil.polars`, v0.5): ядро при загрузке читает `file` (XFOIL/XFLR5 `.pol` по именам колонок alpha/CL/CD/CM или csv `alpha_deg,cl,cd,cm`) в `rows` (`geom::loadMeasuredPolar`). Строки отсортированы по alpha, повтор угла убран (берётся первая строка). Re/Mach/nCrit без значения в проекте берутся из шапки .pol; если они заданы и там, и там, то должны совпадать (Re и nCrit до 1 %, Mach до ±0,005), иначе ошибка загрузки. При сохранении пишется `file` (относительный путь) без `rows`, а встроенная поляра — с `rows`. `validate` ругается на поляру без Re и на две поляры с одинаковыми Re и Mach.
 - Результаты: `<проект>.results/<caseId>/result.json`, поля `pNNN_<имя>.vtu`, `series.pvd`, `findings.csv`; сводка `findings.csv` в `<проект>.results/`.
 
 ## Допущения
