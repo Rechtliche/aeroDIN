@@ -1,0 +1,116 @@
+// Сверка с AVL 3.52 пользователя: одинаковые входные данные (файлы .avl читает core::readAvl).
+// Это проверка совпадения, а не правильности метода (правильность — test_vlm, test_airfoil).
+// Две таблицы: «вход как в AVL» (тела AVL: круг радиуса полутолщины) и «реальный проект» (data/*.vtol.json).
+#include <fstream>
+#include <map>
+#include <regex>
+
+#include "support/check.hpp"
+#include "support/project_json.hpp"
+#include "vtol/core/avl_io.hpp"
+#include "vtol/geom/pose.hpp"
+#include "vtol/physics/aero_eval.hpp"
+#include "vtol/physics/stability.hpp"
+
+using namespace vtol;
+using namespace vtol::physics;
+namespace T = vtol::test;
+
+namespace {
+std::map<std::string, double> readSt(const std::string& path) {
+    std::map<std::string, double> v;
+    const std::string t = T::readFile(path);
+    std::regex re(R"(([A-Za-z][A-Za-z0-9']*)\s*=\s*(-?[0-9]+\.?[0-9]*(?:[eE][-+]?[0-9]+)?))");
+    for (auto it = std::sregex_iterator(t.begin(), t.end(), re); it != std::sregex_iterator(); ++it) {
+        const std::string k = (*it)[1];
+        if (!v.count(k)) v[k] = std::stod((*it)[2]);
+    }
+    return v;
+}
+
+struct Row { std::string name; double ours, avl, tolRel; };
+
+void compare(const std::string& title, const std::string& tag, const Aircraft& ac, const std::map<std::string, double>& st, bool bodies,
+             const std::vector<std::pair<std::string, double>>& tol) {
+    FlightCondition fc;
+    fc.airspeed = 20;
+    fc.alphaDeg = st.at("Alpha");
+    for (const char* c : {"aileron", "elevator", "rudder"})
+        if (st.count(c)) fc.controlsDeg[c] = st.at(c);
+    for (const auto& r : ac.rotors) fc.rotors[r.id].tiltDeg = 0;
+    EvalOptions eo;
+    eo.viscous = false;
+    eo.rotors = false;
+    eo.vlm.bodies = bodies;
+    eo.vlm.nChord = 12;
+    eo.vlm.nSpanWing = 30;
+    eo.vlm.nSpanOther = 16;
+    AircraftEval ev = evaluateAircraft(ac, fc, eo);
+    StabilityDerivatives d = computeDerivatives(ac, fc, eo, ac.refPoint, true);
+    std::map<std::string, double> ours{{"CLtot", ev.pr.coeffs.CL}, {"CLa", d.CLa}, {"CYb", d.CYb}, {"Clb", d.Clb},
+                                       {"Cma", d.Cma}, {"Cnb", d.Cnb}, {"CLq", d.CLq}, {"Cmq", d.Cmq}, {"Clp", d.Clp},
+                                       {"Cnr", d.Cnr}, {"Clr", d.Clr}, {"Cnp", d.Cnp}, {"Xnp", d.neutralPointX}};
+    VT_SECTION(title.c_str());
+    for (const auto& [k, t] : tol) {
+        if (!st.count(k)) { T::truth(k + ": нет в файле AVL", false); continue; }
+        if (k == "Xnp") T::near(tag + ": Xnp, м", ours[k], st.at(k), t);
+        else T::rel(tag + ": " + k, ours[k], st.at(k), t);
+    }
+}
+}  // namespace
+
+int main() {
+    try {
+        VT_SECTION("Одно правило наклона ротора с ядром (geom::rotorTiltDeg)");
+        {
+            Rotor r;
+            r.id = "x";
+            for (auto [lo, hi] : {std::pair{0.0, 90.0}, std::pair{-10.0, 100.0}, std::pair{15.0, 90.0}, std::pair{90.0, 0.0}}) {
+                r.tiltMinDeg = lo;
+                r.tiltMaxDeg = hi;
+                FlightCondition none;
+                char nm[160];
+                std::snprintf(nm, sizeof nm, "ход [%g, %g], ротор не задан в условии", lo, hi);
+                T::near(nm, physics::rotorTilt(r, none), geom::rotorTiltDeg(r, none), 0);
+                for (double t : {-30.0, 0.0, 45.0, 95.0, 130.0}) {
+                    FlightCondition fc;
+                    fc.rotors["x"].tiltDeg = t;
+                    std::snprintf(nm, sizeof nm, "ход [%g, %g], наклон %g°", lo, hi, t);
+                    T::near(nm, physics::rotorTilt(r, fc), geom::rotorTiltDeg(r, fc), 0);
+                }
+            }
+        }
+        const std::string avl = T::dataDir() + "/avl/";
+        // допуски — согласие двух реализаций VLM на одном входе; расхождения разобраны в README physics
+        // Clb: у нас на 11 % больше по модулю (разбор в README; ноги подковы на поверхности не нагружаем, как AVL)
+        const std::vector<std::pair<std::string, double>> tolWings{
+            {"CLtot", 0.03}, {"CLa", 0.02}, {"Cma", 0.03}, {"Xnp", 0.003}, {"CYb", 0.03}, {"Clb", 0.15}, {"Cnb", 0.03},
+            {"CLq", 0.02}, {"Cmq", 0.02}, {"Clp", 0.02}, {"Clr", 0.03}, {"Cnr", 0.05}};
+        {
+            core::AvlImport im = core::readAvl(avl + "vtol.avl");
+            compare("AVL vtol.avl (крыло + V, без тел), st_cl064_20ms", "без тел", im.aircraft, readSt(avl + "results/st_cl064_20ms.txt"),
+                    false, tolWings);
+        }
+        {
+            core::AvlImport im = core::readAvl(avl + "vtol_full.avl");
+            // тела: в AVL — источники/диполи с подъёмной силой; у нас — теория тонкого тела (подъёмной силы
+            // на цилиндрической части нет). Поэтому CLα и Xnp расходятся сильнее.
+            const std::vector<std::pair<std::string, double>> tolBody{
+                {"CLtot", 0.05}, {"CLa", 0.08}, {"Cma", 0.08}, {"Xnp", 0.006}, {"CYb", 0.05}, {"Clb", 0.15}, {"Cnb", 0.08}};
+            compare("AVL vtol_full.avl (с телами), st_full_20", "тела AVL", im.aircraft, readSt(avl + "results/st_full_20.txt"), true,
+                    tolBody);
+        }
+        {
+            Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
+            ac.refPoint = {0.79414, 0, 0.12238};  // как в st_full_20
+            const std::vector<std::pair<std::string, double>> tolProj{
+                {"CLa", 0.08}, {"Cma", 0.10}, {"Xnp", 0.008}, {"Clb", 0.15}, {"Cnb", 0.08}};
+            compare("Проект ред. 7.4 (реальные тела) против st_full_20", "проект 7.4", ac, readSt(avl + "results/st_full_20.txt"), true,
+                    tolProj);
+        }
+    } catch (const std::exception& e) {
+        std::printf("FAIL | исключение: %s\n", e.what());
+        return 1;
+    }
+    return T::finish("test_avl");
+}
