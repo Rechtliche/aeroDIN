@@ -436,14 +436,14 @@ void testTiltTriFull() {
     T::near("d ln(T/W) / d ln m = −1 (тяга от массы не зависит)", tw, -1, 0.02);
     T::truth("тела: доля тонкого тела 40–100 % сдвигает фокус вперёд меньше → среднее Xnp ≥ номинала",
              scalar(r, "Xnp_m_mean") >= scalar(r, "Xnp_m_nominal") - 1e-6);
-    // явные лопасти (для err:ct) почти не меняют мощность висения против генератора лопасти
+    // лопасть по умолчанию не подменяется: номинал висения = прямой trim (err:ct ждёт bladeChordScale)
+    T::truth("лопасть по умолчанию: err:ct не учтена (нет множителя хорды в BemtOptions)", std::isnan(scalar(r, "d(power_hover_W)/d(err:ct)")));
     PointResult t = run("trim", ac, [&] {
         FlightCondition f;
         for (const auto& ro : ac.rotors) f.rotors[ro.id].tiltDeg = ro.tiltMaxDeg;
         return f;
     }(), {});
-    T::rel("мощность висения: номинал uncertainty (явные лопасти) против trim (±2 %)", scalar(r, "power_hover_W_nominal"),
-           scalar(t, "power_electric_W"), 0.02);
+    T::rel("мощность висения: номинал uncertainty = прямой trim", scalar(r, "power_hover_W_nominal"), scalar(t, "power_electric_W"), 1e-9);
 }
 
 }  // namespace

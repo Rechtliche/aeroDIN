@@ -601,23 +601,6 @@ std::vector<MeasuredPolar> polarsOnGrid(const Airfoil& af) {
     return out;
 }
 
-// Явные станции лопасти по той же формуле, что генерирует makeBlade (101 станция 0.12…1 R)
-void explicitBlade(Rotor& r) {
-    if (!r.blade.empty() || r.diameter <= 0) return;
-    const double R = r.diameter / 2, pitch = r.pitchInch * 0.0254;
-    for (int i = 0; i <= 100; ++i) {
-        const double x = 0.12 + 0.88 * i / 100.0;
-        double cR = x < 0.25 ? 0.08 + 0.03 * (x - 0.12) / 0.13 : 0.11 - 0.06 * std::pow((x - 0.25) / 0.75, 1.3);
-        cR *= 1.5;
-        BladeStation s;
-        s.rR = x;
-        s.chordR = cR;
-        s.twistDeg = rad2deg(std::atan(pitch / (2 * kPi * x * R))) + 1.0;
-        s.airfoil = "NACA 4410";
-        r.blade.push_back(s);
-    }
-}
-
 FlightCondition hoverCondition(const Aircraft& ac, const FlightCondition& fc) {
     FlightCondition f;
     f.label = "висение (uncertainty)";
@@ -756,7 +739,8 @@ public:
                 makeOption("err.cdStallHi", "Cd за 10°: занижен до", "0.50", ""),
                 makeOption("err.bodyLo", "Тела: доля тонкого тела от", "0.40", "равномерно до err.bodyHi; номинал physics = 1"),
                 makeOption("err.bodyHi", "Тела: доля тонкого тела до", "1.00", ""),
-                makeOption("err.ct", "CT лопасти, ±доля (2σ)", "0.20", "лопасть по шагу; для винта, откалиброванного по стенду, меньше"),
+                makeOption("err.ct", "CT лопасти, ±доля (2σ)", "0.20",
+                           "явные станции лопасти; сверка BEMT (test_bemt, Beaver/DJI 9443): висение +5 %, слабая нагрузка +20…35 %"),
                 makeOption("err.clb", "Clβ, ±доля (2σ)", "0.15", "сверка с AVL"),
                 makeOption("hover", "Висение", "auto", "auto — если есть роторы: мощность висения и запас тяги"),
                 makeOption("step", "Шаг разности, доля σ", "0.5", ""),
@@ -863,8 +847,14 @@ public:
                     else bodiesOn = false;
                 }
                 const bool rotorsUsed = !acIn.rotors.empty() && (c.hover || c.base == "coupled" || c.base == "trim");
-                if (rotorsUsed && optNum(o, "err.ct", 0.20) > 0) {
-                    for (auto& r : c.ac.rotors) explicitBlade(r);
+                bool explicitBlades = !acIn.rotors.empty();
+                for (const auto& r : acIn.rotors) explicitBlades = explicitBlades && !r.blade.empty();
+                if (rotorsUsed && optNum(o, "err.ct", 0.20) > 0 && !explicitBlades) {
+                    // лопасть по умолчанию калибруется в расчёте (makeBlade: +0.8°, cdScale 2) — явными станциями её
+                    // не повторить; множитель хорды появится в BemtOptions (bladeChordScale, тред физики)
+                    pr.messages.push_back(makeMessage(Message::Level::Info,
+                        "err:ct не учтена: у роторов лопасть по умолчанию (калибровка makeBlade); нужен BemtOptions::bladeChordScale"));
+                } else if (rotorsUsed && optNum(o, "err.ct", 0.20) > 0) {
                     // σ множителя хорды, при которой σ(CT) = err.ct/2: dlnCT/dlnc по BEMT в висении
                     double g = 1;
                     for (const auto& r : c.ac.rotors) {
@@ -886,8 +876,7 @@ public:
                     addIn({Kind::ErrCt, ""}, u);
                     ctOn = true;
                     pr.messages.push_back(makeMessage(Message::Level::Info,
-                        "CT лопасти: лопасти заданы явными станциями (101 по формуле генератора); dlnCT/dln(хорда) = " + fmt(g) +
-                        ", σ множителя хорды " + fmt(u.sd)));
+                        "CT лопасти: множитель хорды явных станций; dlnCT/dln(хорда) = " + fmt(g) + ", σ множителя " + fmt(u.sd)));
                 }
                 if (aero) {
                     UncertainInput u;
