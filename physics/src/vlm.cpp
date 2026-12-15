@@ -127,12 +127,15 @@ VlmModel::VlmModel(const Aircraft& ac, const VlmOptions& opt)
         const int ns = std::max(2, isMain ? opt.nSpanWing : opt.nSpanOther);
         const int nc = std::max(1, opt.nChord);
         // разбиение по размаху: сгущение к концу (и к корню, если корень не на оси симметрии)
-        const bool rootOnPlane = S.mirrorY && std::abs(S.sections.front().leadingEdge.y) < 0.02;
-        std::vector<double> sNodes(ns + 1);
-        for (int k = 0; k <= ns; ++k) {
-            const double t = double(k) / ns;
-            sNodes[k] = rootOnPlane ? L * std::sin(0.5 * kPi * t) : L * 0.5 * (1 - std::cos(kPi * t));
-        }
+        // Корень на плоскости симметрии — сгущение только к концу. Если между половинами есть зазор
+        // (корень не на y = 0), корень работает как свободная кромка — сгущение к обоим концам.
+        const bool rootOnPlane = S.mirrorY && std::abs(S.sections.front().leadingEdge.y) < 1e-4 * std::max(L, 1e-9);
+        std::vector<double> sNodes(ns + 1), sCtrl(ns);
+        auto spacing = [&](double t) { return rootOnPlane ? L * std::sin(0.5 * kPi * t) : L * 0.5 * (1 - std::cos(kPi * t)); };
+        for (int k = 0; k <= ns; ++k) sNodes[k] = spacing(double(k) / ns);
+        // контрольные точки — в середине по параметру разбиения, а не по длине: при сгущении к концам
+        // это даёт сходимость по CLα уже при 10 полосах (по длине — 1-й порядок, −3 % при 10 → 160)
+        for (int k = 0; k < ns; ++k) sCtrl[k] = spacing((k + 0.5) / ns);
         auto sectionAt = [&](double s, Vec3& le, double& chord, double& inc, std::size_t& seg) {
             seg = 0;
             while (seg + 2 < sCum.size() && s > sCum[seg + 1]) ++seg;
@@ -187,7 +190,8 @@ VlmModel::VlmModel(const Aircraft& ac, const VlmOptions& opt)
                     const Vec3 Ci = Pi0 + (Pi1 - Pi0) * 0.75, Co = Po0 + (Po1 - Po0) * 0.75;
                     VlmPanel p;
                     if (side > 0) { p.A = Ai; p.B = Bo; } else { p.A = mir(Bo); p.B = mir(Ai); }
-                    p.C = mir((Ci + Co) * 0.5);
+                    const double fc = (sCtrl[k] - sNodes[k]) / std::max(sNodes[k + 1] - sNodes[k], 1e-12);
+                    p.C = mir(Ci + (Co - Ci) * fc);
                     p.mid = (p.A + p.B) * 0.5;
                     p.corners[0] = mir(Pi0); p.corners[1] = mir(Po0); p.corners[2] = mir(Po1); p.corners[3] = mir(Pi1);
                     p.xc = 0.5 * (x0 + x1);
@@ -381,8 +385,7 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
         w.ref = on.ref;
         w.force += F;
         w.moment += (p.mid - on.ref).cross(F);
-    }
-    // вязкие добавки полос: профильное сопротивление и момент (сверх тонкого профиля)
+    }    // вязкие добавки полос: профильное сопротивление и момент (сверх тонкого профиля)
     if (viscous) {
         for (std::size_t si = 0; si < ns; ++si) {
             const VlmStrip& st = strips_[si];
@@ -446,7 +449,7 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
             for (int pi : st.panels) Gs[si] += sol.gamma[pi];
             const VlmPanel& p0 = panels_[st.panels.front()];
             ya[si] = p0.A.y; za[si] = p0.A.z; yb[si] = p0.B.y; zb[si] = p0.B.z;
-            y[si] = 0.5 * (ya[si] + yb[si]); z[si] = 0.5 * (za[si] + zb[si]);
+            y[si] = p0.C.y; z[si] = p0.C.z;  // точка оценки — как контрольная точка полосы
             const double dy = yb[si] - ya[si], dz = zb[si] - za[si];
             len[si] = std::hypot(dy, dz);
             ny[si] = -dz / std::max(len[si], 1e-12); nz[si] = dy / std::max(len[si], 1e-12);

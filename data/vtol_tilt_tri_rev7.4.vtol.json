@@ -59,7 +59,8 @@
             "gainSym": 0,
             "gainAnti": 1
           }
-        ]
+        ],
+        "role": "Wing"
       },
       {
         "id": "vtail",
@@ -102,7 +103,8 @@
             "gainSym": 1,
             "gainAnti": 1
           }
-        ]
+        ],
+        "role": "VTail"
       }
     ],
     "bodies": [
@@ -222,6 +224,191 @@
             "chamfer": 0.0088
           }
         ]
+      },
+      {
+        "id": "nacelle",
+        "origin": [
+          0.0,
+          0.75,
+          0.0
+        ],
+        "shape": "Revolution",
+        "mirrorY": true,
+        "stations": [
+          {
+            "x": 0.315,
+            "halfWidth": 0.0,
+            "zTop": 0.1715,
+            "zBottom": 0.1715,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.31567,
+            "halfWidth": 0.00683,
+            "zTop": 0.17833,
+            "zBottom": 0.16467,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.31766,
+            "halfWidth": 0.01339,
+            "zTop": 0.18489,
+            "zBottom": 0.15811,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.3209,
+            "halfWidth": 0.01944,
+            "zTop": 0.19094,
+            "zBottom": 0.15206,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.32525,
+            "halfWidth": 0.02475,
+            "zTop": 0.19625,
+            "zBottom": 0.14675,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.33056,
+            "halfWidth": 0.0291,
+            "zTop": 0.2006,
+            "zBottom": 0.1424,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.33661,
+            "halfWidth": 0.03234,
+            "zTop": 0.20384,
+            "zBottom": 0.13916,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.34317,
+            "halfWidth": 0.03433,
+            "zTop": 0.20583,
+            "zBottom": 0.13717,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.35,
+            "halfWidth": 0.035,
+            "zTop": 0.2065,
+            "zBottom": 0.1365,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.47,
+            "halfWidth": 0.035,
+            "zTop": 0.2065,
+            "zBottom": 0.1365,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.545,
+            "halfWidth": 0.03,
+            "zTop": 0.2015,
+            "zBottom": 0.1415,
+            "chamfer": 0.0
+          },
+          {
+            "x": 1.004,
+            "halfWidth": 0.03,
+            "zTop": 0.2015,
+            "zBottom": 0.1415,
+            "chamfer": 0.0
+          },
+          {
+            "x": 1.034,
+            "halfWidth": 0.008,
+            "zTop": 0.1795,
+            "zBottom": 0.1635,
+            "chamfer": 0.0
+          }
+        ]
+      },
+      {
+        "id": "motor_front_r",
+        "origin": [
+          0.0,
+          0.75,
+          0.0
+        ],
+        "shape": "Revolution",
+        "mirrorY": false,
+        "tiltWithRotor": "front_r",
+        "stations": [
+          {
+            "x": 0.225,
+            "halfWidth": 0.024,
+            "zTop": 0.1955,
+            "zBottom": 0.1475,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.232,
+            "halfWidth": 0.034,
+            "zTop": 0.2055,
+            "zBottom": 0.1375,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.3,
+            "halfWidth": 0.034,
+            "zTop": 0.2055,
+            "zBottom": 0.1375,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.315,
+            "halfWidth": 0.03,
+            "zTop": 0.2015,
+            "zBottom": 0.1415,
+            "chamfer": 0.0
+          }
+        ]
+      },
+      {
+        "id": "motor_front_l",
+        "origin": [
+          0.0,
+          -0.75,
+          0.0
+        ],
+        "shape": "Revolution",
+        "mirrorY": false,
+        "tiltWithRotor": "front_l",
+        "stations": [
+          {
+            "x": 0.225,
+            "halfWidth": 0.024,
+            "zTop": 0.1955,
+            "zBottom": 0.1475,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.232,
+            "halfWidth": 0.034,
+            "zTop": 0.2055,
+            "zBottom": 0.1375,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.3,
+            "halfWidth": 0.034,
+            "zTop": 0.2055,
+            "zBottom": 0.1375,
+            "chamfer": 0.0
+          },
+          {
+            "x": 0.315,
+            "halfWidth": 0.03,
+            "zTop": 0.2015,
+            "zBottom": 0.1415,
+            "chamfer": 0.0
+          }
+        ]
       }
     ],
     "rotors": [
@@ -336,7 +523,2649 @@
         "internalResistance": 0.0
       }
     ],
-    "masses": []
+    "masses": [
+      {
+        "name": "мотор V6215 переднего правого",
+        "mass": 0.354,
+        "count": 1,
+        "position": [
+          0.254,
+          0.75,
+          0.171
+        ],
+        "group": "propulsion",
+        "attachedTo": "rotor:front_r"
+      },
+      {
+        "name": "мотор V6215 переднего левого",
+        "mass": 0.354,
+        "count": 1,
+        "position": [
+          0.254,
+          -0.75,
+          0.171
+        ],
+        "group": "propulsion",
+        "attachedTo": "rotor:front_l"
+      },
+      {
+        "name": "мотор V6215 заднего",
+        "mass": 0.354,
+        "count": 1,
+        "position": [
+          1.748,
+          0.0,
+          0.15
+        ],
+        "group": "propulsion",
+        "attachedTo": "rotor:rear"
+      },
+      {
+        "name": "винт 22.1×7.4 передний правый",
+        "mass": 0.052,
+        "count": 1,
+        "position": [
+          0.228,
+          0.75,
+          0.171
+        ],
+        "group": "propulsion",
+        "attachedTo": "rotor:front_r"
+      },
+      {
+        "name": "винт 22.1×7.4 передний левый",
+        "mass": 0.052,
+        "count": 1,
+        "position": [
+          0.228,
+          -0.75,
+          0.171
+        ],
+        "group": "propulsion",
+        "attachedTo": "rotor:front_l"
+      },
+      {
+        "name": "винт 22.1×7.4 задний",
+        "mass": 0.052,
+        "count": 1,
+        "position": [
+          1.774,
+          0.0,
+          0.15
+        ],
+        "group": "propulsion",
+        "attachedTo": "rotor:rear"
+      },
+      {
+        "name": "строка 7 vtol.mass",
+        "mass": 0.078,
+        "count": 1,
+        "position": [
+          0.36,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 8 vtol.mass",
+        "mass": 0.078,
+        "count": 1,
+        "position": [
+          0.36,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 9 vtol.mass",
+        "mass": 0.078,
+        "count": 1,
+        "position": [
+          1.45,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 10 vtol.mass",
+        "mass": 0.022,
+        "count": 1,
+        "position": [
+          0.35,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 11 vtol.mass",
+        "mass": 0.022,
+        "count": 1,
+        "position": [
+          0.35,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 12 vtol.mass",
+        "mass": 0.022,
+        "count": 1,
+        "position": [
+          0.35,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 13 vtol.mass",
+        "mass": 0.022,
+        "count": 1,
+        "position": [
+          0.35,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 14 vtol.mass",
+        "mass": 0.008,
+        "count": 1,
+        "position": [
+          0.35,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 15 vtol.mass",
+        "mass": 0.008,
+        "count": 1,
+        "position": [
+          0.35,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 16 vtol.mass",
+        "mass": 0.03,
+        "count": 1,
+        "position": [
+          1.6,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 17 vtol.mass",
+        "mass": 0.087,
+        "count": 1,
+        "position": [
+          0.661,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 18 vtol.mass",
+        "mass": 0.087,
+        "count": 1,
+        "position": [
+          0.661,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 19 vtol.mass",
+        "mass": 0.087,
+        "count": 1,
+        "position": [
+          1.203,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 20 vtol.mass",
+        "mass": 0.42,
+        "count": 1,
+        "position": [
+          0.72,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 21 vtol.mass",
+        "mass": 0.04,
+        "count": 1,
+        "position": [
+          0.505,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 22 vtol.mass",
+        "mass": 0.045,
+        "count": 1,
+        "position": [
+          0.54,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 23 vtol.mass",
+        "mass": 0.035,
+        "count": 1,
+        "position": [
+          0.572,
+          0.0,
+          0.16
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 24 vtol.mass",
+        "mass": 0.035,
+        "count": 1,
+        "position": [
+          0.572,
+          0.0,
+          0.16
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 25 vtol.mass",
+        "mass": 0.206,
+        "count": 1,
+        "position": [
+          0.796,
+          0.0,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 26 vtol.mass",
+        "mass": 0.09,
+        "count": 1,
+        "position": [
+          0.796,
+          0.445,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 27 vtol.mass",
+        "mass": 0.09,
+        "count": 1,
+        "position": [
+          0.796,
+          -0.445,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 28 vtol.mass",
+        "mass": 0.078,
+        "count": 1,
+        "position": [
+          0.796,
+          1.08,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 29 vtol.mass",
+        "mass": 0.078,
+        "count": 1,
+        "position": [
+          0.796,
+          -1.08,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 30 vtol.mass",
+        "mass": 0.0122,
+        "count": 1,
+        "position": [
+          0.915,
+          0.078,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 31 vtol.mass",
+        "mass": 0.0122,
+        "count": 1,
+        "position": [
+          0.915,
+          -0.078,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 32 vtol.mass",
+        "mass": 0.15,
+        "count": 1,
+        "position": [
+          1.249,
+          0.0,
+          0.145
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 33 vtol.mass",
+        "mass": 0.0456,
+        "count": 1,
+        "position": [
+          1.39,
+          0.23,
+          0.3821
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 34 vtol.mass",
+        "mass": 0.0456,
+        "count": 1,
+        "position": [
+          1.39,
+          -0.23,
+          0.3821
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 35 vtol.mass",
+        "mass": 0.0446,
+        "count": 1,
+        "position": [
+          0.615,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 36 vtol.mass",
+        "mass": 0.0446,
+        "count": 1,
+        "position": [
+          0.615,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 37 vtol.mass",
+        "mass": 0.0152,
+        "count": 1,
+        "position": [
+          0.513,
+          0.045,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 38 vtol.mass",
+        "mass": 0.0152,
+        "count": 1,
+        "position": [
+          0.513,
+          -0.045,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 39 vtol.mass",
+        "mass": 0.0051,
+        "count": 1,
+        "position": [
+          1.072,
+          0.0,
+          0.28
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 40 vtol.mass",
+        "mass": 0.016,
+        "count": 1,
+        "position": [
+          0.956,
+          1.0,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 41 vtol.mass",
+        "mass": 0.016,
+        "count": 1,
+        "position": [
+          0.956,
+          -1.0,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 42 vtol.mass",
+        "mass": 0.046,
+        "count": 1,
+        "position": [
+          0.575,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 43 vtol.mass",
+        "mass": 0.016,
+        "count": 1,
+        "position": [
+          1.56,
+          0.23,
+          0.3821
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 44 vtol.mass",
+        "mass": 0.016,
+        "count": 1,
+        "position": [
+          1.56,
+          -0.23,
+          0.3821
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 45 vtol.mass",
+        "mass": 0.04,
+        "count": 1,
+        "position": [
+          0.889,
+          1.0,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 46 vtol.mass",
+        "mass": 0.04,
+        "count": 1,
+        "position": [
+          0.889,
+          -1.0,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 47 vtol.mass",
+        "mass": 0.04,
+        "count": 1,
+        "position": [
+          1.423,
+          0.075,
+          0.2324
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 48 vtol.mass",
+        "mass": 0.04,
+        "count": 1,
+        "position": [
+          1.423,
+          -0.075,
+          0.2324
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 49 vtol.mass",
+        "mass": 0.005,
+        "count": 1,
+        "position": [
+          0.935,
+          1.0,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 50 vtol.mass",
+        "mass": 0.005,
+        "count": 1,
+        "position": [
+          0.935,
+          -1.0,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 51 vtol.mass",
+        "mass": 0.005,
+        "count": 1,
+        "position": [
+          1.49,
+          0.075,
+          0.2324
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 52 vtol.mass",
+        "mass": 0.005,
+        "count": 1,
+        "position": [
+          1.49,
+          -0.075,
+          0.2324
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 53 vtol.mass",
+        "mass": 0.059,
+        "count": 1,
+        "position": [
+          0.175,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 54 vtol.mass",
+        "mass": 0.01,
+        "count": 1,
+        "position": [
+          0.204,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 55 vtol.mass",
+        "mass": 0.03,
+        "count": 1,
+        "position": [
+          0.11,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 56 vtol.mass",
+        "mass": 0.032,
+        "count": 1,
+        "position": [
+          1.072,
+          0.0,
+          0.28
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 57 vtol.mass",
+        "mass": 0.08,
+        "count": 1,
+        "position": [
+          0.8,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 58 vtol.mass",
+        "mass": 0.05,
+        "count": 1,
+        "position": [
+          0.65,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 59 vtol.mass",
+        "mass": 0.08,
+        "count": 1,
+        "position": [
+          0.8,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 60 vtol.mass",
+        "mass": 0.056,
+        "count": 1,
+        "position": [
+          0.073,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 61 vtol.mass",
+        "mass": 0.069,
+        "count": 1,
+        "position": [
+          0.167,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 62 vtol.mass",
+        "mass": 0.16,
+        "count": 1,
+        "position": [
+          0.332,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 63 vtol.mass",
+        "mass": 0.152,
+        "count": 1,
+        "position": [
+          0.568,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 64 vtol.mass",
+        "mass": 0.435,
+        "count": 1,
+        "position": [
+          0.835,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 65 vtol.mass",
+        "mass": 0.098,
+        "count": 1,
+        "position": [
+          1.015,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 66 vtol.mass",
+        "mass": 0.034,
+        "count": 1,
+        "position": [
+          0.22,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 67 vtol.mass",
+        "mass": 0.039,
+        "count": 1,
+        "position": [
+          0.45,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 68 vtol.mass",
+        "mass": 0.039,
+        "count": 1,
+        "position": [
+          0.68,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 69 vtol.mass",
+        "mass": 0.039,
+        "count": 1,
+        "position": [
+          0.93,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 70 vtol.mass",
+        "mass": 0.006,
+        "count": 1,
+        "position": [
+          1.145,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 71 vtol.mass",
+        "mass": 0.029,
+        "count": 1,
+        "position": [
+          0.391,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 72 vtol.mass",
+        "mass": 0.052,
+        "count": 1,
+        "position": [
+          0.55,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 73 vtol.mass",
+        "mass": 0.1,
+        "count": 1,
+        "position": [
+          0.805,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 74 vtol.mass",
+        "mass": 0.038,
+        "count": 1,
+        "position": [
+          0.983,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 75 vtol.mass",
+        "mass": 0.012,
+        "count": 1,
+        "position": [
+          0.366,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 76 vtol.mass",
+        "mass": 0.017,
+        "count": 1,
+        "position": [
+          0.564,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 77 vtol.mass",
+        "mass": 0.038,
+        "count": 1,
+        "position": [
+          0.805,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 78 vtol.mass",
+        "mass": 0.013,
+        "count": 1,
+        "position": [
+          0.999,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 79 vtol.mass",
+        "mass": 0.048,
+        "count": 1,
+        "position": [
+          0.437,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 80 vtol.mass",
+        "mass": 0.048,
+        "count": 1,
+        "position": [
+          0.437,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 81 vtol.mass",
+        "mass": 0.037,
+        "count": 1,
+        "position": [
+          0.669,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 82 vtol.mass",
+        "mass": 0.037,
+        "count": 1,
+        "position": [
+          0.669,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 83 vtol.mass",
+        "mass": 0.028,
+        "count": 1,
+        "position": [
+          0.925,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 84 vtol.mass",
+        "mass": 0.028,
+        "count": 1,
+        "position": [
+          0.925,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 85 vtol.mass",
+        "mass": 0.008,
+        "count": 1,
+        "position": [
+          0.56,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 86 vtol.mass",
+        "mass": 0.008,
+        "count": 1,
+        "position": [
+          0.56,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 87 vtol.mass",
+        "mass": 0.074,
+        "count": 1,
+        "position": [
+          0.421,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 88 vtol.mass",
+        "mass": 0.074,
+        "count": 1,
+        "position": [
+          0.421,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 89 vtol.mass",
+        "mass": 0.054,
+        "count": 1,
+        "position": [
+          0.787,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 90 vtol.mass",
+        "mass": 0.054,
+        "count": 1,
+        "position": [
+          0.787,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 91 vtol.mass",
+        "mass": 0.017,
+        "count": 1,
+        "position": [
+          0.791,
+          0.09,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 92 vtol.mass",
+        "mass": 0.017,
+        "count": 1,
+        "position": [
+          0.791,
+          -0.09,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 93 vtol.mass",
+        "mass": 0.017,
+        "count": 1,
+        "position": [
+          0.939,
+          0.09,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 94 vtol.mass",
+        "mass": 0.017,
+        "count": 1,
+        "position": [
+          0.939,
+          -0.09,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 95 vtol.mass",
+        "mass": 0.008,
+        "count": 1,
+        "position": [
+          0.829,
+          0.076,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 96 vtol.mass",
+        "mass": 0.008,
+        "count": 1,
+        "position": [
+          0.829,
+          -0.076,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 97 vtol.mass",
+        "mass": 0.043,
+        "count": 1,
+        "position": [
+          1.649,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 98 vtol.mass",
+        "mass": 0.089,
+        "count": 1,
+        "position": [
+          1.417,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 99 vtol.mass",
+        "mass": 0.05,
+        "count": 1,
+        "position": [
+          0.396,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 100 vtol.mass",
+        "mass": 0.011,
+        "count": 1,
+        "position": [
+          0.343,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 101 vtol.mass",
+        "mass": 0.058,
+        "count": 1,
+        "position": [
+          0.956,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 102 vtol.mass",
+        "mass": 0.031,
+        "count": 1,
+        "position": [
+          0.174,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 103 vtol.mass",
+        "mass": 0.006,
+        "count": 1,
+        "position": [
+          1.072,
+          0.0,
+          0.28
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 104 vtol.mass",
+        "mass": 0.006,
+        "count": 1,
+        "position": [
+          1.072,
+          0.0,
+          0.28
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 105 vtol.mass",
+        "mass": 0.109,
+        "count": 1,
+        "position": [
+          1.393,
+          0.089,
+          0.2459
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 106 vtol.mass",
+        "mass": 0.035,
+        "count": 1,
+        "position": [
+          1.576,
+          0.095,
+          0.2517
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 107 vtol.mass",
+        "mass": 0.092,
+        "count": 1,
+        "position": [
+          1.39,
+          0.242,
+          0.3937
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 108 vtol.mass",
+        "mass": 0.034,
+        "count": 1,
+        "position": [
+          1.555,
+          0.242,
+          0.3937
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 109 vtol.mass",
+        "mass": 0.08,
+        "count": 1,
+        "position": [
+          1.386,
+          0.396,
+          0.5424
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 110 vtol.mass",
+        "mass": 0.03,
+        "count": 1,
+        "position": [
+          1.533,
+          0.396,
+          0.5424
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 111 vtol.mass",
+        "mass": 0.109,
+        "count": 1,
+        "position": [
+          1.393,
+          -0.089,
+          0.2459
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 112 vtol.mass",
+        "mass": 0.035,
+        "count": 1,
+        "position": [
+          1.576,
+          -0.095,
+          0.2517
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 113 vtol.mass",
+        "mass": 0.092,
+        "count": 1,
+        "position": [
+          1.39,
+          -0.242,
+          0.3937
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 114 vtol.mass",
+        "mass": 0.034,
+        "count": 1,
+        "position": [
+          1.555,
+          -0.242,
+          0.3937
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 115 vtol.mass",
+        "mass": 0.08,
+        "count": 1,
+        "position": [
+          1.386,
+          -0.396,
+          0.5424
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 116 vtol.mass",
+        "mass": 0.03,
+        "count": 1,
+        "position": [
+          1.533,
+          -0.396,
+          0.5424
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 117 vtol.mass",
+        "mass": 0.085,
+        "count": 1,
+        "position": [
+          0.785,
+          0.209,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 118 vtol.mass",
+        "mass": 0.089,
+        "count": 1,
+        "position": [
+          0.928,
+          0.21,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 119 vtol.mass",
+        "mass": 0.08,
+        "count": 1,
+        "position": [
+          0.786,
+          0.447,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 120 vtol.mass",
+        "mass": 0.082,
+        "count": 1,
+        "position": [
+          0.92,
+          0.447,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 121 vtol.mass",
+        "mass": 0.056,
+        "count": 1,
+        "position": [
+          0.787,
+          0.654,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 122 vtol.mass",
+        "mass": 0.074,
+        "count": 1,
+        "position": [
+          0.912,
+          0.682,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 123 vtol.mass",
+        "mass": 0.066,
+        "count": 1,
+        "position": [
+          0.785,
+          0.879,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 124 vtol.mass",
+        "mass": 0.043,
+        "count": 1,
+        "position": [
+          0.886,
+          0.9,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 125 vtol.mass",
+        "mass": 0.06,
+        "count": 1,
+        "position": [
+          0.786,
+          1.124,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 126 vtol.mass",
+        "mass": 0.045,
+        "count": 1,
+        "position": [
+          0.881,
+          1.125,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 127 vtol.mass",
+        "mass": 0.054,
+        "count": 1,
+        "position": [
+          0.786,
+          1.372,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 128 vtol.mass",
+        "mass": 0.045,
+        "count": 1,
+        "position": [
+          0.878,
+          1.378,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 129 vtol.mass",
+        "mass": 0.026,
+        "count": 1,
+        "position": [
+          0.98,
+          0.906,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 130 vtol.mass",
+        "mass": 0.024,
+        "count": 1,
+        "position": [
+          0.968,
+          1.122,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 131 vtol.mass",
+        "mass": 0.022,
+        "count": 1,
+        "position": [
+          0.957,
+          1.339,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 132 vtol.mass",
+        "mass": 0.085,
+        "count": 1,
+        "position": [
+          0.785,
+          -0.209,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 133 vtol.mass",
+        "mass": 0.089,
+        "count": 1,
+        "position": [
+          0.928,
+          -0.21,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 134 vtol.mass",
+        "mass": 0.08,
+        "count": 1,
+        "position": [
+          0.786,
+          -0.447,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 135 vtol.mass",
+        "mass": 0.082,
+        "count": 1,
+        "position": [
+          0.92,
+          -0.447,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 136 vtol.mass",
+        "mass": 0.056,
+        "count": 1,
+        "position": [
+          0.787,
+          -0.654,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 137 vtol.mass",
+        "mass": 0.074,
+        "count": 1,
+        "position": [
+          0.912,
+          -0.682,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 138 vtol.mass",
+        "mass": 0.066,
+        "count": 1,
+        "position": [
+          0.785,
+          -0.879,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 139 vtol.mass",
+        "mass": 0.043,
+        "count": 1,
+        "position": [
+          0.886,
+          -0.9,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 140 vtol.mass",
+        "mass": 0.06,
+        "count": 1,
+        "position": [
+          0.786,
+          -1.124,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 141 vtol.mass",
+        "mass": 0.045,
+        "count": 1,
+        "position": [
+          0.881,
+          -1.125,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 142 vtol.mass",
+        "mass": 0.054,
+        "count": 1,
+        "position": [
+          0.786,
+          -1.372,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 143 vtol.mass",
+        "mass": 0.045,
+        "count": 1,
+        "position": [
+          0.878,
+          -1.378,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 144 vtol.mass",
+        "mass": 0.026,
+        "count": 1,
+        "position": [
+          0.98,
+          -0.906,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 145 vtol.mass",
+        "mass": 0.024,
+        "count": 1,
+        "position": [
+          0.968,
+          -1.122,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 146 vtol.mass",
+        "mass": 0.022,
+        "count": 1,
+        "position": [
+          0.957,
+          -1.339,
+          0.172
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 147 vtol.mass",
+        "mass": 0.005,
+        "count": 1,
+        "position": [
+          0.796,
+          0.09,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 148 vtol.mass",
+        "mass": 0.005,
+        "count": 1,
+        "position": [
+          0.796,
+          0.09,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 149 vtol.mass",
+        "mass": 0.005,
+        "count": 1,
+        "position": [
+          0.796,
+          -0.09,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 150 vtol.mass",
+        "mass": 0.005,
+        "count": 1,
+        "position": [
+          0.796,
+          -0.09,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 151 vtol.mass",
+        "mass": 0.014,
+        "count": 1,
+        "position": [
+          0.889,
+          0.898,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 152 vtol.mass",
+        "mass": 0.014,
+        "count": 1,
+        "position": [
+          0.889,
+          -0.898,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 153 vtol.mass",
+        "mass": 0.006,
+        "count": 1,
+        "position": [
+          0.888,
+          0.897,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 154 vtol.mass",
+        "mass": 0.006,
+        "count": 1,
+        "position": [
+          0.888,
+          -0.897,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 155 vtol.mass",
+        "mass": 0.001,
+        "count": 1,
+        "position": [
+          0.967,
+          0.9,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 156 vtol.mass",
+        "mass": 0.001,
+        "count": 1,
+        "position": [
+          0.967,
+          -0.9,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 157 vtol.mass",
+        "mass": 0.015,
+        "count": 1,
+        "position": [
+          1.422,
+          0.075,
+          0.2324
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 158 vtol.mass",
+        "mass": 0.015,
+        "count": 1,
+        "position": [
+          1.422,
+          -0.075,
+          0.2324
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 159 vtol.mass",
+        "mass": 0.009,
+        "count": 1,
+        "position": [
+          1.419,
+          0.068,
+          0.2257
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 160 vtol.mass",
+        "mass": 0.009,
+        "count": 1,
+        "position": [
+          1.419,
+          -0.068,
+          0.2257
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 161 vtol.mass",
+        "mass": 0.002,
+        "count": 1,
+        "position": [
+          1.562,
+          0.075,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 162 vtol.mass",
+        "mass": 0.002,
+        "count": 1,
+        "position": [
+          1.562,
+          -0.075,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 163 vtol.mass",
+        "mass": 0.025,
+        "count": 1,
+        "position": [
+          1.712,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 164 vtol.mass",
+        "mass": 0.001,
+        "count": 1,
+        "position": [
+          1.704,
+          -0.026,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 165 vtol.mass",
+        "mass": 0.012,
+        "count": 1,
+        "position": [
+          0.662,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 166 vtol.mass",
+        "mass": 0.012,
+        "count": 1,
+        "position": [
+          0.662,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 167 vtol.mass",
+        "mass": 0.014,
+        "count": 1,
+        "position": [
+          1.203,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 168 vtol.mass",
+        "mass": 0.072,
+        "count": 1,
+        "position": [
+          0.303,
+          0.75,
+          0.171
+        ],
+        "group": "propulsion",
+        "attachedTo": "rotor:front_r"
+      },
+      {
+        "name": "строка 169 vtol.mass",
+        "mass": 0.072,
+        "count": 1,
+        "position": [
+          0.303,
+          -0.75,
+          0.171
+        ],
+        "group": "propulsion",
+        "attachedTo": "rotor:front_l"
+      },
+      {
+        "name": "строка 170 vtol.mass",
+        "mass": 0.003,
+        "count": 1,
+        "position": [
+          0.35,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 171 vtol.mass",
+        "mass": 0.003,
+        "count": 1,
+        "position": [
+          0.35,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 172 vtol.mass",
+        "mass": 0.003,
+        "count": 1,
+        "position": [
+          0.35,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 173 vtol.mass",
+        "mass": 0.003,
+        "count": 1,
+        "position": [
+          0.35,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 174 vtol.mass",
+        "mass": 0.013,
+        "count": 1,
+        "position": [
+          0.35,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 175 vtol.mass",
+        "mass": 0.013,
+        "count": 1,
+        "position": [
+          0.35,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 176 vtol.mass",
+        "mass": 0.047,
+        "count": 1,
+        "position": [
+          0.555,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "АКБ 12S2P, блок 1",
+        "mass": 1.755,
+        "count": 1,
+        "position": [
+          0.396,
+          0.0,
+          0.055
+        ],
+        "group": "battery"
+      },
+      {
+        "name": "АКБ 12S2P, блок 2",
+        "mass": 1.755,
+        "count": 1,
+        "position": [
+          0.962,
+          0.0,
+          0.055
+        ],
+        "group": "battery"
+      },
+      {
+        "name": "строка 179 vtol.mass",
+        "mass": 0.0389,
+        "count": 1,
+        "position": [
+          0.599,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 180 vtol.mass",
+        "mass": 0.0389,
+        "count": 1,
+        "position": [
+          0.599,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 181 vtol.mass",
+        "mass": 0.0324,
+        "count": 1,
+        "position": [
+          0.596,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 182 vtol.mass",
+        "mass": 0.0324,
+        "count": 1,
+        "position": [
+          0.596,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 183 vtol.mass",
+        "mass": 0.0281,
+        "count": 1,
+        "position": [
+          0.62,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 184 vtol.mass",
+        "mass": 0.0281,
+        "count": 1,
+        "position": [
+          0.62,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 185 vtol.mass",
+        "mass": 0.0014,
+        "count": 1,
+        "position": [
+          0.779,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 186 vtol.mass",
+        "mass": 0.0014,
+        "count": 1,
+        "position": [
+          0.779,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 187 vtol.mass",
+        "mass": 0.0062,
+        "count": 1,
+        "position": [
+          0.737,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 188 vtol.mass",
+        "mass": 0.0062,
+        "count": 1,
+        "position": [
+          0.737,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 189 vtol.mass",
+        "mass": 0.0089,
+        "count": 1,
+        "position": [
+          0.921,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 190 vtol.mass",
+        "mass": 0.0089,
+        "count": 1,
+        "position": [
+          0.921,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 191 vtol.mass",
+        "mass": 0.001,
+        "count": 1,
+        "position": [
+          0.935,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 192 vtol.mass",
+        "mass": 0.001,
+        "count": 1,
+        "position": [
+          0.935,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 193 vtol.mass",
+        "mass": 0.0028,
+        "count": 1,
+        "position": [
+          0.935,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 194 vtol.mass",
+        "mass": 0.0028,
+        "count": 1,
+        "position": [
+          0.935,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 195 vtol.mass",
+        "mass": 0.016,
+        "count": 1,
+        "position": [
+          0.952,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 196 vtol.mass",
+        "mass": 0.016,
+        "count": 1,
+        "position": [
+          0.952,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 197 vtol.mass",
+        "mass": 0.0009,
+        "count": 1,
+        "position": [
+          0.611,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 198 vtol.mass",
+        "mass": 0.0009,
+        "count": 1,
+        "position": [
+          0.611,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 199 vtol.mass",
+        "mass": 0.0394,
+        "count": 1,
+        "position": [
+          0.777,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 200 vtol.mass",
+        "mass": 0.0394,
+        "count": 1,
+        "position": [
+          0.777,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 201 vtol.mass",
+        "mass": 0.0281,
+        "count": 1,
+        "position": [
+          1.3,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 202 vtol.mass",
+        "mass": 0.0014,
+        "count": 1,
+        "position": [
+          1.141,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 203 vtol.mass",
+        "mass": 0.0062,
+        "count": 1,
+        "position": [
+          1.183,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 204 vtol.mass",
+        "mass": 0.0089,
+        "count": 1,
+        "position": [
+          1.096,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 205 vtol.mass",
+        "mass": 0.001,
+        "count": 1,
+        "position": [
+          1.082,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 206 vtol.mass",
+        "mass": 0.0028,
+        "count": 1,
+        "position": [
+          1.082,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 207 vtol.mass",
+        "mass": 0.016,
+        "count": 1,
+        "position": [
+          1.065,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 208 vtol.mass",
+        "mass": 0.001,
+        "count": 1,
+        "position": [
+          1.308,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 209 vtol.mass",
+        "mass": 0.0206,
+        "count": 1,
+        "position": [
+          1.183,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 210 vtol.mass",
+        "mass": 0.0785,
+        "count": 1,
+        "position": [
+          1.3,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 211 vtol.mass",
+        "mass": 0.0263,
+        "count": 1,
+        "position": [
+          0.706,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 212 vtol.mass",
+        "mass": 0.0263,
+        "count": 1,
+        "position": [
+          0.706,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 213 vtol.mass",
+        "mass": 0.0263,
+        "count": 1,
+        "position": [
+          1.214,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 214 vtol.mass",
+        "mass": 0.0171,
+        "count": 1,
+        "position": [
+          0.828,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 215 vtol.mass",
+        "mass": 0.0171,
+        "count": 1,
+        "position": [
+          0.828,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 216 vtol.mass",
+        "mass": 0.0081,
+        "count": 1,
+        "position": [
+          1.141,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 217 vtol.mass",
+        "mass": 0.025,
+        "count": 1,
+        "position": [
+          0.679,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 218 vtol.mass",
+        "mass": 0.025,
+        "count": 1,
+        "position": [
+          0.679,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 219 vtol.mass",
+        "mass": 0.025,
+        "count": 1,
+        "position": [
+          1.241,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 220 vtol.mass",
+        "mass": 0.04,
+        "count": 1,
+        "position": [
+          0.591,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 221 vtol.mass",
+        "mass": 0.04,
+        "count": 1,
+        "position": [
+          0.591,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 222 vtol.mass",
+        "mass": 0.04,
+        "count": 1,
+        "position": [
+          1.318,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 223 vtol.mass",
+        "mass": 0.008,
+        "count": 1,
+        "position": [
+          0.61,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 224 vtol.mass",
+        "mass": 0.008,
+        "count": 1,
+        "position": [
+          0.61,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 225 vtol.mass",
+        "mass": 0.008,
+        "count": 1,
+        "position": [
+          1.31,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 226 vtol.mass",
+        "mass": 0.004,
+        "count": 1,
+        "position": [
+          0.612,
+          0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 227 vtol.mass",
+        "mass": 0.004,
+        "count": 1,
+        "position": [
+          0.612,
+          -0.75,
+          0.171
+        ],
+        "group": "gear",
+        "attachedTo": "gear:0.610,-0.750,0.108:0,1,0"
+      },
+      {
+        "name": "строка 228 vtol.mass",
+        "mass": 0.004,
+        "count": 1,
+        "position": [
+          1.305,
+          0.0,
+          0.095
+        ],
+        "group": "gear",
+        "attachedTo": "gear:1.310,0,0.040:0,-1,0"
+      },
+      {
+        "name": "строка 229 vtol.mass",
+        "mass": 0.01,
+        "count": 1,
+        "position": [
+          1.0,
+          0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 230 vtol.mass",
+        "mass": 0.01,
+        "count": 1,
+        "position": [
+          1.0,
+          -0.75,
+          0.171
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 231 vtol.mass",
+        "mass": 0.01,
+        "count": 1,
+        "position": [
+          1.0,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 232 vtol.mass",
+        "mass": 0.035,
+        "count": 1,
+        "position": [
+          0.9,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "строка 233 vtol.mass",
+        "mass": 0.025,
+        "count": 1,
+        "position": [
+          0.7,
+          0.0,
+          0.095
+        ],
+        "group": "structure"
+      },
+      {
+        "name": "полезная нагрузка",
+        "mass": 3.0,
+        "count": 1,
+        "position": [
+          0.805,
+          0.0,
+          0.06
+        ],
+        "group": "payload"
+      },
+      {
+        "name": "ред. 7.4: разница с развесовкой ред. 7.2 (лист 18: 16,68 кг, ЦТ 794,5 мм)",
+        "mass": 0.055,
+        "count": 1,
+        "position": [
+          0.903,
+          0.0,
+          0.122
+        ],
+        "group": "structure"
+      }
+    ]
   },
   "cases": [
     {
@@ -434,6 +3263,9 @@
     "z заднего винта 0.160 (балка); в висении винт уходит под балку (z 0.086, лист 16).",
     "Лопасть 22.1x7.4 генерируется по шагу; реальная геометрия Hobbywing VSC неизвестна.",
     "Направления вращения по листу 16 (вид сверху в висении: передний правый CCW, передний левый CW, задний CCW), в знаках контракта: front_r −1, front_l +1, rear −1. Проверить в Motor Test до первого висения.",
-    "Массы (masses) заполняет тред физики из params/VTOL_rev7_komplektaciya.xlsx."
+    "Массы: 234 строки AVL vtol.mass (ред. 7.2, 16.625 кг, из VTOL_rev7_razvesovka.xlsx; названия строк не переданы, известны только моторы, винты, АКБ и нагрузка) + 0.055 кг ред. 7.4 в x 0.903, подобранные под лист 18 (16.68 кг, ЦТ 794.5 мм).",
+    "Шасси: строки 179–228 vtol.mass, кроме 181–182 (на оси симметрии у x 0.596, считаются неподвижными); убранное положение, выпуск 135°: передние стойки — ось y через (0.610, ±0.75, 0.108), задняя — ось −y через (1.31, 0, 0.04). Что из 211–228 поворачивается со стойками, неизвестно (приняты все). Смещение ЦТ при выпуске по модели −2.5 мм (лист 18: −4 мм).",
+    "С передними винтами поворачиваются строки 1, 2, 4, 5, 168, 169 (мотор, винт, узел перед осью x 0.35); с задним — 3 и 6. Остальное на оси наклона или неподвижно.",
+    "Мотогондолы по iLogic (vtol_r74_kronshtein.vb): тело вращения Ø70 до x 0.470, Ø60 0.545…1.004, конус до 1.034; ось y ±0.750, z 0.1715. Мотор с носком (x 0.225…0.315) — отдельное тело, поворачивается с винтом."
   ]
 }

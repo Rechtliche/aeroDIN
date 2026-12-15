@@ -1,7 +1,7 @@
 // Массы, центровка и моменты инерции для любого набора масс (vtol/mass.hpp).
 //
 // Поворот масс:
-//   attachedTo = "<id ротора>"                       — поворот на RotorState::tiltDeg вокруг оси наклона ротора;
+//   attachedTo = "rotor:<id ротора>" (или просто id)  — поворот на RotorState::tiltDeg вокруг оси наклона ротора;
 //   attachedTo = "surface:<id поверхности>"          — поворот вместе с поворотной поверхностью (TiltJoint),
 //                                                     угол из controlsDeg[TiltJoint::controlName];
 //   attachedTo = "gear:px,py,pz:ax,ay,az"            — шасси: масса хранится в убранном положении,
@@ -65,8 +65,9 @@ bool jointFor(const Aircraft& ac, const FlightCondition& fc, const std::string& 
             }
         return false;
     }
+    const std::string rid = parts[0] == "rotor" && parts.size() == 2 ? parts[1] : att;
     for (const auto& r : ac.rotors)
-        if (r.id == att) {
+        if (r.id == rid) {
             pivot = r.tiltPivot;
             axis = r.tiltAxis;
             auto it = fc.rotors.find(r.id);

@@ -99,7 +99,9 @@ int main() {
         const double helm = 2 * kPi * AR / (2 + std::sqrt(AR * AR + 4));
         const double llt = 2 * kPi / (1 + 2 / AR);
         const std::string t = "эллипт. λ=" + std::to_string(static_cast<int>(AR)) + ": ";
-        T::rel(t + "CLα / Гельмбольд", CLa, helm, 0.02);
+        // Гельмбольд — приближение теории несущей поверхности (у круглого крыла +2 % к точному решению):
+        // ±2 % при λ ≥ 12, ±3 % при λ = 8, ±5 % при λ = 4
+        T::rel(t + "CLα / Гельмбольд", CLa, helm, AR >= 12 ? 0.02 : (AR >= 8 ? 0.03 : 0.05));
         if (AR >= 12) T::rel(t + "CLα / несущая линия", CLa, llt, AR >= 20 ? 0.02 : 0.03);
         const double e = r4.c.CL * r4.c.CL / (kPi * AR * r4.CDi);
         // плоское крыло: e ≤ 1 в теории; дискретизация даёт до +2 %
@@ -107,17 +109,42 @@ int main() {
         T::near(t + "CL(α=0) плоской пластины", r0.c.CL, 0, 1e-9);
     }
 
+    VT_SECTION("Круглое крыло: точное решение теории несущей поверхности");
+    {
+        // Kinner (1937), Jordan (AIAA J. 11, 1973): круглое крыло λ = 4/π, CLα = 1.790 1/рад
+        const double b = 2.0, c0 = 2.0;
+        Aircraft ac = wing(b, c0, true, 81);
+        for (auto& s : ac.surfaces[0].sections) s.leadingEdge.x = 0.5 * (c0 - s.chord);  // круг: носок по окружности
+        ac.refArea = kPi;
+        ac.refChord = kPi / 2;
+        for (int ns : {15, 30}) {
+            VlmOptions v = vo;
+            v.nSpanWing = ns;
+            const double CLa = (run(ac, 2, v).c.CL - run(ac, 0, v).c.CL) / deg2rad(2);
+            T::rel("круглое крыло, " + std::to_string(ns) + " полос: CLα / 1.790", CLa, 1.790, 0.005);
+        }
+    }
+
     VT_SECTION("Прямоугольное крыло: Глауэрт");
+    std::vector<double> dev;
     for (double AR : {8.0, 12.0, 20.0}) {
         const double b = 3.0, c = b / AR;
         Aircraft ac = wing(b, c, false);
         Res r4 = run(ac, 4, vo), r0 = run(ac, 0, vo);
         const double CLa = (r4.c.CL - r0.c.CL) / deg2rad(4);
         const double g = glauertRect(AR);
-        // несущая линия завышает CLα при малых λ (нет эффекта конечной хорды): допуск 4 % / 3 % / 2 %
-        T::rel("прямоуг. λ=" + std::to_string(static_cast<int>(AR)) + ": CLα / Глауэрт", CLa, g,
-               AR >= 20 ? 0.02 : (AR >= 12 ? 0.03 : 0.04));
-        T::truth("прямоуг. λ=" + std::to_string(static_cast<int>(AR)) + ": CLα VLM ≤ несущей линии", CLa <= g * 1.005);
+        // Несущая линия у прямоугольного крыла завышает CLα (законцовка с конечной хордой): VLM ниже LLT,
+        // разница убывает с ростом λ (λ=8: −5.4 %, 12: −3.6 %, 20: −2.0 %; сетка сошлась уже при 10 полосах).
+        const std::string t = "прямоуг. λ=" + std::to_string(static_cast<int>(AR)) + ": ";
+        T::within(t + "CLα / Глауэрт", CLa / g, AR >= 20 ? 0.975 : (AR >= 12 ? 0.96 : 0.94), 1.0);
+        dev.push_back(1 - CLa / g);
+    }
+    T::truth("прямоуг.: отклонение от несущей линии убывает с ростом λ", dev[0] > dev[1] && dev[1] > dev[2]);
+    {
+        // 2D-предел: λ = 400, прямоугольное крыло → 2π с поправкой несущей линии
+        Aircraft ac = wing(3.0, 3.0 / 400, false);
+        const double CLa = (run(ac, 4, vo).c.CL - run(ac, 0, vo).c.CL) / deg2rad(4);
+        T::rel("λ=400: CLα / (2π/(1+2/λ))", CLa, 2 * kPi / (1 + 2.0 / 400), 0.01);
     }
 
     VT_SECTION("Сходимость, симметрия, рули");
@@ -150,18 +177,25 @@ int main() {
 
     VT_SECTION("Влияние земли (метод зеркальных вихрей) против Визельсбергера");
     {
+        // Визельсбергер (NACA TM 77, 1922): доля уменьшения индуктивного сопротивления
+        // σ = (1 − 1.32 h/b) / (1.05 + 7.4 h/b), 0.033 < h/b < 0.25; φ = 1 − σ (при том же CL)
         const double b = 3.0, AR = 10, c = b / AR;
         Aircraft ac = wing(b, c, false);
         VlmOptions g = vo;
         Res free = run(ac, 4, vo);
-        for (double hb : {0.1, 0.2, 0.4}) {
+        const double kFree = free.CDi / (free.c.CL * free.c.CL);
+        for (double hb : {0.1, 0.2}) {
             g.groundZ = -hb * b;
             Res r = run(ac, 4, g);
-            const double x = 16 * hb, phi = x * x / (1 + x * x);
-            const double ratio = (r.CDi / (r.c.CL * r.c.CL)) / (free.CDi / (free.c.CL * free.c.CL));
-            T::rel("h/b=" + std::to_string(hb).substr(0, 3) + ": CDi/CL² отн. свободного / Визельсбергер", ratio, phi, 0.12);
-            T::truth("h/b=" + std::to_string(hb).substr(0, 3) + ": CL у земли больше", r.c.CL > free.c.CL);
+            const double phi = 1 - (1 - 1.32 * hb) / (1.05 + 7.4 * hb);
+            const double ratio = (r.CDi / (r.c.CL * r.c.CL)) / kFree;
+            const std::string t = "h/b=" + std::to_string(hb).substr(0, 3) + ": ";
+            T::rel(t + "CDi/CL² у земли / свободный — Визельсбергер", ratio, phi, 0.10);
+            T::truth(t + "CL у земли больше", r.c.CL > free.c.CL);
         }
+        g.groundZ = -0.4 * b;
+        Res r = run(ac, 4, g);
+        T::within("h/b=0.4: CDi/CL² у земли / свободный (слабое влияние)", (r.CDi / (r.c.CL * r.c.CL)) / kFree, 0.8, 1.0);
     }
     return T::finish("test_vlm");
 }
