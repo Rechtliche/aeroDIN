@@ -1,6 +1,9 @@
 // Проверяет, что контракт компилируется и что фиктивный решатель встаёт в реестр.
-#include <cassert>
 #include <cstdio>
+#include <cstdlib>
+
+// Проверка, которая работает и в Release (assert там отключён).
+#define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); std::exit(1); } } while (0)
 #include <map>
 
 #include "vtol/engine.hpp"
@@ -47,13 +50,13 @@ int main() {
     reg.add({"dummy", "Тест", "2πα", vtol::CapSurface3D, "0", {}},
             [] { return std::make_unique<DummySolver>(); });
     auto s = reg.create("dummy");
-    assert(s);
+    CHECK(s);
     vtol::Aircraft ac; ac.refArea = 0.95; ac.refPoint = {0.7945, 0, 0.132};
     vtol::FlightCondition fc; fc.airspeed = 20; fc.alphaDeg = 4;
     vtol::PointResult r = s->solvePoint(ac, fc, {}, {});
-    assert(r.status == vtol::Status::Ok && r.coeffs.CL > 0.4 && r.coeffs.CL < 0.5);
+    CHECK(r.status == vtol::Status::Ok && r.coeffs.CL > 0.4 && r.coeffs.CL < 0.5);
     vtol::Wrench w = vtol::moveTo(r.total, {0, 0, 0});
-    assert(w.moment.norm() > 0);
+    CHECK(w.moment.norm() > 0);
     std::printf("contract v%d.%d ok, CL=%.3f\n", vtol::kContractVersionMajor,
                 vtol::kContractVersionMinor, r.coeffs.CL);
     return 0;
