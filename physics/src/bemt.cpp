@@ -102,10 +102,12 @@ BemtResult solveBemt(const BladeGeom& b, double omega, const DiskInflow& in, int
                     const double ct = cl * std::sin(ph) + cd * std::cos(ph);
                     const double tt = b.B * q * c * cn, ff = b.B * q * c * ct;
                     t += tt; ft += ff;
-                    mx += tt * r * std::sin(psi);
-                    my += -tt * r * std::cos(psi);
-                    h += ff * std::sin(psi);
-                    y += -ff * std::cos(psi);
+                    if (nPsi > 1) {  // осевой поток (nPsi = 1): нагрузка осесимметрична, H = Y = 0, моментов на втулке нет
+                        mx += tt * r * std::sin(psi);
+                        my += -tt * r * std::cos(psi);
+                        h += ff * std::sin(psi);
+                        y += -ff * std::cos(psi);
+                    }
                     phiMean += ph; aMean += al; reMean += re;
                 }
                 t /= nPsi; ft /= nPsi; mx /= nPsi; my /= nPsi; h /= nPsi; y /= nPsi;

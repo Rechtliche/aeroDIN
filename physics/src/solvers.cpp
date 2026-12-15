@@ -13,6 +13,8 @@
 #include "vtol/physics/wing_geometry.hpp"
 #include "vtol/solver.hpp"
 
+#include "contract_init.hpp"
+
 namespace vtol::physics {
 
 namespace {
@@ -30,22 +32,24 @@ std::map<std::string, double> thresholdsFrom(const std::map<std::string, std::st
 
 void fail(PointResult& pr, Status st, const std::string& text) {
     pr.status = st;
-    pr.messages.push_back({Message::Level::Error, text});
+    pr.messages.push_back(makeMessage(Message::Level::Error, text));
 }
 
 // ---------------------------------------------------------------------------------------------
 class Panel2DSolver final : public ISolver {
 public:
     const SolverInfo& info() const override {
-        static const SolverInfo i{
+        static const SolverInfo i = makeInfo(
             "panel2d", "Профиль 2D (панели + пограничный слой)",
             "Kuethe–Chow, линейные вихри; Твейтс, e^N (Drela–Giles), Хед; вдув δ*; срыв по Кирхгофу", CapAirfoil2D | CapViscous, kVersion,
-            {{"surface", "Поверхность", "", "id поверхности, профиль сечения section"},
-             {"section", "Сечение", "0", "индекс сечения"},
-             {"airfoil", "Профиль", "", "имя NACA вместо поверхности"},
-             {"Re", "Re", "", "пусто — по скорости и хорде"},
-             {"nCrit", "nCrit", "9", "критический N перехода"},
-             {"viscous", "Вязкость", "1", "0 — невязкий расчёт"}}};
+            std::vector<SolverInfo::Option>{makeOption("surface", "Поверхность", "", "id поверхности, профиль сечения section"),
+             makeOption("section", "Сечение", "0", "индекс сечения"),
+             makeOption("airfoil", "Профиль", "", "имя NACA вместо поверхности"),
+             makeOption("Re", "Re", "", "пусто — по скорости и хорде"),
+             makeOption("Mach", "Mach", "", "пусто — по скорости и скорости звука"),
+             makeOption("nCrit", "nCrit", "9", "критический N перехода"),
+             makeOption("viscous", "Вязкость", "1", "0 — невязкий расчёт"),
+             makeOption("panels", "Панелей", "160", "160 — поляры; 400 и больше — точное Cp у носка")});
         return i;
     }
     PointResult solvePoint(const Aircraft& ac, const FlightCondition& fc, const std::map<std::string, std::string>& o,
@@ -74,7 +78,7 @@ public:
             Airfoil2DPoint r = pa.solve(deg2rad(fc.alphaDeg), vo);
             Polar p;
             p.airfoil = af.name; p.Re = vo.Re; p.Mach = vo.Mach; p.nCrit = vo.nCrit;
-            p.points.push_back({fc.alphaDeg, r.cl, r.cd, r.cm, r.xtrTop, r.xtrBot});
+            p.points.push_back(makePolarPoint(fc.alphaDeg, r.cl, r.cd, r.cm, r.xtrTop, r.xtrBot));
             p.cpX = r.x; p.cp = r.cp;
             pr.polars.push_back(p);
             pr.coeffs.CL = r.cl; pr.coeffs.CD = r.cd; pr.coeffs.Cm = r.cm; pr.coeffs.CDp = r.cd;
@@ -91,7 +95,7 @@ public:
             for (int i = 0; i + 1 < static_cast<int>(r.x.size()); ++i) fm.cells.push_back({i, i + 1});
             fm.pointScalars["Cp"] = r.cp;
             pr.fields.push_back(fm);
-            if (!r.converged) { pr.status = Status::NotConverged; pr.messages.push_back({Message::Level::Warning, "пограничный слой: нет точки торможения"}); }
+            if (!r.converged) { pr.status = Status::NotConverged; pr.messages.push_back(makeMessage(Message::Level::Warning, "пограничный слой: нет точки торможения")); }
         } catch (const std::exception& e) {
             fail(pr, Status::Error, std::string("panel2d: ") + e.what());
         }
@@ -107,37 +111,39 @@ public:
     const SolverInfo& info() const override { return infoFor(id_); }
     static const SolverInfo& infoFor(const std::string& id) {
         static const std::vector<SolverInfo::Option> common{
-            {"viscous", "Вязкая поправка", "1", "Cl/Cd/Cm полос по вязким полярам (срыв, профильное сопротивление)"},
-            {"bodies", "Тела", "1", "фюзеляж и гондолы по теории тонкого тела"},
-            {"nSpanWing", "Панелей по размаху (крыло)", "30", ""},
-            {"nSpanOther", "Панелей по размаху (прочие)", "16", ""},
-            {"nChord", "Панелей по хорде", "8", ""},
-            {"derivatives", "Производные устойчивости", "0", "1 — производные, нейтральная точка, запас"},
-            {"modes", "Моды движения", "0", "1 — собственные значения (нужны массы)"},
-            {"ref", "Точка моментов", "ref", "ref — Aircraft::refPoint, cg — ЦТ по массам"},
-            {"dragAreaExtra_m2", "Доп. сопротивление D/q", "0", "м²: шасси, антенны"},
-            {"groundEffect", "Влияние земли", "1", "если задана высота над землёй"}};
-        static const SolverInfo vlm{"vlm", "Вихревая решётка (VLM)",
+            makeOption("viscous", "Вязкая поправка", "1", "Cl/Cd/Cm полос по вязким полярам (срыв, профильное сопротивление)"),
+            makeOption("bodies", "Тела", "1", "фюзеляж и гондолы по теории тонкого тела"),
+            makeOption("nSpanWing", "Панелей по размаху (крыло)", "30", ""),
+            makeOption("nSpanOther", "Панелей по размаху (прочие)", "16", ""),
+            makeOption("nChord", "Панелей по хорде", "8", ""),
+            makeOption("derivatives", "Производные устойчивости", "0", "1 — производные, нейтральная точка, запас"),
+            makeOption("modes", "Моды движения", "0", "1 — собственные значения (нужны массы)"),
+            makeOption("ref", "Точка моментов", "ref", "ref — Aircraft::refPoint, cg — ЦТ по массам"),
+            makeOption("dragAreaExtra_m2", "Доп. сопротивление D/q", "0", "м²: шасси, антенны"),
+            makeOption("groundEffect", "Влияние земли", "1", "если задана высота над землёй"),
+            makeOption("fields", "Поля для 3D", "1", "0 — без сеток Cp и следа (быстрее)"),
+            makeOption("vortexCore", "Ядро вихря", "0.05", "радиус ядра в долях хорды: влияние на другие поверхности и тела")};
+        static const SolverInfo vlm = makeInfo("vlm", "Вихревая решётка (VLM)",
                                     "подковы, Треффц, тела — тонкое тело, вязкая поправка α-коррекцией по полярам",
                                     CapSurface3D | CapBody | CapViscous | CapDerivatives | CapGroundEffect | CapFieldOutput | CapLoads,
-                                    kVersion, common};
-        static const SolverInfo llt{"llt", "Несущая линия (Вайсингер)", "VLM с одной панелью по хорде + вязкая поправка",
-                                    CapSurface3D | CapViscous | CapDerivatives | CapGroundEffect | CapLoads, kVersion, common};
-        static const SolverInfo bemt{"bemt", "Винты (BEMT)",
+                                    kVersion, common);
+        static const SolverInfo llt = makeInfo("llt", "Несущая линия (Вайсингер)", "VLM с одной панелью по хорде + вязкая поправка",
+                                    CapSurface3D | CapViscous | CapDerivatives | CapGroundEffect | CapLoads, kVersion, common);
+        static const SolverInfo bemt = makeInfo("bemt", "Винты (BEMT)",
                                      "кольцевая теория импульсов + элемент лопасти, косой обдув, Прандтль, закрутка",
                                      CapRotor | CapViscous | CapGroundEffect, kVersion,
-                                     {{"nPsi", "Точек по азимуту", "24", ""},
-                                      {"driveEfficiency", "КПД мотор+регулятор", "0.75", "P_эл = P_вал/η"}}};
+                                     std::vector<SolverInfo::Option>{makeOption("nPsi", "Точек по азимуту", "24", ""),
+                                      makeOption("driveEfficiency", "КПД мотор+регулятор", "0.75", "P_эл = P_вал/η")});
         static std::vector<SolverInfo::Option> cpl = [] {
             auto v = common;
-            v.push_back({"slipstream", "Обдув струями", "1", "струи винтов на поверхностях и телах"});
-            v.push_back({"nPsi", "Точек по азимуту", "24", ""});
+            v.push_back(makeOption("slipstream", "Обдув струями", "1", "струи винтов на поверхностях и телах"));
+            v.push_back(makeOption("nPsi", "Точек по азимуту", "24", ""));
             return v;
         }();
-        static const SolverInfo coupled{"coupled", "Винт + крыло", "BEMT + VLM, струи винтов в набегающем потоке, взаимное влияние роторов",
+        static const SolverInfo coupled = makeInfo("coupled", "Винт + крыло", "BEMT + VLM, струи винтов в набегающем потоке, взаимное влияние роторов",
                                         CapSurface3D | CapRotor | CapBody | CapInteraction | CapViscous | CapDerivatives |
                                             CapGroundEffect | CapFieldOutput | CapLoads,
-                                        kVersion, cpl};
+                                        kVersion, cpl);
         if (id == "llt") return llt;
         if (id == "bemt") return bemt;
         if (id == "coupled") return coupled;
@@ -185,7 +191,7 @@ public:
                             pr.scalars["mode_" + m.name + "_t2"] = m.timeToDoubleOrHalf;
                         }
                 } else if (wantModes) {
-                    pr.messages.push_back({Message::Level::Warning, "моды: нет aircraft.masses"});
+                    pr.messages.push_back(makeMessage(Message::Level::Warning, "моды: нет aircraft.masses"));
                 }
                 stabilityFindings(d, modes.ok ? &modes : nullptr, cg.x, cref, th, pr.findings);
             }
@@ -222,9 +228,9 @@ private:
         pr.scalars["hover_T_over_W_max"] = ratio;
         const double lim = th.count("hover_thrust_margin_low") ? th.at("hover_thrust_margin_low") : 1.3;
         if (ratio < lim)
-            pr.findings.push_back({DesignFinding::Severity::Warning, "hover_thrust_margin_low", "hover",
+            pr.findings.push_back(makeFinding(DesignFinding::Severity::Warning, "hover_thrust_margin_low", "hover",
                                    "Малый запас тяги в висении (все роторы на максимальных оборотах)", "aircraft", ratio, lim, "",
-                                   "винты большего диаметра или шага, моторы с большим Kv или напряжением, снизить массу"});
+                                   "винты большего диаметра или шага, моторы с большим Kv или напряжением, снизить массу"));
     }
     std::string id_;
 };
@@ -233,18 +239,18 @@ private:
 class TrimSolver final : public ISolver {
 public:
     const SolverInfo& info() const override {
-        static const SolverInfo i{
+        static const SolverInfo i = makeInfo(
             "trim", "Балансировка (любой режим)",
             "Гаусс–Ньютон минимальной нормы: α, рули, обороты роторов; BEMT + VLM + струи; отказ мотора; коридор перехода",
             CapTrim | CapRotor | CapSurface3D | CapInteraction | CapViscous, kVersion,
-            {{"full6", "Все 6 уравнений", "0", "1 — с боковыми (несимметричные схемы, отказ)"},
-             {"oei", "Отказ мотора", "0", "1 — проверить баланс при отказе каждого ротора"},
-             {"corridor", "Коридор перехода", "0", "1 — перебрать наклон роторов при этой скорости"},
-             {"mass", "Масса, кг", "", "если в проекте нет масс"},
-             {"freeControls", "Свободные рули", "", "через запятую; пусто — все"},
-             {"nSpanWing", "Панелей по размаху (крыло)", "16", ""},
-             {"nChord", "Панелей по хорде", "4", ""},
-             {"nPsi", "Точек по азимуту", "12", ""}}};
+            std::vector<SolverInfo::Option>{makeOption("full6", "Все 6 уравнений", "0", "1 — с боковыми (несимметричные схемы, отказ)"),
+             makeOption("oei", "Отказ мотора", "0", "1 — проверить баланс при отказе каждого ротора"),
+             makeOption("corridor", "Коридор перехода", "0", "1 — перебрать наклон роторов при этой скорости"),
+             makeOption("mass", "Масса, кг", "", "если в проекте нет масс"),
+             makeOption("freeControls", "Свободные рули", "", "через запятую; пусто — все"),
+             makeOption("nSpanWing", "Панелей по размаху (крыло)", "16", ""),
+             makeOption("nChord", "Панелей по хорде", "4", ""),
+             makeOption("nPsi", "Точек по азимуту", "12", "")});
         return i;
     }
     PointResult solvePoint(const Aircraft& ac, const FlightCondition& fc, const std::map<std::string, std::string>& o,
@@ -275,16 +281,21 @@ public:
             pr.scalars["trim_converged"] = tr.converged;
             pr.scalars["trim_feasible"] = tr.feasible;
             pr.scalars["trim_alpha_deg"] = tr.alphaDeg;
+            {
+                static const char* rn[6] = {"trim_residual_Fx_N", "trim_residual_Fz_N", "trim_residual_My_Nm",
+                                            "trim_residual_Fy_N", "trim_residual_Mx_Nm", "trim_residual_Mz_Nm"};
+                for (std::size_t i = 0; i < tr.residual.size() && i < 6; ++i) pr.scalars[rn[i]] = tr.residual[i];
+            }
             pr.scalars["mass_kg"] = tr.mass.mass;
             pr.scalars["cg_x_m"] = tr.mass.cg.x;
             for (auto& [k, v] : tr.controlsDeg) pr.scalars["trim_" + k + "_deg"] = v;
             for (auto& [k, v] : tr.rpm) pr.scalars["trim_rpm_" + k] = v;
-            if (!tr.note.empty()) pr.messages.push_back({Message::Level::Info, tr.note});
+            if (!tr.note.empty()) pr.messages.push_back(makeMessage(Message::Level::Info, tr.note));
             if (!tr.converged) pr.status = Status::NotConverged;
             if (!tr.feasible)
-                pr.findings.push_back({DesignFinding::Severity::Info, "trim_infeasible", "performance",
+                pr.findings.push_back(makeFinding(DesignFinding::Severity::Info, "trim_infeasible", "performance",
                                        "В этой точке нет балансировки в пределах органов управления и оборотов",
-                                       "case:" + fc.label, 0, 0, "", "изменить наклон роторов, скорость или центровку"});
+                                       "case:" + fc.label, 0, 0, "", "изменить наклон роторов, скорость или центровку"));
             if (sink.isCancelled()) { pr.status = Status::Cancelled; return pr; }
             if (optNum(o, "oei", 0) != 0) oeiCheck(ac, fc, eo, to, pr, sink);
             if (optNum(o, "corridor", 0) != 0) corridorCheck(ac, fc, eo, to, pr, sink);
@@ -305,9 +316,9 @@ private:
             TrimResult t = trimAircraft(ac, f, eo, to);
             pr.scalars["oei_" + r.id + "_feasible"] = t.feasible;
             if (!t.feasible)
-                pr.findings.push_back({DesignFinding::Severity::Critical, "oei_uncontrollable", "control",
+                pr.findings.push_back(makeFinding(DesignFinding::Severity::Critical, "oei_uncontrollable", "control",
                                        "При отказе ротора " + r.id + " нет баланса сил и моментов", "rotor:" + r.id, 0, 0, "",
-                                       "запас тяги и момента рыскания/крена на остальных роторах, векторное управление"});
+                                       "запас тяги и момента рыскания/крена на остальных роторах, векторное управление"));
         }
     }
     static void corridorCheck(const Aircraft& ac, const FlightCondition& fc, const EvalOptions& eo, const TrimOptions& to,
@@ -342,9 +353,9 @@ private:
             pr.scalars["corridor_best_power_W"] = bestPower;
         }
         if (ok == 0)
-            pr.findings.push_back({DesignFinding::Severity::Critical, "transition_corridor_gap", "performance",
+            pr.findings.push_back(makeFinding(DesignFinding::Severity::Critical, "transition_corridor_gap", "performance",
                                    "При этой скорости нет наклона роторов, при котором есть баланс", "case:" + fc.label,
-                                   fc.airspeed, 0, "м/с", "увеличить тягу/наклон, площадь крыла или изменить график наклона"});
+                                   fc.airspeed, 0, "м/с", "увеличить тягу/наклон, площадь крыла или изменить график наклона"));
     }
 };
 

@@ -6,6 +6,8 @@
 #include <cmath>
 #include <sstream>
 
+#include "contract_init.hpp"
+
 namespace vtol::physics {
 
 namespace {
@@ -581,12 +583,12 @@ Polar AirfoilAnalyzer::polar(const Airfoil& af, double Re, double Mach, double a
             if (sink.isCancelled()) break;
             double a = a0 + i * step;
             Airfoil2DPoint r = pa.solve(deg2rad(a), o);
-            p.points.push_back({a, r.cl, r.cd, r.cm, r.xtrTop, r.xtrBot});
+            p.points.push_back(makePolarPoint(a, r.cl, r.cd, r.cm, r.xtrTop, r.xtrBot));
             if (std::abs(a) < 1e-9 || (i == n / 2 && p.cp.empty())) { p.cpX = r.x; p.cp = r.cp; }
             sink.report(double(i + 1) / n, "поляра " + af.name);
         }
     } catch (const std::exception& e) {
-        if (sink.log) sink.log({Message::Level::Error, e.what()});
+        if (sink.log) sink.log(makeMessage(Message::Level::Error, e.what()));
     }
     return p;
 }

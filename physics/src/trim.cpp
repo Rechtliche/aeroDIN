@@ -169,16 +169,18 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
             if (nn < rn) { x = xn; r = rnv; rn = nn; improved = true; break; }
             step *= 0.5;
         }
-        bool ok = std::abs(r[0]) * W < to.tolForce && std::abs(r[1]) * W < to.tolForce &&
-                  std::abs(r[2]) * W * cref < to.tolMoment;
-        if (to.full6) ok = ok && std::abs(r[3]) * W < to.tolForce && std::abs(r[4]) * W * cref < to.tolMoment &&
-                           std::abs(r[5]) * W * cref < to.tolMoment;
+        // допуск: абсолютный из опций, но не больше 0.2 % веса (лёгкий аппарат: тяга ~ 5 % веса, иначе
+        // невязка по продольной силе сравнима с сопротивлением)
+        const double tf = std::min(to.tolForce, 2e-3 * W), tm = std::min(to.tolMoment, 2e-3 * W * cref);
+        bool ok = std::abs(r[0]) * W < tf && std::abs(r[1]) * W < tf && std::abs(r[2]) * W * cref < tm;
+        if (to.full6) ok = ok && std::abs(r[3]) * W < tf && std::abs(r[4]) * W * cref < tm && std::abs(r[5]) * W * cref < tm;
         if (ok) { tr.converged = true; break; }
         if (!improved) { tr.note = "балансировка остановилась: нет улучшения (ограничения органов управления?)"; break; }
     }
     residual(x, &tr.eval);
     tr.residual = r;
-    for (auto& v : tr.residual) v *= W;
+    // в размерных единицах: силы, Н (0 Fx, 1 Fz, 3 Fy); моменты, Н·м (2 My, 4 Mx, 5 Mz)
+    for (std::size_t i = 0; i < tr.residual.size(); ++i) tr.residual[i] *= (i == 2 || i >= 4) ? W * cref : W;
     tr.alphaDeg = rad2deg(x[0]);
     bool atBound = false;
     for (std::size_t j = 0; j < nv; ++j) {

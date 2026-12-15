@@ -34,17 +34,14 @@ struct PolarDBOptions {
     double alphaFromDeg = -16, alphaToDeg = 26, stepDeg = 1;
 };
 
-// Внешняя поляра (XFOIL, продувка, справочник) для одного Re. Если для профиля заданы внешние
-// поляры, база берёт их вместо расчёта airfoil2d в их диапазоне углов (интерполяция по log Re
-// между ними, вне диапазона Re — ближайшая), дальше та же экстраполяция до ±180°.
-struct MeasuredPolar {
-    std::string airfoil;   // имя профиля, как в Airfoil::name
-    double Re = 0;
-    std::vector<double> alphaDeg, cl, cd, cm;
-    std::string source;    // "XFOIL 6.99, nCrit 9", "NACA TR 824" — для отчёта
-};
-// Разбор файла поляры XFOIL (PACC). Бросает std::runtime_error, если нет строки Re или точек.
-MeasuredPolar parseXfoilPolar(const std::string& text, const std::string& airfoilName);
+// Внешние поляры профиля (контракт v0.5: Airfoil::polars, строки alpha_deg, cl, cd, cm). Если они заданы,
+// база берёт их вместо расчёта airfoil2d в их диапазоне углов: интерполяция по log Re между соседними,
+// вне диапазона Re — ближайшая; дальше та же экстраполяция до ±180°.
+// Разбор файла поляры XFOIL (PACC) в MeasuredPolar (Re, nCrit, Mach, rows). Бросает std::runtime_error,
+// если нет строки Re или точек. Ядро читает файлы само; функция — для тестов и утилит.
+MeasuredPolar parseXfoilPolar(const std::string& text);
+// Описание источника поляры для сообщений: "NACA 4412: внешняя поляра XFOIL 6.99, Re 1.0e6" или пусто.
+std::string polarSourceNote(const Airfoil& af, double Re);
 
 class PolarDB {
 public:
@@ -56,20 +53,15 @@ public:
     void setOptions(const PolarDBOptions& o);
     PolarDBOptions options() const;
     void clear();
-    // Внешние поляры: добавление сбрасывает кэш этого профиля.
-    void addMeasured(const MeasuredPolar& p);
-    void clearMeasured();
-    bool hasMeasured(const std::string& airfoilName) const;
 
 private:
     std::shared_ptr<const Polar360> build(const Airfoil& af, double Re) const;
     mutable std::mutex m_;
     std::map<std::string, std::shared_ptr<const Polar360>> cache_;
-    std::map<std::string, std::vector<MeasuredPolar>> measured_;  // по имени профиля, по возрастанию Re
     PolarDBOptions opt_;
 };
 
-// Ключ профиля (имя + хэш координат).
+// Ключ профиля (имя + хэш координат и внешних поляр).
 std::string airfoilKey(const Airfoil& af);
 
 }  // namespace vtol::physics

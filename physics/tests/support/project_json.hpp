@@ -242,7 +242,15 @@ inline Aircraft aircraftFromJson(const Json& root) {
         bd.mirrorY = b.has("mirrorY") && b["mirrorY"].b;
         bd.meshFile = b["meshFile"].str();
         for (const auto& st : b["stations"].a)
-            bd.stations.push_back({st["x"].num(), st["halfWidth"].num(), st["zTop"].num(), st["zBottom"].num(), st["chamfer"].num(0)});
+            {
+                BodyStation b;
+                b.x = st["x"].num();
+                b.halfWidth = st["halfWidth"].num();
+                b.zTop = st["zTop"].num();
+                b.zBottom = st["zBottom"].num();
+                b.chamfer = st["chamfer"].num(0);
+                bd.stations.push_back(b);
+            }
         ac.bodies.push_back(bd);
     }
     for (const auto& r : j["rotors"].a) {
@@ -265,14 +273,38 @@ inline Aircraft aircraftFromJson(const Json& root) {
         ro.pitchInch = r["pitchInch"].num(0);
         ro.motorId = r["motorId"].str();
         for (const auto& bs : r["blade"].a)
-            ro.blade.push_back({bs["rR"].num(), bs["chordR"].num(), bs["twistDeg"].num(), bs["airfoil"].str()});
+            {
+                BladeStation b;
+                b.rR = bs["rR"].num();
+                b.chordR = bs["chordR"].num();
+                b.twistDeg = bs["twistDeg"].num();
+                b.airfoil = bs["airfoil"].str();
+                ro.blade.push_back(b);
+            }
         ac.rotors.push_back(ro);
     }
     for (const auto& m : j["motors"].a)
-        ac.motors.push_back({m["id"].str(), m["kv"].num(), m["r0"].num(), m["i0"].num(), m["maxCurrent"].num(), m["mass"].num()});
+    {
+        Motor mo;
+        mo.id = m["id"].str();
+        mo.kv = m["kv"].num();
+        mo.r0 = m["r0"].num();
+        mo.i0 = m["i0"].num();
+        mo.maxCurrent = m["maxCurrent"].num();
+        mo.mass = m["mass"].num();
+        ac.motors.push_back(mo);
+    }
     for (const auto& b : j["batteries"].a)
-        ac.batteries.push_back({b["id"].str(), b["nominalVoltage"].num(), b["maxVoltage"].num(), b["minVoltage"].num(),
-                                b["energyWh"].num(), b["internalResistance"].num()});
+    {
+        Battery ba;
+        ba.id = b["id"].str();
+        ba.nominalVoltage = b["nominalVoltage"].num();
+        ba.maxVoltage = b["maxVoltage"].num();
+        ba.minVoltage = b["minVoltage"].num();
+        ba.energyWh = b["energyWh"].num();
+        ba.internalResistance = b["internalResistance"].num();
+        ac.batteries.push_back(ba);
+    }
     for (const auto& m : j["masses"].a) {
         MassItem mi;
         mi.name = m["name"].str();

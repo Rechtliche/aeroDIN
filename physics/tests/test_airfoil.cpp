@@ -69,8 +69,10 @@ struct Joukowski {
     }
 };
 
-// Возвращает max |ΔCp| / допуск; допуск max(0.02, 3 % |Cp|), без 5 % хорды у ЗК и 0.5 % у носка
-double joukowskiCase(double eps, double delta, double alphaDeg, int nPan, bool report) {
+// worst: max |ΔCp| / допуск; допуск max(0.02, 3 % |Cp|), без 5 % хорды у ЗК и 0.5 % у носка.
+// peak: |Cp_min(панели) − Cp_min(точно)| — ошибка пика разрежения у носка (без отбора точек).
+struct JoukErr { double worst = 0, peak = 0; };
+JoukErr joukowskiCase(double eps, double delta, double alphaDeg, int nPan, bool report) {
     Joukowski J(eps, delta);
     // плотный точный контур → перестроение, как для контура из файла пользователя
     std::vector<Pt2> pts = repanelAirfoil(J.selig(4000), nPan);
@@ -108,16 +110,28 @@ double joukowskiCase(double eps, double delta, double alphaDeg, int nPan, bool r
     std::snprintf(nm, sizeof nm, "Жуковский eps=%.2f δ=%.2f α=%g°, %d пан.: max|ΔCp|/допуск (x=%.3f, ΔCp=%+.3f)", eps,
                   delta, alphaDeg, nPan, worstX, worstCp);
     if (report && nPan >= 400) T::within(nm, worst, 0.0, 1.0);
-    return worst;
+    double cpMinNum = 1e9, cpMinEx = 1e9;
+    for (double c : r.cp) cpMinNum = std::min(cpMinNum, c);
+    for (double t : th) cpMinEx = std::min(cpMinEx, J.cpExact(t, al));
+    JoukErr out;
+    out.worst = worst;
+    out.peak = std::abs(cpMinNum - cpMinEx);
+    return out;
 }
 
 void joukowski(double eps, double delta, double alphaDeg) {
     // сходимость по сетке: ошибка Cp у носка уменьшается при сгущении, CL в допуске уже при 160 панелях
-    const double e160 = joukowskiCase(eps, delta, alphaDeg, 160, true);  // CL; Cp у носка при 160 пан. ~±10 %
-    const double e400 = joukowskiCase(eps, delta, alphaDeg, 400, true);
-    char nm[160];
-    std::snprintf(nm, sizeof nm, "Жуковский eps=%.2f δ=%.2f α=%g°: ошибка Cp 400 пан. < 160 пан.", eps, delta, alphaDeg);
-    T::truth(nm, e400 < e160 || e400 < 0.5);
+    const JoukErr e160 = joukowskiCase(eps, delta, alphaDeg, 160, true);  // CL; Cp у носка при 160 пан. ~±10 %
+    const JoukErr e400 = joukowskiCase(eps, delta, alphaDeg, 400, true);
+    const JoukErr e800 = joukowskiCase(eps, delta, alphaDeg, 800, true);
+    char nm[200];
+    std::snprintf(nm, sizeof nm, "Жуковский eps=%.2f δ=%.2f α=%g°: ошибка пика Cp 160→400→800 пан. %.4f→%.4f→%.4f убывает",
+                  eps, delta, alphaDeg, e160.peak, e400.peak, e800.peak);
+    // убывание; если ошибка уже на уровне 1e-3 (точность отсчёта пика), дальнейшее убывание не требуется
+    T::truth(nm, (e400.peak < e160.peak || e160.peak < 1e-3) && (e800.peak < e400.peak || e400.peak < 1e-3));
+    std::snprintf(nm, sizeof nm, "Жуковский eps=%.2f δ=%.2f α=%g°, 800 пан.: max|ΔCp|/допуск ≤ 400 пан. + 0.05", eps, delta,
+                  alphaDeg);
+    T::truth(nm, e800.worst <= e400.worst + 0.05);
 }
 
 // Тонкий профиль: интегралы по средней линии NACA mpxx (независимо от кода airfoil2d)
@@ -143,10 +157,9 @@ void thinAirfoil(const std::string& name, double m, double p) {
 
 struct Pol { std::map<int, std::array<double, 3>> pts; };
 Pol readPol(const std::string& file) {
-    MeasuredPolar m = parseXfoilPolar(T::readFile(file), "x");
+    MeasuredPolar m = parseXfoilPolar(T::readFile(file));
     Pol p;
-    for (std::size_t i = 0; i < m.alphaDeg.size(); ++i)
-        p.pts[static_cast<int>(std::lround(m.alphaDeg[i]))] = {m.cl[i], m.cd[i], m.cm[i]};
+    for (const auto& r : m.rows) p.pts[static_cast<int>(std::lround(r[0]))] = {r[1], r[2], r[3]};
     return p;
 }
 
@@ -214,20 +227,40 @@ int main() {
         VT_SECTION("Внешние поляры в базе");
         {
             PolarDB& db = PolarDB::instance();
-            MeasuredPolar m = parseXfoilPolar(T::readFile(std::string(VTOL_PHYSICS_REF_DIR) + "/xfoil/naca4412_1e6.pol"),
-                                              "NACA 4412");
-            T::near("разбор .pol: Re", m.Re, 1e6, 1);
-            db.addMeasured(m);
+            const std::string dir = std::string(VTOL_PHYSICS_REF_DIR) + "/xfoil/";
+            MeasuredPolar m1 = parseXfoilPolar(T::readFile(dir + "naca4412_1e6.pol"));
+            MeasuredPolar m4 = parseXfoilPolar(T::readFile(dir + "naca4412_4e5.pol"));
+            T::near("разбор .pol: Re", m1.Re, 1e6, 1);
+            T::near("разбор .pol: nCrit", m1.nCrit, 9, 1e-9);
+            T::truth("разбор .pol: источник XFOIL 6.99", m1.source == "XFOIL 6.99");
+            T::truth("разбор .pol: строки по возрастанию α", std::is_sorted(m1.rows.begin(), m1.rows.end(),
+                     [](const auto& x, const auto& y) { return x[0] < y[0]; }));
+            auto rowAt = [](const MeasuredPolar& m, double a) {
+                for (const auto& r : m.rows) if (std::abs(r[0] - a) < 1e-6) return r;
+                throw std::runtime_error("нет строки α");
+            };
             Airfoil af; af.name = "NACA 4412";
+            af.polars.push_back(m1);
             double cl, cd, cm;
             db.eval(af, 1.6e6, 0, deg2rad(5), cl, cd, cm);  // выше единственного Re — берётся он же
-            T::near("база с внешней полярой: Cl(5°) = XFOIL", cl, 1.0203, 1e-4);
-            T::near("база с внешней полярой: Cd(5°) = XFOIL", cd, 0.00778, 1e-6);
+            T::near("одна поляра: Cl(5°) = XFOIL", cl, rowAt(m1, 5)[1], 1e-4);
+            T::near("одна поляра: Cd(5°) = XFOIL", cd, rowAt(m1, 5)[2], 1e-6);
             db.eval(af, 1.6e6, 0, deg2rad(40), cl, cd, cm);
-            T::within("за пределами данных — экстраполяция Виттерна: Cd(40°)", cd, 0.4, 1.0);
-            db.clearMeasured();
-            db.eval(af, 1.6e6, 0, deg2rad(5), cl, cd, cm);
-            T::truth("после clearMeasured снова расчёт airfoil2d", std::abs(cl - 1.0203) > 1e-3);
+            T::within("вне данных по α — экстраполяция Виттерна: Cd(40°)", cd, 0.4, 1.0);
+            T::truth("сообщение об источнике поляры", polarSourceNote(af, 1e6).find("XFOIL 6.99") != std::string::npos);
+            // две поляры: узел сетки 8e5 лежит между 4e5 и 1e6, вес по log Re
+            af.polars.push_back(m4);
+            const double w = std::log(8e5 / 4e5) / std::log(1e6 / 4e5);
+            auto t8 = db.table(af, 8e5);
+            t8->eval(deg2rad(5), cl, cd, cm);
+            const auto r1 = rowAt(m1, 5), r4 = rowAt(m4, 5);
+            T::near("две поляры: Cl(5°) по log Re", cl, r4[1] + w * (r1[1] - r4[1]), 1e-4);
+            T::near("две поляры: Cd(5°) по log Re", cd, r4[2] + w * (r1[2] - r4[2]), 1e-6);
+            T::near("две поляры: Cm(5°) по log Re", cm, r4[3] + w * (r1[3] - r4[3]), 1e-4);
+            Airfoil bare; bare.name = "NACA 4412";
+            db.eval(bare, 1.6e6, 0, deg2rad(5), cl, cd, cm);
+            T::truth("без поляр — расчёт airfoil2d (кэш не путает)", std::abs(cl - rowAt(m1, 5)[1]) > 1e-3);
+            T::truth("без поляр — сообщения нет", polarSourceNote(bare, 1e6).empty());
         }
     } catch (const std::exception& e) {
         std::printf("FAIL | исключение: %s\n", e.what());

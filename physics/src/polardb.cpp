@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <sstream>
 #include <stdexcept>
@@ -18,6 +19,17 @@ std::string airfoilKey(const Airfoil& af) {
             h ^= std::hash<double>{}(p[1]) + 0x9e3779b9 + (h << 6) + (h >> 2);
         }
         os << "#" << h;
+    }
+    if (!af.polars.empty()) {
+        std::size_t h = af.polars.size();
+        auto mix = [&h](double v) { h ^= std::hash<double>{}(v) + 0x9e3779b9 + (h << 6) + (h >> 2); };
+        for (auto& m : af.polars) {
+            mix(m.Re);
+            mix(m.Mach);
+            mix(static_cast<double>(m.rows.size()));
+            for (auto& r : m.rows) for (double v : r) mix(v);
+        }
+        os << "|P" << h;
     }
     return os.str();
 }
@@ -45,67 +57,66 @@ void PolarDB::clear() {
     std::lock_guard<std::mutex> lk(m_);
     cache_.clear();
 }
-void PolarDB::addMeasured(const MeasuredPolar& p) {
-    if (p.alphaDeg.size() < 2 || p.cl.size() != p.alphaDeg.size() || p.cd.size() != p.alphaDeg.size() ||
-        p.cm.size() != p.alphaDeg.size() || !(p.Re > 0))
-        throw std::invalid_argument("PolarDB::addMeasured: пустая или несогласованная поляра " + p.airfoil);
-    MeasuredPolar q = p;
-    // по возрастанию α, без повторов
-    std::vector<std::size_t> idx(q.alphaDeg.size());
-    for (std::size_t i = 0; i < idx.size(); ++i) idx[i] = i;
-    std::sort(idx.begin(), idx.end(), [&](std::size_t a, std::size_t b) { return p.alphaDeg[a] < p.alphaDeg[b]; });
-    q.alphaDeg.clear(); q.cl.clear(); q.cd.clear(); q.cm.clear();
-    for (std::size_t i : idx) {
-        if (!q.alphaDeg.empty() && std::abs(p.alphaDeg[i] - q.alphaDeg.back()) < 1e-9) continue;
-        q.alphaDeg.push_back(p.alphaDeg[i]); q.cl.push_back(p.cl[i]); q.cd.push_back(p.cd[i]); q.cm.push_back(p.cm[i]);
-    }
-    std::lock_guard<std::mutex> lk(m_);
-    auto& v = measured_[p.airfoil];
-    v.erase(std::remove_if(v.begin(), v.end(), [&](const MeasuredPolar& m) { return std::abs(m.Re - q.Re) < 1e-6 * q.Re; }),
-            v.end());
-    v.push_back(std::move(q));
-    std::sort(v.begin(), v.end(), [](const MeasuredPolar& a, const MeasuredPolar& b) { return a.Re < b.Re; });
-    cache_.clear();
-}
-void PolarDB::clearMeasured() {
-    std::lock_guard<std::mutex> lk(m_);
-    measured_.clear();
-    cache_.clear();
-}
-bool PolarDB::hasMeasured(const std::string& name) const {
-    std::lock_guard<std::mutex> lk(m_);
-    return measured_.count(name) > 0;
-}
-
-MeasuredPolar parseXfoilPolar(const std::string& text, const std::string& airfoilName) {
+MeasuredPolar parseXfoilPolar(const std::string& text) {
     MeasuredPolar p;
-    p.airfoil = airfoilName;
-    p.source = "XFOIL polar file";
+    p.format = "xfoil";
+    p.source = "XFOIL";
     std::istringstream in(text);
     std::string line;
     bool table = false;
     while (std::getline(in, line)) {
         if (!table) {
+            if (line.find("XFOIL") != std::string::npos && line.find("Version") != std::string::npos) {
+                std::istringstream ls(line.substr(line.find("Version") + 7));
+                std::string v;
+                ls >> v;
+                p.source = "XFOIL " + v;
+            }
             auto r = line.find("Re =");
             if (r != std::string::npos) {
-                // "Re =     1.000 e 6" — мантисса и порядок через пробел
+                // "Mach =   0.000     Re =     1.000 e 6     Ncrit =   9.000" — мантисса и порядок через пробел
                 std::istringstream ls(line.substr(r + 4));
                 double mant = 0; std::string e; int ex = 0;
                 ls >> mant >> e >> ex;
                 p.Re = mant * std::pow(10.0, e == "e" ? ex : 0);
+                auto m = line.find("Mach =");
+                if (m != std::string::npos) p.Mach = std::atof(line.c_str() + m + 6);
+                auto n = line.find("Ncrit =");
+                if (n != std::string::npos) p.nCrit = std::atof(line.c_str() + n + 7);
             }
             if (line.find("------") != std::string::npos) table = true;
             continue;
         }
         std::istringstream ls(line);
         double a, cl, cd, cdp, cm;
-        if (ls >> a >> cl >> cd >> cdp >> cm) {
-            p.alphaDeg.push_back(a); p.cl.push_back(cl); p.cd.push_back(cd); p.cm.push_back(cm);
-        }
+        if (ls >> a >> cl >> cd >> cdp >> cm) p.rows.push_back({a, cl, cd, cm});
     }
-    if (!(p.Re > 0) || p.alphaDeg.size() < 2)
-        throw std::runtime_error("parseXfoilPolar: не найдено Re или точек поляры (" + airfoilName + ")");
+    if (!(p.Re > 0) || p.rows.size() < 2) throw std::runtime_error("parseXfoilPolar: не найдено Re или точек поляры");
+    std::sort(p.rows.begin(), p.rows.end(), [](const auto& x, const auto& y) { return x[0] < y[0]; });
     return p;
+}
+
+namespace {
+// внешние поляры профиля с данными, по возрастанию Re
+std::vector<const MeasuredPolar*> usablePolars(const Airfoil& af) {
+    std::vector<const MeasuredPolar*> v;
+    for (const auto& p : af.polars)
+        if (p.Re > 0 && p.rows.size() >= 8) v.push_back(&p);
+    std::sort(v.begin(), v.end(), [](const MeasuredPolar* a, const MeasuredPolar* b) { return a->Re < b->Re; });
+    return v;
+}
+}  // namespace
+
+std::string polarSourceNote(const Airfoil& af, double Re) {
+    auto v = usablePolars(af);
+    if (v.empty()) return "";
+    std::ostringstream os;
+    os.precision(2);
+    os << af.name << ": внешние поляры";
+    for (auto* p : v) os << " [" << (p->source.empty() ? p->file : p->source) << ", Re " << std::scientific << p->Re << "]";
+    os << std::defaultfloat << " при Re " << std::scientific << Re;
+    if (Re < v.front()->Re / 1.5 || Re > v.back()->Re * 1.5) os << " — вне диапазона данных, взята ближайшая";
+    return os.str();
 }
 
 void Polar360::eval(double a, double& c_l, double& c_d, double& c_m) const {
@@ -122,29 +133,32 @@ std::shared_ptr<const Polar360> PolarDB::build(const Airfoil& af, double Re) con
     t->airfoil = af.name;
     t->Re = Re;
     std::vector<double> A, L, D, M;
-    std::vector<MeasuredPolar> meas;
     PolarDBOptions opt;
     {
         std::lock_guard<std::mutex> lk(m_);
         opt = opt_;
-        auto it = measured_.find(af.name);
-        if (it != measured_.end()) meas = it->second;
     }
+    const auto meas = usablePolars(af);
     if (!meas.empty()) {
         // внешние поляры: две соседние по Re, общий диапазон углов, шаг 1°
         std::size_t j = 0;
-        while (j + 1 < meas.size() && meas[j + 1].Re < Re) ++j;
-        const MeasuredPolar& p0 = meas[j];
-        const MeasuredPolar& p1 = meas[std::min(j + 1, meas.size() - 1)];
+        while (j + 1 < meas.size() && meas[j + 1]->Re < Re) ++j;
+        const MeasuredPolar& p0 = *meas[j];
+        const MeasuredPolar& p1 = *meas[std::min(j + 1, meas.size() - 1)];
         double t = 0;
         if (p1.Re > p0.Re) t = clampd((std::log(Re) - std::log(p0.Re)) / (std::log(p1.Re) - std::log(p0.Re)), 0.0, 1.0);
-        const double lo = std::max(p0.alphaDeg.front(), p1.alphaDeg.front());
-        const double hi = std::min(p0.alphaDeg.back(), p1.alphaDeg.back());
+        auto col = [](const MeasuredPolar& p, int c) {
+            std::vector<double> v;
+            for (const auto& r : p.rows) v.push_back(r[static_cast<std::size_t>(c)]);
+            return v;
+        };
+        const auto a0 = col(p0, 0), a1 = col(p1, 0);
+        const double lo = std::max(a0.front(), a1.front()), hi = std::min(a0.back(), a1.back());
         for (double a = std::ceil(lo); a <= hi + 1e-9; a += 1) {
             A.push_back(a);
-            L.push_back((1 - t) * interp1(p0.alphaDeg, p0.cl, a) + t * interp1(p1.alphaDeg, p1.cl, a));
-            D.push_back((1 - t) * interp1(p0.alphaDeg, p0.cd, a) + t * interp1(p1.alphaDeg, p1.cd, a));
-            M.push_back((1 - t) * interp1(p0.alphaDeg, p0.cm, a) + t * interp1(p1.alphaDeg, p1.cm, a));
+            L.push_back((1 - t) * interp1(a0, col(p0, 1), a) + t * interp1(a1, col(p1, 1), a));
+            D.push_back((1 - t) * interp1(a0, col(p0, 2), a) + t * interp1(a1, col(p1, 2), a));
+            M.push_back((1 - t) * interp1(a0, col(p0, 3), a) + t * interp1(a1, col(p1, 3), a));
         }
     }
     if (A.size() < 8) {  // нет внешних данных (или их мало) — расчёт airfoil2d

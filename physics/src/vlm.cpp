@@ -331,7 +331,14 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
         stripV[si] = std::max(v.norm(), 1e-6);
         stripRe[si] = rho * stripV[si] * strips_[si].chord / mu;
     }
+    // полосы с местной скоростью ниже vDead не несут нагрузки (иначе Cl = 2Γ/(V c) не определён)
+    double vMaxStrip = 0;
+    for (double v : stripV) vMaxStrip = std::max(vMaxStrip, v);
+    const double vDead = std::max(0.2, 0.02 * vMaxStrip);
+    constexpr double kVtMax = 1.9;  // рад: допускает местный α до ±(90° + запас)
+    const double kAttached = deg2rad(25.0);
     std::vector<double> vt(ns, 0.0);  // виртуальная крутка полос
+    std::vector<double> vtPrev(ns, 0.0), resPrev(ns, 0.0);
     sol.stripCl.assign(ns, 0); sol.stripCd.assign(ns, 0); sol.stripCm.assign(ns, 0); sol.stripClInv.assign(ns, 0);
     sol.stripAlphaEff.assign(ns, 0); sol.stripRe = stripRe; sol.stripQ.assign(ns, 0);
     auto& db = PolarDB::instance();
@@ -347,9 +354,15 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
         }
         sol.gamma = lu_.solve(rhs);
         if (!viscous) break;
-        double maxRes = 0;
+        double maxRes = 0, maxResSt = 0;
+        int nSt = 0;
         for (std::size_t si = 0; si < ns; ++si) {
             const VlmStrip& st = strips_[si];
+            if (stripV[si] < vDead) {  // полоса вне потока (висение, вне струи): нагрузки нет, Cl/Γ не определены
+                sol.stripCl[si] = sol.stripCd[si] = sol.stripCm[si] = sol.stripClInv[si] = 0;
+                sol.stripAlphaEff[si] = 0;
+                continue;
+            }
             double G = 0;
             for (int pi : st.panels) G += sol.gamma[pi];
             const double clv = 2 * G / (stripV[si] * st.chord);
@@ -358,22 +371,39 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
             double c_l, c_d, c_m;
             db.eval(st.airfoil, stripRe[si], stripV[si] / aSound, aEff, c_l, c_d, c_m);
             const double res = c_l - clv;
-            maxRes = std::max(maxRes, std::abs(res));
-            vt[si] += 0.5 * res / (2 * kPi);
-            vt[si] = clampd(vt[si], -0.6, 0.6);
+            // невязка в долях наибольшего скоростного напора: в висении и переходе полосы вне струи
+            // и в слабом подсосе несут малую нагрузку и не должны держать итерации
+            const double wq = (stripV[si] / vMaxStrip) * (stripV[si] / vMaxStrip);
+            if (std::abs(aEff) <= kAttached) maxRes = std::max(maxRes, std::abs(res) * wq);
+            else { maxResSt = std::max(maxResSt, std::abs(res) * wq); ++nSt; }
+            // шаг виртуальной крутки: простая итерация (Cl_VLM ≈ 2π·vt), с секущей по истории полосы,
+            // когда она есть — за срывом наклон cl(α) мал или отрицателен, и простая итерация еле идёт
+            double step = 0.5 * res / (2 * kPi);
+            if (it > 0 && std::abs(res - resPrev[si]) > 1e-9) {
+                const double sec = -res * (vt[si] - vtPrev[si]) / (res - resPrev[si]);
+                if (std::isfinite(sec)) step = clampd(sec, -0.15, 0.15);
+            }
+            vtPrev[si] = vt[si];
+            resPrev[si] = res;
+            vt[si] += step;
+            // за срывом (струя винта на крыле в висении и переходе: α до 90°) поворот нормали может быть большим
+            vt[si] = clampd(vt[si], -kVtMax, kVtMax);
             sol.stripCl[si] = c_l; sol.stripCd[si] = c_d; sol.stripCm[si] = c_m; sol.stripClInv[si] = clv;
             sol.stripAlphaEff[si] = aEff;
         }
         sol.iterations = it + 1;
         sol.maxResidualCl = maxRes;
-        if (maxRes < 2e-3) break;
+        sol.maxResidualClStalled = maxResSt;
+        sol.stalledStrips = nSt;
+        if (maxRes < 2e-3 && maxResSt < 2e-2) break;
     }
-    sol.converged = !viscous || sol.maxResidualCl < 2e-2;
+    sol.converged = !viscous || (sol.maxResidualCl < 2e-2 && sol.maxResidualClStalled < 0.2);
     sol.virtualTwist = vt;
     // силы на присоединённых вихрях
     sol.panelForce.assign(n_, Vec3{});
     std::map<std::string, Wrench> comp;
-    Wrench tot{{}, {}, on.ref};
+    Wrench tot;
+    tot.ref = on.ref;
     for (std::size_t i = 0; i < n_; ++i) {
         Vec3 v = vM[i];
         for (std::size_t j = 0; j < n_; ++j) v += wMid_[i * n_ + j] * sol.gamma[j];
@@ -393,6 +423,7 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
             v = v - st.sHat * v.dot(st.sHat);
             const double q = 0.5 * rho * v.dot(v);
             sol.stripQ[si] = q;
+            if (stripV[si] < vDead) continue;
             const double area = st.chord * st.width;
             const Vec3 D = v.normalized() * (q * area * sol.stripCd[si]);
             const Vec3 M = st.sHat * (q * area * st.chord * (sol.stripCm[si] - st.cmThin));

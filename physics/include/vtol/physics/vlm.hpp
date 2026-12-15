@@ -108,7 +108,11 @@ struct VlmSolution {
     double Di = 0;
     bool converged = true;
     int iterations = 0;
-    double maxResidualCl = 0;
+    double maxResidualCl = 0;              // невязка Cl полос до срыва (|α_эфф| ≤ 25°), в долях наибольшего q
+    // полосы за срывом (струя на крыле в висении и переходе): решение там неединственно, поляра неточна (±0.2),
+    // поэтому для них свой, мягкий критерий (0.2)
+    int stalledStrips = 0;
+    double maxResidualClStalled = 0;
 };
 
 class VlmModel {

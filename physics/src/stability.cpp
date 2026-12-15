@@ -5,6 +5,8 @@
 
 #include "vtol/physics/wing_geometry.hpp"
 
+#include "contract_init.hpp"
+
 namespace vtol::physics {
 
 namespace {
@@ -227,39 +229,39 @@ void stabilityFindings(const StabilityDerivatives& d, const ModesResult* modes, 
     auto T = [&](const std::string& k, double def) { auto it = th.find(k); return it == th.end() ? def : it->second; };
     const double sm = mac > 0 ? (d.neutralPointX - cgX) / mac : 0;
     if (sm < 0) {
-        out.push_back({DesignFinding::Severity::Critical, "static_margin_negative", "stability",
+        out.push_back(makeFinding(DesignFinding::Severity::Critical, "static_margin_negative", "stability",
                        "Отрицательный запас продольной устойчивости: ЦТ позади нейтральной точки", "aircraft", sm, 0,
-                       "доля САХ", "сдвинуть ЦТ вперёд или увеличить оперение / плечо оперения"});
+                       "доля САХ", "сдвинуть ЦТ вперёд или увеличить оперение / плечо оперения"));
     } else if (sm < T("static_margin_low", 0.05)) {
-        out.push_back({DesignFinding::Severity::Warning, "static_margin_low", "stability",
+        out.push_back(makeFinding(DesignFinding::Severity::Warning, "static_margin_low", "stability",
                        "Малый запас продольной устойчивости", "aircraft", sm, T("static_margin_low", 0.05), "доля САХ",
-                       "сдвинуть ЦТ вперёд или увеличить площадь горизонтальной проекции оперения"});
+                       "сдвинуть ЦТ вперёд или увеличить площадь горизонтальной проекции оперения"));
     }
     if (d.Cnb < 0)
-        out.push_back({DesignFinding::Severity::Critical, "cnb_negative", "stability",
+        out.push_back(makeFinding(DesignFinding::Severity::Critical, "cnb_negative", "stability",
                        "Путевая неустойчивость: Cnβ < 0", "aircraft", d.Cnb, 0, "1/рад",
-                       "увеличить вертикальную проекцию оперения или плечо"});
+                       "увеличить вертикальную проекцию оперения или плечо"));
     if (!modes || !modes->ok) return;
     for (const auto& m : modes->lateral) {
         if (m.name == "spiral" && m.lambda.real() > 0) {
             const double t2 = m.timeToDoubleOrHalf;
             const auto sev = t2 < T("spiral_t2_critical", 8) ? DesignFinding::Severity::Critical : DesignFinding::Severity::Warning;
             if (t2 < T("spiral_t2_warning", 20))
-                out.push_back({sev, "spiral_unstable", "stability",
+                out.push_back(makeFinding(sev, "spiral_unstable", "stability",
                                "Спиральная мода неустойчива: крен удваивается за " + std::to_string(t2).substr(0, 4) + " с",
                                "aircraft", t2, T("spiral_t2_warning", 20), "с",
-                               "увеличить поперечное V крыла или уменьшить путевую устойчивость; полёт — с автопилотом (FBWA)"});
+                               "увеличить поперечное V крыла или уменьшить путевую устойчивость; полёт — с автопилотом (FBWA)"));
         }
         if (m.name == "dutch_roll" && m.zeta < T("dutch_roll_damping_low", 0.08))
-            out.push_back({DesignFinding::Severity::Warning, "dutch_roll_damping_low", "stability",
+            out.push_back(makeFinding(DesignFinding::Severity::Warning, "dutch_roll_damping_low", "stability",
                            "Слабое демпфирование голландского шага", "aircraft", m.zeta, T("dutch_roll_damping_low", 0.08), "",
-                           "увеличить вертикальную проекцию оперения, демпфер рыскания"});
+                           "увеличить вертикальную проекцию оперения, демпфер рыскания"));
     }
     for (const auto& m : modes->longitudinal)
         if (m.name == "short_period" && m.zeta < T("short_period_damping_low", 0.35))
-            out.push_back({DesignFinding::Severity::Warning, "short_period_damping_low", "stability",
+            out.push_back(makeFinding(DesignFinding::Severity::Warning, "short_period_damping_low", "stability",
                            "Слабое демпфирование короткопериодических колебаний", "aircraft", m.zeta,
-                           T("short_period_damping_low", 0.35), "", "увеличить плечо или площадь горизонтального оперения"});
+                           T("short_period_damping_low", 0.35), "", "увеличить плечо или площадь горизонтального оперения"));
 }
 
 }  // namespace vtol::physics

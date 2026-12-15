@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 #include "vtol/physics/polardb.hpp"
 #include "vtol/physics/wing_geometry.hpp"
+
+#include "contract_init.hpp"
 
 namespace vtol::physics {
 
@@ -95,7 +98,8 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
     on.vInf = vAir;
     on.omegaGeom = Om;
     on.ref = ev.ref;
-    Wrench total{{}, {}, ev.ref};
+    Wrench total;
+    total.ref = ev.ref;
     // ---------------- роторы
     if (opt.rotors) {
         // землю для роторов: коэффициент Чизмена–Беннета для дисков, смотрящих вниз
@@ -139,8 +143,8 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                     in.Vp = (va - re.pose.axis * va.dot(re.pose.axis)).norm();
                     re.omega = omegaForThrust(b, st.thrustN, in, r.spin, bo, rotorOmegaMax(ac, r, aS) * 1.5);
                     if (re.omega <= 0) {
-                        ev.pr.messages.push_back({Message::Level::Warning, "ротор " + r.id + ": тяга " +
-                                                  std::to_string(st.thrustN) + " Н недостижима"});
+                        ev.pr.messages.push_back(makeMessage(Message::Level::Warning, "ротор " + r.id + ": тяга " +
+                                                  std::to_string(st.thrustN) + " Н недостижима"));
                         re.active = false;
                         continue;
                     }
@@ -156,10 +160,10 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                     re.result.hubLoads.moment = re.result.hubLoads.moment * k;
                 }
                 if (!re.raw.warning.empty())
-                    ev.pr.messages.push_back({Message::Level::Warning, "ротор " + r.id + ": " + re.raw.warning});
+                    ev.pr.messages.push_back(makeMessage(Message::Level::Warning, "ротор " + r.id + ": " + re.raw.warning));
                 if (r.ducted && pass == 0)
-                    ev.pr.messages.push_back({Message::Level::Info, "ротор " + r.id +
-                                              ": импеллер считается без концевых потерь, тяга кольца не учитывается"});
+                    ev.pr.messages.push_back(makeMessage(Message::Level::Info, "ротор " + r.id +
+                                              ": импеллер считается без концевых потерь, тяга кольца не учитывается"));
                 // струя
                 Slipstream& s = re.slip;
                 s.hub = re.pose.hub;
@@ -195,11 +199,16 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
         if (opt.groundEffect && fc.heightAboveGround >= 0) vo.groundZ = ev.ref.z - fc.heightAboveGround;
         auto mdl = vlmModelFor(ac, vo);
         const VlmControls ctl = mdl->controlsFrom(fc.controlsDeg);
-        ev.vlm = mdl->solve(on, ctl, rho, mu, aS, opt.viscous && ev.V > 0.5);
+        ev.vlm = mdl->solve(on, ctl, rho, mu, aS, opt.viscous && (ev.V > 0.5 || !on.slips.empty()));
         if (!ev.vlm.converged)
-            ev.pr.messages.push_back({Message::Level::Warning,
+            ev.pr.messages.push_back(makeMessage(Message::Level::Warning,
                                       "вязкая поправка VLM не сошлась (срыв?), невязка Cl " +
-                                          std::to_string(ev.vlm.maxResidualCl)});
+                                          std::to_string(ev.vlm.maxResidualCl)));
+        if (ev.vlm.stalledStrips > 0)
+            ev.pr.messages.push_back(makeMessage(
+                Message::Level::Info, "VLM: " + std::to_string(ev.vlm.stalledStrips) +
+                                          " полос за срывом (|α| > 25°): нагрузка по поляре ±180°, точность ±0.2 по Cl; невязка " +
+                                          std::to_string(ev.vlm.maxResidualClStalled)));
         for (const auto& [id, w] : ev.vlm.byComponent) ev.pr.byComponent[id] = w;
         total.force += ev.vlm.total.force;
         total.moment += ev.vlm.total.moment;
@@ -208,7 +217,9 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
             const double dq = (opt.viscous ? mdl->bodyDragArea(ev.V, rho, mu) : 0.0) + opt.dragAreaExtra;
             const Vec3 D = vAir.normalized() * (ev.q * dq);
             total.force += D;
-            Wrench wb{D, {}, ev.ref};
+            Wrench wb;
+            wb.force = D;
+            wb.ref = ev.ref;
             ev.pr.byComponent["parasite"] = wb;
             ev.pr.scalars["dragArea_parasite_m2"] = dq;
         }
@@ -230,13 +241,28 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
             L.circulation.push_back(G);
         }
         for (auto& [k, L] : sl) ev.pr.spanLoads.push_back(L);
+        // какие внешние поляры взяты (контракт v0.5): по профилю, при среднем Re его полос
+        if (opt.viscous && !ev.vlm.stripRe.empty()) {
+            std::map<std::string, std::pair<const Airfoil*, std::pair<double, int>>> used;
+            for (std::size_t i = 0; i < strips.size() && i < ev.vlm.stripRe.size(); ++i) {
+                if (strips[i].airfoil.polars.empty()) continue;
+                auto& u = used[airfoilKey(strips[i].airfoil)];
+                u.first = &strips[i].airfoil;
+                u.second.first += ev.vlm.stripRe[i];
+                u.second.second += 1;
+            }
+            for (const auto& [key, u] : used) {
+                const std::string note = polarSourceNote(*u.first, u.second.first / u.second.second);
+                if (!note.empty()) ev.pr.messages.push_back(makeMessage(Message::Level::Info, note));
+            }
+        }
         if (opt.fields) {
             ev.pr.fields.push_back(mdl->surfaceField(ev.vlm, on, rho));
             for (auto& pl : mdl->wakeLines(2.0 * std::max(ac.refSpan, 1.0))) ev.pr.lines.push_back(pl);
         }
         ev.pr.scalars["CDi_trefftz"] = ac.refArea > 0 ? ev.vlm.DiOverQ_trefftz / ac.refArea : 0;
         ev.pr.scalars["vlm_iterations"] = ev.vlm.iterations;
-        // местный срыв: доля полос с cl ≥ 0.97·cl_max сечения
+        // местный срыв: доля полос с cl ≥ 0.97·cl_max сечения (в поступательном полёте)
         if (opt.viscous && ev.V > 0.5) {
             double worst = 0;
             std::string where;

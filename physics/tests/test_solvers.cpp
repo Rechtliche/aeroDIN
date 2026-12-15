@@ -1,0 +1,408 @@
+// test_solvers.cpp — решатели через реестр (как их вызывает ядро) на трёх разных схемах:
+//  1) реестр: все id контракта, ключи опций по таблице CONTRACT.md «Опции решателей», анализатор профилей;
+//  2) обычный самолёт (крыло + ГО + киль + толкающий винт): фокус против ручного расчёта, замечания
+//     static_margin_*, балансировка в горизонтальном полёте;
+//  3) квадрокоптер X: висение, баланс рыскания по направлениям вращения, запас тяги, отказ симметрии;
+//  4) tilt-tri ред. 7.4: висение против листа 17 (тяга по моторам, электрическая мощность).
+#include <cmath>
+#include <map>
+#include <set>
+
+#include "support/check.hpp"
+#include "support/project_json.hpp"
+#include "vtol/types.hpp"
+#include "vtol/solver.hpp"
+
+using namespace vtol;
+namespace T = vtol::test;
+
+namespace {
+
+class TestRegistry final : public SolverRegistry {
+public:
+    void add(const SolverInfo& info, SolverFactory f) override { items_[info.id] = {info, std::move(f)}; }
+    void setAirfoilAnalyzer(std::shared_ptr<IAirfoilAnalyzer> a) override { af_ = std::move(a); }
+    std::shared_ptr<IAirfoilAnalyzer> airfoilAnalyzer() const override { return af_; }
+    std::vector<SolverInfo> list() const override {
+        std::vector<SolverInfo> v;
+        for (const auto& [k, it] : items_) v.push_back(it.first);
+        return v;
+    }
+    std::unique_ptr<ISolver> create(const std::string& id) const override {
+        auto it = items_.find(id);
+        return it == items_.end() ? nullptr : it->second.second();
+    }
+
+private:
+    std::map<std::string, std::pair<SolverInfo, SolverFactory>> items_;
+    std::shared_ptr<IAirfoilAnalyzer> af_;
+};
+
+TestRegistry& registry() {
+    static TestRegistry r;
+    static bool init = false;
+    if (!init) {
+        physics::registerSolvers(r);
+        init = true;
+    }
+    return r;
+}
+
+PointResult run(const std::string& id, const Aircraft& ac, const FlightCondition& fc,
+                const std::map<std::string, std::string>& o) {
+    auto s = registry().create(id);
+    if (!s) throw std::runtime_error("нет решателя " + id);
+    ProgressSink sink;
+    return s->solvePoint(ac, fc, o, sink);
+}
+
+bool hasFinding(const PointResult& pr, const std::string& code) {
+    for (const auto& f : pr.findings)
+        if (f.code == code) return true;
+    return false;
+}
+
+double scalar(const PointResult& pr, const std::string& k) {
+    auto it = pr.scalars.find(k);
+    return it == pr.scalars.end() ? std::nan("") : it->second;
+}
+
+WingSection section(double x, double y, double z, double chord, const std::string& airfoil) {
+    WingSection s;
+    s.leadingEdge = {x, y, z};
+    s.chord = chord;
+    s.airfoil.name = airfoil;
+    return s;
+}
+
+ControlSurface control(const std::string& name, double hinge) {
+    ControlSurface c;
+    c.name = name;
+    c.hingeChordFrac = hinge;
+    c.etaStart = 0;
+    c.etaEnd = 1;
+    c.gainSym = 1;
+    c.gainAnti = 0;
+    return c;
+}
+
+MassItem pointMass(const std::string& name, double m, const Vec3& p) {
+    MassItem mi;
+    mi.name = name;
+    mi.mass = m;
+    mi.position = p;
+    mi.group = "structure";
+    return mi;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Обычный самолёт: прямоугольное крыло λ 8 (b 2 м, c 0.25 м), ГО λ 4 на плече 0.725 м, киль, толкающий винт.
+constexpr double kWingC = 0.25, kWingB = 2.0, kWingX = 0.5;
+constexpr double kTailC = 0.15, kTailB = 0.6, kTailX = 1.25, kTailZ = 0.05;
+
+Aircraft conventional(double cgX) {
+    Aircraft ac;
+    ac.name = "обычный самолёт (тест)";
+    ac.configuration = "conventional";
+    ac.refArea = kWingB * kWingC;
+    ac.refChord = kWingC;
+    ac.refSpan = kWingB;
+    ac.refPoint = {cgX, 0, 0};
+    LiftingSurface w;
+    w.id = "wing";
+    w.role = SurfaceRole::Wing;
+    w.sections = {section(kWingX, 0, 0, kWingC, "NACA 2412"), section(kWingX, kWingB / 2, 0, kWingC, "NACA 2412")};
+    ac.surfaces.push_back(w);
+    LiftingSurface h;
+    h.id = "htail";
+    h.role = SurfaceRole::HorizontalTail;
+    h.sections = {section(kTailX, 0, kTailZ, kTailC, "NACA 0012"), section(kTailX, kTailB / 2, kTailZ, kTailC, "NACA 0012")};
+    h.controls.push_back(control("elevator", 0.7));
+    ac.surfaces.push_back(h);
+    LiftingSurface v;
+    v.id = "fin";
+    v.role = SurfaceRole::VerticalTail;
+    v.mirrorY = false;
+    v.sections = {section(kTailX, 0, kTailZ, kTailC, "NACA 0012"), section(kTailX + 0.03, 0, kTailZ + 0.2, 0.12, "NACA 0012")};
+    ac.surfaces.push_back(v);
+    Rotor p;
+    p.id = "pusher";
+    p.role = RotorRole::Cruise;
+    p.hub = {1.05, 0, 0};
+    p.thrustAxisCruise = {-1, 0, 0};
+    p.tiltPivot = p.hub;
+    p.tiltMinDeg = p.tiltMaxDeg = 0;
+    p.diameter = 0.28;
+    p.pitchInch = 7;
+    p.spin = 1;
+    p.motorId = "m";
+    ac.rotors.push_back(p);
+    Motor m;
+    m.id = "m";
+    m.kv = 900;
+    m.mass = 0.15;
+    ac.motors.push_back(m);
+    Battery b;
+    b.id = "4s";
+    b.nominalVoltage = 14.8;
+    b.maxVoltage = 16.8;
+    b.minVoltage = 13.2;
+    b.energyWh = 80;
+    ac.batteries.push_back(b);
+    ac.masses.push_back(pointMass("всё", 3.0, {cgX, 0, 0}));
+    return ac;
+}
+
+FlightCondition cruise(double V, double alphaDeg) {
+    FlightCondition fc;
+    fc.label = "крейсер";
+    fc.airspeed = V;
+    fc.alphaDeg = alphaDeg;
+    return fc;
+}
+
+void testRegistry() {
+    VT_SECTION("Реестр решателей (как вызывает ядро)");
+    TestRegistry& r = registry();
+    std::map<std::string, std::set<std::string>> keys;
+    for (const auto& i : r.list())
+        for (const auto& o : i.options) keys[i.id].insert(o.key);
+    // таблица CONTRACT.md «Опции решателей» (v0.4/v0.5): решатель обязан объявить все эти ключи
+    const std::map<std::string, std::vector<std::string>> table{
+        {"panel2d", {"surface", "section", "airfoil", "Re", "Mach", "nCrit", "viscous"}},
+        {"llt", {"nSpanWing", "nSpanOther", "nChord", "bodies", "viscous", "derivatives", "modes", "ref", "dragAreaExtra_m2",
+                 "groundEffect"}},
+        {"vlm", {"nSpanWing", "nSpanOther", "nChord", "bodies", "viscous", "derivatives", "modes", "ref", "dragAreaExtra_m2",
+                 "groundEffect"}},
+        {"bemt", {"nPsi", "driveEfficiency"}},
+        {"coupled", {"nSpanWing", "nSpanOther", "nChord", "bodies", "viscous", "derivatives", "modes", "ref",
+                     "dragAreaExtra_m2", "groundEffect", "slipstream"}},
+        {"trim", {"full6", "oei", "corridor", "mass", "freeControls"}}};
+    for (const auto& [id, ks] : table) {
+        T::truth("решатель " + id + " зарегистрирован", r.create(id) != nullptr);
+        for (const auto& k : ks) T::truth(id + ": опция " + k + " объявлена", keys[id].count(k) == 1);
+    }
+    for (const auto& i : r.list()) {
+        T::truth(i.id + ": есть версия и метод", !i.version.empty() && !i.method.empty());
+        for (const auto& o : i.options) T::truth(i.id + "/" + o.key + ": есть подпись", !o.label.empty());
+    }
+    T::truth("анализатор профилей задан", r.airfoilAnalyzer() != nullptr);
+    if (auto a = r.airfoilAnalyzer()) {
+        Airfoil af;
+        af.name = "NACA 2412";
+        ProgressSink sink;
+        Polar p = a->polar(af, 1e6, 0, 0, 4, 2, 9, sink);
+        T::near("анализатор: 3 точки 0…4° шаг 2", static_cast<double>(p.points.size()), 3, 0);
+        if (p.points.size() == 3) T::within("анализатор: Cl(4°) NACA 2412 Re 1e6 (XFOIL 0.69)", p.points[2].cl, 0.62, 0.76);
+    }
+    // ошибка входа не бросает исключение наружу
+    Aircraft empty;
+    PointResult e = run("vlm", empty, cruise(20, 2), {});
+    T::truth("vlm без поверхностей: статус InvalidInput, без исключения", e.status == Status::InvalidInput);
+}
+
+void testConventional() {
+    VT_SECTION("Вторая схема: обычный самолёт (крыло λ 8, ГО λ 4, киль, толкающий винт)");
+    // Ручной расчёт фокуса (Etkin & Reid, гл. 2): h_n = h_ac + V_H·(a_t/a_w)·(1 − dε/dα),
+    // a по Гельмбольду, dε/dα = 2a_w/(πλ) (дальнее поле; у ГО на плече 0.36 b — завышение, DATCOM ±20 %).
+    auto helm = [](double A) { return 2 * vtol::kPi * A / (2 + std::sqrt(A * A + 4)); };
+    const double Aw = kWingB / kWingC, At = kTailB / kTailC;
+    const double aw = helm(Aw), at = helm(At);
+    const double de = 2 * aw / (vtol::kPi * Aw);
+    const double lt = (kTailX + 0.25 * kTailC) - (kWingX + 0.25 * kWingC);
+    const double VH = (kTailB * kTailC * lt) / (kWingB * kWingC * kWingC);
+    const double hn = 0.25 + VH * (at / aw) * (1 - de);
+    const double xnpHand = kWingX + hn * kWingC;
+    // с dε/dα −20 % (ближнее поле) — верхняя оценка
+    const double xnpHandHi = kWingX + (0.25 + VH * (at / aw) * (1 - 0.8 * de)) * kWingC;
+    const std::map<std::string, std::string> opt{{"derivatives", "1"}, {"bodies", "0"}};
+    PointResult a = run("vlm", conventional(0.58), cruise(20, 2), opt);
+    T::truth("vlm: статус Ok", a.status == Status::Ok);
+    const double xnp = scalar(a, "Xnp_m");
+    std::printf("   фокус: VLM %.4f м, ручной %.4f…%.4f м (dε/dα %.3f…%.3f)\n", xnp, xnpHand, xnpHandHi, de, 0.8 * de);
+    T::within("фокус VLM в коридоре ручного расчёта ± 0.03 САХ", xnp, xnpHand - 0.03 * kWingC, xnpHandHi + 0.03 * kWingC);
+    T::truth("производные посчитаны", a.derivatives.has_value());
+    if (a.derivatives) {
+        const auto& d = *a.derivatives;
+        // CLα самолёта ≈ a_w + a_t·S_t/S·(1 − dε/dα), ±8 % (интерференция, ηt)
+        const double cla = aw + at * (kTailB * kTailC) / (kWingB * kWingC) * (1 - 0.9 * de);
+        T::rel("CLα самолёта против ручного расчёта", d.CLa, cla, 0.08);
+        T::truth("Cmα < 0 при ЦТ перед фокусом", d.Cma < 0);
+        T::truth("Cnβ > 0 (киль)", d.Cnb > 0);
+        T::truth("Cmq < 0 (демпфирование тангажа)", d.Cmq < 0);
+        T::truth("Clp < 0 (демпфирование крена)", d.Clp < 0);
+        // запас = (Xnp − x_cg)/САХ: определение контракта
+        T::near("запас по определению", d.staticMarginMac, (xnp - 0.58) / kWingC, 1e-9);
+    }
+    T::truth("ЦТ впереди фокуса на ≥ 5 % САХ: замечаний по запасу нет",
+             !hasFinding(a, "static_margin_negative") && !hasFinding(a, "static_margin_low"));
+    PointResult b = run("vlm", conventional(xnp + 0.01), cruise(20, 2), opt);
+    T::truth("ЦТ за фокусом: замечание static_margin_negative", hasFinding(b, "static_margin_negative"));
+    PointResult c = run("vlm", conventional(xnp - 0.02 * kWingC), cruise(20, 2), opt);
+    T::truth("запас 2 % САХ: замечание static_margin_low", hasFinding(c, "static_margin_low"));
+    T::near("фокус не зависит от ЦТ", scalar(b, "Xnp_m"), xnp, 1e-3);
+
+    // балансировка в горизонтальном полёте 20 м/с, ЦТ 0.58 (запас ~10 % САХ)
+    PointResult t = run("trim", conventional(0.58), cruise(20, 0), {});
+    T::truth("балансировка сошлась", scalar(t, "trim_converged") == 1);
+    T::truth("балансировка выполнима", scalar(t, "trim_feasible") == 1);
+    const double q = 0.5 * t.condition.atm.rho * 400, W = 3.0 * 9.80665;
+    const double clReq = W / (q * kWingB * kWingC);
+    // CL поверхностей (тяга винта почти горизонтальна): ±4 %
+    T::rel("CL балансировки = W/(qS)", t.coeffs.CL, clReq, 0.04);
+    T::within("α балансировки, град", scalar(t, "trim_alpha_deg"), -4, 6);
+    T::within("руль высоты, град", scalar(t, "trim_elevator_sym_deg"), -15, 15);
+    const double rpm = scalar(t, "trim_rpm_pusher");
+    T::within("обороты толкающего винта, об/мин", rpm, 1000, 13000);
+    if (!t.rotors.empty()) {
+        // баланс по оси полёта: тяга винта = сопротивление планера (все части, кроме роторов) + W·sin θ·…
+        // в горизонтальном полёте θ = α, поток в осях геометрии (x назад, z вверх): v̂ = (cos α, 0, sin α)
+        const double al = vtol::kPi / 180 * scalar(t, "trim_alpha_deg");
+        const Vec3 vh{std::cos(al), 0, std::sin(al)};
+        double D = 0;
+        for (const auto& [id, w] : t.byComponent)
+            if (id.rfind("rotor:", 0) != 0) D += w.force.dot(vh);
+        std::printf("   сопротивление планера %.3f Н (CD %.4f), тяга винта %.3f Н\n", D, D / (q * kWingB * kWingC),
+                    t.rotors[0].thrust);
+        T::within("CD планера без фюзеляжа (крыло + оперение)", D / (q * kWingB * kWingC), 0.008, 0.03);
+        T::rel("тяга винта = сопротивление планера", t.rotors[0].thrust * std::cos(al), D, 0.05);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+Aircraft quad(bool balancedSpins, double kv) {
+    Aircraft ac;
+    ac.name = "квадрокоптер X (тест)";
+    ac.configuration = "quad-x";
+    const double arm = 0.25 / std::sqrt(2.0);
+    struct P { const char* id; double x, y; int spin; };
+    // вид сверху: передний правый и задний левый CW, остальные CCW (spin −1 = CW для смотрящего по тяге)
+    const P ps[4] = {{"fr", -arm, arm, 1}, {"fl", -arm, -arm, -1}, {"rl", arm, -arm, 1}, {"rr", arm, arm, -1}};
+    for (const auto& p : ps) {
+        Rotor r;
+        r.id = p.id;
+        r.role = RotorRole::Lift;
+        r.hub = {p.x, p.y, 0.03};
+        r.thrustAxisCruise = {0, 0, 1};
+        r.tiltPivot = r.hub;
+        r.tiltMinDeg = r.tiltMaxDeg = 0;
+        r.diameter = 0.254;
+        r.pitchInch = 4.5;
+        r.spin = balancedSpins ? p.spin : 1;
+        r.motorId = "m";
+        ac.rotors.push_back(r);
+    }
+    Motor m;
+    m.id = "m";
+    m.kv = kv;
+    ac.motors.push_back(m);
+    Battery b;
+    b.id = "4s";
+    b.nominalVoltage = 14.8;
+    b.maxVoltage = 16.8;
+    ac.batteries.push_back(b);
+    ac.masses.push_back(pointMass("всё", 1.5, {0, 0, 0}));
+    ac.refPoint = {0, 0, 0};
+    return ac;
+}
+
+FlightCondition hover(const Aircraft& ac, double tiltDeg) {
+    FlightCondition fc;
+    fc.label = "висение";
+    for (const auto& r : ac.rotors) fc.rotors[r.id].tiltDeg = tiltDeg;
+    return fc;
+}
+
+void testQuad() {
+    VT_SECTION("Вторая схема: квадрокоптер X 1.5 кг, винты 10×4.5");
+    Aircraft ac = quad(true, 920);
+    PointResult t = run("trim", ac, hover(ac, 0), {{"full6", "1"}});
+    T::truth("висение: балансировка сошлась", scalar(t, "trim_converged") == 1);
+    T::truth("висение: выполнима", scalar(t, "trim_feasible") == 1);
+    const double W = 1.5 * 9.80665;
+    double sumT = 0, rmin = 1e9, rmax = 0, Pshaft = 0;
+    for (const auto& r : t.rotors) {
+        sumT += r.thrust;
+        rmin = std::min(rmin, r.rpm);
+        rmax = std::max(rmax, r.rpm);
+        Pshaft += r.power;
+    }
+    T::near("роторов в результате", static_cast<double>(t.rotors.size()), 4, 0);
+    T::rel("ΣT = W", sumT, W, 0.01);
+    // осевой поток: нагрузка осесимметрична — ни боковой силы, ни момента от смещения тяги
+    double hMax = 0;
+    for (const auto& r : t.rotors) hMax = std::max({hMax, std::abs(r.hubLoads.force.x), std::abs(r.hubLoads.force.y)});
+    T::near("висение: H- и Y-силы роторов, Н", hMax, 0, 1e-9);
+    T::rel("обороты одинаковы (симметрия)", rmin, rmax, 0.01);
+    // момент рыскания уравновешен направлениями вращения
+    double Mz = 0;
+    for (const auto& r : t.rotors) Mz += r.hubLoads.moment.z;
+    T::near("ΣMz реакции роторов, Н·м", Mz, 0, 0.02);
+    // теория импульса: P_ид = T^1.5/√(2ρA) на ротор, FM малого винта 0.5…0.8
+    const double A = vtol::kPi * 0.127 * 0.127, rho = t.condition.atm.rho;
+    const double Pid = 4 * std::pow(W / 4, 1.5) / std::sqrt(2 * rho * A);
+    std::printf("   мощность на валу %.1f Вт, идеальная %.1f Вт, FM %.3f\n", Pshaft, Pid, Pid / Pshaft);
+    T::within("FM = P_ид/P_вал (винт 10″, данные UIUC 0.5–0.7)", Pid / Pshaft, 0.45, 0.8);
+    // запас тяги
+    PointResult h = run("bemt", ac, hover(ac, 0), {});
+    const double tw = scalar(h, "hover_T_over_W_max");
+    // порядок величины: APC 10×4.7 (UIUC) CT 0.10–0.11 → T/W ≈ 8; лопасть, построенная по шагу, даёт CT ниже
+    // (реальная геометрия неизвестна, см. README «Ограничения»)
+    T::within("T/W на максимальных оборотах (920 kV × 16.8 В × 0.9)", tw, 4, 9);
+    T::truth("при T/W > 1.3 замечания нет", !hasFinding(h, "hover_thrust_margin_low"));
+    Aircraft weak = quad(true, 400);
+    PointResult hw = run("bemt", weak, hover(weak, 0), {});
+    // T ∝ ω²·CT(Re): при вдвое меньших оборотах Re вдвое ниже и CT падает (UIUC: на 5–10 %)
+    const double r2 = scalar(hw, "hover_T_over_W_max") / (tw * std::pow(400.0 / 920, 2));
+    T::within("T/W ∝ ω²·CT(Re): отношение к ω²-оценке (kV 400 против 920)", r2, 0.80, 1.0);
+    T::truth("слабые моторы: замечание hover_thrust_margin_low", hasFinding(hw, "hover_thrust_margin_low"));
+    // все винты в одну сторону: момент рыскания не уравновесить оборотами без потери симметрии тяги
+    Aircraft bad = quad(false, 920);
+    PointResult tb = run("trim", bad, hover(bad, 0), {{"full6", "1"}});
+    T::truth("все винты в одну сторону: балансировка невыполнима", scalar(tb, "trim_feasible") == 0);
+    T::truth("все винты в одну сторону: замечание trim_infeasible", hasFinding(tb, "trim_infeasible"));
+}
+
+void testTiltTriHover() {
+    VT_SECTION("tilt-tri ред. 7.4: висение против листа 17");
+    Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
+    FlightCondition fc = hover(ac, 90);
+    PointResult t = run("trim", ac, fc, {});
+    T::truth("висение: балансировка сошлась", scalar(t, "trim_converged") == 1);
+    const double kgf = 9.80665;
+    std::map<std::string, double> thr;
+    for (const auto& r : t.rotors) thr[r.rotorId] = r.thrust / kgf;
+    // лист 17: 5.58 кгс на передний, 5.47 на задний; ЦТ из масс (0.7945) — распределение по рычагам
+    T::rel("тяга переднего правого, кгс (лист 17: 5.58)", thr["front_r"], 5.58, 0.10);
+    T::rel("тяга переднего левого, кгс (лист 17: 5.58)", thr["front_l"], 5.58, 0.10);
+    T::rel("тяга заднего, кгс (лист 17: 5.47)", thr["rear"], 5.47, 0.10);
+    T::rel("сумма тяг = вес 16.68 кгс", thr["front_r"] + thr["front_l"] + thr["rear"], 16.68, 0.02);
+    T::rel("электрическая мощность, Вт (лист 17: 2600)", scalar(t, "power_electric_W"), 2600, 0.10);
+    // поверхности при V = 0: только то, что в струях; полосы вне струи без нагрузки, Cl конечны
+    double clAbsMax = 0;
+    for (const auto& L : t.spanLoads)
+        for (double c : L.cl) clAbsMax = std::max(clAbsMax, std::abs(c));
+    T::within("висение: |Cl| полос (вне струи 0, за срывом по поляре)", clAbsMax, 0, 2.0);
+    auto vt = t.byComponent.find("vtail");
+    if (vt != t.byComponent.end()) {
+        std::printf("   V-оперение в струе: F = (%.2f, %.2f, %.2f) Н\n", vt->second.force.x, vt->second.force.y, vt->second.force.z);
+        T::truth("висение: сила на V-оперении в струе направлена вниз (download)", vt->second.force.z < 0);
+        T::within("висение: download V-оперения < 2 % веса", -vt->second.force.z / (16.68 * kgf), 0, 0.02);
+    }
+    T::truth("висение: статус Ok (решение за срывом сошлось по мягкому критерию)", t.status == Status::Ok);
+}
+
+}  // namespace
+
+int main() {
+    try {
+        testRegistry();
+        testConventional();
+        testQuad();
+        testTiltTriHover();
+    } catch (const std::exception& e) {
+        std::printf("FAIL | исключение: %s\n", e.what());
+        return 1;
+    }
+    return T::finish("test_solvers");
+}

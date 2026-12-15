@@ -5,11 +5,26 @@
 #include <vector>
 
 #include "support/check.hpp"
+#include "support/project_json.hpp"
 #include "vtol/physics/vlm.hpp"
 
 using namespace vtol;
 using namespace vtol::physics;
 namespace T = vtol::test;
+
+// ControlSurface по полям (контракт может пополняться полями)
+ControlSurface makeControl(const std::string& name, double hinge, double e0, double e1, double gSym, double gAnti) {
+    ControlSurface c;
+    c.name = name;
+    c.hingeChordFrac = hinge;
+    c.etaStart = e0;
+    c.etaEnd = e1;
+    c.minDeg = -25;
+    c.maxDeg = 25;
+    c.gainSym = gSym;
+    c.gainAnti = gAnti;
+    return c;
+}
 
 namespace {
 Aircraft wing(double span, double c0, bool elliptic, int nSec = 41) {
@@ -34,6 +49,30 @@ Aircraft wing(double span, double c0, bool elliptic, int nSec = 41) {
     ac.refArea = elliptic ? kPi * span * c0 / 4 : span * c0;
     ac.refChord = ac.refArea / span;
     ac.refPoint = {0.25 * c0, 0, 0};
+    return ac;
+}
+
+
+// Трапециевидное крыло: прямая линия четвертей хорд, без стреловидности и V, плоское (NACA 0012)
+Aircraft taperedWing(double AR, double taper) {
+    const double b = 2.0, S = b * b / AR, cr = 2 * S / (b * (1 + taper)), ct = taper * cr;
+    Aircraft ac;
+    LiftingSurface w;
+    w.id = "wing";
+    w.role = SurfaceRole::Wing;
+    WingSection r, t;
+    r.leadingEdge = {0, 0, 0};
+    r.chord = cr;
+    r.airfoil.name = "NACA 0012";
+    t.leadingEdge = {0.25 * (cr - ct), b / 2, 0};
+    t.chord = ct;
+    t.airfoil.name = "NACA 0012";
+    w.sections = {r, t};
+    ac.surfaces.push_back(w);
+    ac.refSpan = b;
+    ac.refArea = S;
+    ac.refChord = S / b;
+    ac.refPoint = {0.25 * cr, 0, 0};
     return ac;
 }
 
@@ -161,7 +200,7 @@ int main() {
         T::near("β = 0: Cn", s.c.Cn, 0, 1e-9);
         // элерон: правый ЗК вниз (anti > 0) — правая половина несёт больше, крен влево: Cl < 0 (знаки AVL)
         Aircraft ae = ac;
-        ae.surfaces[0].controls.push_back({"aileron", 0.75, 0.5, 1.0, -25, 25, 0, 1});
+        ae.surfaces[0].controls.push_back(makeControl("aileron", 0.75, 0.5, 1.0, 0, 1));
         Res d = run(ae, 2, vo, 0, {{"aileron", 5.0}});
         T::truth("элерон +5° (правый ЗК вниз): Cl < 0", d.c.Cl < 0);
         Res d0 = run(ae, 2, vo);
@@ -169,7 +208,7 @@ int main() {
         T::near("элерон антисимметричен: ΔCL", d.c.CL - d0.c.CL, 0, 1e-3);
         // руль высоты как симметричный щиток: ЗК вниз — CL растёт, Cm (вокруг 1/4 САХ) отрицателен
         Aircraft af = ac;
-        af.surfaces[0].controls.push_back({"flap", 0.75, 0.0, 1.0, -25, 25, 1, 0});
+        af.surfaces[0].controls.push_back(makeControl("flap", 0.75, 0.0, 1.0, 1, 0));
         Res f = run(af, 2, vo, 0, {{"flap", 5.0}});
         T::truth("щиток +5°: CL растёт", f.c.CL > d0.c.CL);
         T::truth("щиток +5°: Cm пикирующий", f.c.Cm < d0.c.Cm);
@@ -196,6 +235,45 @@ int main() {
         g.groundZ = -0.4 * b;
         Res r = run(ac, 4, g);
         T::within("h/b=0.4: CDi/CL² у земли / свободный (слабое влияние)", (r.CDi / (r.c.CL * r.c.CL)) / kFree, 0.8, 1.0);
+    }
+
+    VT_SECTION("Теория несущей поверхности: tests/benchmarks/lifting_surface.json (независимый VLM интеграции)");
+    {
+        const std::string path = std::string(VTOL_DATA_DIR) + "/../tests/benchmarks/lifting_surface.json";
+        T::Json bj;
+        bool ok = true;
+        try { bj = T::loadJson(path); } catch (const std::exception& e) { ok = false; std::printf("FAIL | %s\n", e.what()); }
+        T::truth("эталон lifting_surface.json прочитан", ok);
+        const double tolDef = bj["tolerance"]["CLalpha_rel_default_grid"].num(0.03);
+        const double tolConv = bj["tolerance"]["CLalpha_rel_converged"].num(0.01);
+        auto slope = [&](const Aircraft& ac, int ns, int nc) {
+            VlmOptions v = vo;
+            v.nSpanWing = ns;
+            v.nChord = nc;
+            return (run(ac, 3, v).c.CL - run(ac, -1, v).c.CL) / deg2rad(4);
+        };
+        for (const auto& c : bj["cases"].a) {
+            const std::string pf = c["planform"].str();
+            const double AR = c["AR"].num();
+            const Aircraft ac = pf == "elliptic" ? wing(3.0, 4 * 3.0 / (kPi * AR), true) : taperedWing(AR, c["taper"].num(1));
+            char nm[200];
+            for (int llt = 0; llt < 2; ++llt) {
+                const double ref = llt ? c["CLalpha_Weissinger_perRad"].num() : c["CLalpha_perRad"].num();
+                const int nc = llt ? 1 : 8;
+                const char* who = llt ? "llt (Вайсингер)" : "vlm";
+                const double a30 = slope(ac, 30, nc), a60 = slope(ac, 60, nc), a120 = slope(ac, 120, nc);
+                std::snprintf(nm, sizeof nm, "%s %s λ%g: CLα, сетка по умолчанию (30×%d)", who, pf.c_str(), AR, nc);
+                T::rel(nm, a30, ref, tolDef);
+                std::snprintf(nm, sizeof nm, "%s %s λ%g: CLα, сошедшаяся сетка (120×%d)", who, pf.c_str(), AR, nc);
+                T::rel(nm, a120, ref, tolConv);
+                // убывание ошибки при удвоении nSpan (или уже на уровне погрешности эталона)
+                const double e30 = std::abs(a30 / ref - 1), e60 = std::abs(a60 / ref - 1), e120 = std::abs(a120 / ref - 1);
+                const double floor = c["uncertainty_perRad"].num(0.015) / ref;
+                std::snprintf(nm, sizeof nm, "%s %s λ%g: ошибка 30→60→120 полос %.4f→%.4f→%.4f убывает или ≤ погрешности эталона %.4f",
+                              who, pf.c_str(), AR, e30, e60, e120, floor);
+                T::truth(nm, (e60 <= e30 || e60 <= floor) && (e120 <= e60 || e120 <= floor));
+            }
+        }
     }
     return T::finish("test_vlm");
 }
