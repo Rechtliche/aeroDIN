@@ -42,7 +42,7 @@
 
 - **Данные пользователя не истина.** Проект tilt-tri и результаты AVL — это проверка совпадения на одинаковых входных данных, а не доказательство правильности. Сам аппарат тоже не идеален.
 - **Правильность методов** проверяется только по независимым эталонам: аналитика (Жуковский, эллиптическое крыло, теория импульса), XFOIL, опубликованные эксперименты (NACA TR/TN, продувки UIUC, данные винтов APC/UIUC). Совпадение с AVL — вторая ступень: проверка, что мы читаем ту же геометрию.
-- **Программа сама указывает на слабые места.** Решатели кладут замечания в `CaseResult.findings` (`DesignFinding`: severity, code, category, text, where, value, threshold, unit, suggestion), `IEngine::reviewDesign` собирает их по всем кейсам. GUI показывает их отдельным списком «Замечания к конструкции».
+- **Программа сама указывает на слабые места.** Решатели кладут замечания в `PointResult.findings`, ядро сливает их в `CaseResult.findings` (без дублей по code + where, с худшим value) (`DesignFinding`: severity, code, category, text, where, value, threshold, unit, suggestion), `IEngine::reviewDesign` собирает их по всем кейсам. GUI показывает их отдельным списком «Замечания к конструкции».
 
 | code | Условие (по умолчанию) | Severity |
 | --- | --- | --- |
@@ -77,5 +77,5 @@
 
 ## История
 
-- v0.3 (2026-12-15): универсальная модель аппарата (роли поверхностей и роторов, `TiltJoint` для tilt-wing, формы сечений тел, ducted/variablePitch/coaxial, `collectiveDeg`, Sweep по высоте и геометрии, `Aircraft.configuration`); `DesignFinding`, `CaseResult.findings`, `IEngine::reviewDesign` (с реализацией по умолчанию, v0.2-код собирается). Только добавления, мажорная версия прежняя.
+- v0.3 (2026-12-15): универсальная модель аппарата (роли поверхностей и роторов, `TiltJoint` для tilt-wing, формы сечений тел, ducted/variablePitch/coaxial, `collectiveDeg`, Sweep по высоте и геометрии, `Aircraft.configuration`); `DesignFinding`, `CaseResult.findings`, `PointResult.findings`, `IEngine::reviewDesign` (с реализацией по умолчанию, v0.2-код собирается). Только добавления, мажорная версия прежняя.
 - v0.2 (2026-12-15): цель `vtol::geom` (core/geom) до physics; полный набор операторов `Vec3` и макрос `VTOL_VEC3_FULL_OPS`; JSON без nlohmann.

@@ -73,23 +73,6 @@ struct FieldMesh {
 struct Polyline { std::string name; std::vector<Vec3> points; std::vector<double> scalar; };
 
 // Результат одной рабочей точки.
-struct PointResult {
-    FlightCondition condition;
-    Status status = Status::Ok;
-    Coefficients coeffs;
-    Wrench total;                             // размерно, относительно ref
-    std::map<std::string, Wrench> byComponent;   // "wing", "vtail", "fuselage", "rotor:front_r"
-    std::optional<StabilityDerivatives> derivatives;
-    std::vector<RotorResult> rotors;
-    std::vector<SpanLoad> spanLoads;
-    std::vector<Polar> polars;
-    std::vector<FieldMesh> fields;
-    std::vector<Polyline> lines;
-    std::map<std::string, double> scalars;    // прочее: "power_total_W", "trim_alpha_deg"...
-    std::vector<Message> messages;
-};
-
-// Результат RunCase: точки в порядке перебора sweeps (внешний цикл — sweeps[0]).
 // v0.3: замечание к конструкции. Программа сама указывает слабые места аппарата
 // (неустойчивая спираль, малый запас по срыву, перегрузка мотора в OEI и т. п.),
 // а не только печатает числа. Пороги — в docs/CONTRACT.md, «Проверки конструкции».
@@ -105,6 +88,24 @@ struct DesignFinding {
     std::string suggestion;  // что можно изменить в конструкции
 };
 
+struct PointResult {
+    FlightCondition condition;
+    Status status = Status::Ok;
+    Coefficients coeffs;
+    Wrench total;                             // размерно, относительно ref
+    std::map<std::string, Wrench> byComponent;   // "wing", "vtail", "fuselage", "rotor:front_r"
+    std::optional<StabilityDerivatives> derivatives;
+    std::vector<RotorResult> rotors;
+    std::vector<SpanLoad> spanLoads;
+    std::vector<Polar> polars;
+    std::vector<FieldMesh> fields;
+    std::vector<Polyline> lines;
+    std::map<std::string, double> scalars;    // прочее: "power_total_W", "trim_alpha_deg"...
+    std::vector<Message> messages;
+    std::vector<DesignFinding> findings;  // v0.3: замечания по точке; ядро сливает в CaseResult.findings
+};
+
+// Результат RunCase: точки в порядке перебора sweeps (внешний цикл — sweeps[0]).
 struct CaseResult {
     std::string caseId;
     std::string solverId;
@@ -112,7 +113,7 @@ struct CaseResult {
     double wallTimeSec = 0;
     Status status = Status::Ok;
     std::vector<Message> messages;
-    std::vector<DesignFinding> findings;  // v0.3: замечания решателя по этому кейсу
+    std::vector<DesignFinding> findings;  // v0.3: сводка ядра: findings всех точек (без дублей по code+where) + reviewDesign
 };
 
 }  // namespace vtol
