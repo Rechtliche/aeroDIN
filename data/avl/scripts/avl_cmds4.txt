@@ -1,0 +1,205 @@
+LOAD w_b.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_b_070.txt
+A C 1.24
+X
+ST q_b_124.txt
+
+LOAD w_t10.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_t10_070.txt
+A C 1.24
+X
+ST q_t10_124.txt
+
+LOAD w_t15.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_t15_070.txt
+A C 1.24
+X
+ST q_t15_124.txt
+
+LOAD w_t20.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_t20_070.txt
+A C 1.24
+X
+ST q_t20_124.txt
+
+LOAD w_t25.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_t25_070.txt
+A C 1.24
+X
+ST q_t25_124.txt
+
+LOAD w_o3.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_o3_070.txt
+A C 1.24
+X
+ST q_o3_124.txt
+
+LOAD w_o5.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_o5_070.txt
+A C 1.24
+X
+ST q_o5_124.txt
+
+LOAD w_o7.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_o7_070.txt
+A C 1.24
+X
+ST q_o7_124.txt
+
+LOAD w_a2.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_a2_070.txt
+A C 1.24
+X
+ST q_a2_124.txt
+
+LOAD w_a3.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_a3_070.txt
+A C 1.24
+X
+ST q_a3_124.txt
+
+LOAD w_a4.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_a4_070.txt
+A C 1.24
+X
+ST q_a4_124.txt
+
+LOAD w_o5t20.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_o5t20_070.txt
+A C 1.24
+X
+ST q_o5t20_124.txt
+
+LOAD w_o7t20.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_o7t20_070.txt
+A C 1.24
+X
+ST q_o7t20_124.txt
+
+LOAD w_o5t20x805.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_o5t20x805_070.txt
+A C 1.24
+X
+ST q_o5t20x805_124.txt
+
+LOAD w_o5t20x780.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_o5t20x780_070.txt
+A C 1.24
+X
+ST q_o5t20x780_124.txt
+
+LOAD w_bx805.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_bx805_070.txt
+A C 1.24
+X
+ST q_bx805_124.txt
+
+LOAD w_bx780.avl
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+A C 0.70
+X
+ST q_bx780_070.txt
+A C 1.24
+X
+ST q_bx780_124.txt
+
+QUIT

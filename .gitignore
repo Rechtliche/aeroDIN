@@ -1,0 +1,10 @@
+/build*/
+/out/
+/.vs/
+/.vscode/
+/.idea/
+CMakeUserPresets.json
+*.user
+/vcpkg_installed/
+compile_commands.json
+data/avl/tools/

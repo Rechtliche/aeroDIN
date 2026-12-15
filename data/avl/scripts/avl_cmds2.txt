@@ -1,0 +1,57 @@
+LOAD vtol_full.avl
+MASS vtol.mass
+MSET
+0
+OPER
+D2 PM 0
+D1 RM 0
+D3 YM 0
+C1
+V 20
+
+X
+ST st_full_20.txt
+FS fs_full_20.txt
+C1
+V 15
+
+X
+ST st_full_15.txt
+FS fs_full_15.txt
+C1
+V 20
+
+X
+
+MODE
+N
+W eig_full_20.txt
+
+LOAD vtol_x812.avl
+OPER
+D2 PM 0
+A C 0.64
+X
+ST st_x812_cl064.txt
+A C 1.30
+X
+ST st_x812_cl130.txt
+
+LOAD vtol_x780.avl
+OPER
+D2 PM 0
+A C 0.64
+X
+ST st_x780_cl064.txt
+A C 1.30
+X
+ST st_x780_cl130.txt
+
+LOAD vtol_x800.avl
+OPER
+D2 PM 0
+A C 0.64
+X
+ST st_x800_cl064.txt
+
+QUIT

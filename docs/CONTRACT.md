@@ -1,0 +1,81 @@
+# Контракт модулей aeroDIN (v0.3, 2026-12-15)
+
+Программа универсальная: самолёт любой схемы, мультиротор, VTOL любого вида (tilt-rotor, tilt-wing, lift+cruise, tailsitter, tilt-tri), планер. Ни один модуль не зашивает конкретный аппарат: число поверхностей, тел и роторов любое, имена берутся из данных, роли (`SurfaceRole`, `RotorRole`) только для GUI и отчётов. Tilt-tri ред. 7.4 — первый тестовый проект, а не цель.
+
+Владелец контракта — тред интеграции. Код модулей зависит только от `interfaces/` и друг от друга так, как показано ниже.
+
+## Папки и владельцы
+
+| Папка | Владелец (тред) | Что внутри | CMake-цель |
+| --- | --- | --- | --- |
+| `interfaces/` | интеграция | заголовки контракта `vtol/*.hpp`, без внешних зависимостей | `vtol::interfaces` (INTERFACE) |
+| `core/geom/` | ядро | профили NACA/.dat, сплайны, VLM-решётка из `LiftingSurface`, генерация лопасти и поза ротора при tilt, поверхностные сетки, STL, .msh, запись VTU/VTP/PVD, `Atmosphere::isa` | `vtol::geom` (STATIC) |
+| `physics/` | физика и массы | решатели (`ISolver`), анализ профилей (`IAirfoilAnalyzer`), массы (`computeMassProperties`) | `vtol::physics` (STATIC) |
+| `core/` | ядро | `IEngine`: проект, JSON, реестр решателей, запуск sweep в потоках, экспорт CSV/VTK/AVL, `Atmosphere::isa` | `vtol::core` (STATIC) |
+| `gui/` | интерфейс | Qt 6 Widgets + VTK, работает только через `IEngine` | `vtol_gui` (exe) |
+| `app/` | интеграция | `vtol_cli` (пакетный запуск), интеграционные тесты | `vtol_cli` (exe) |
+| `data/` | интеграция | проект аппарата, чертежи, CAD, параметры | — |
+
+Зависимости: `geom → interfaces`; `physics → interfaces, geom`; `core → interfaces, geom, physics`; `gui → interfaces, core`; `app → всё`. GUI не включает заголовки physics.
+
+## Правила
+
+1. Единицы в API — СИ, углы в радианах внутри решателей; в структурах `FlightCondition`, JSON и GUI — градусы (поля `...Deg`).
+2. Система координат геометрии: x назад от носка, y вправо, z вверх (как в чертежах и AVL). Моменты — относительно `Aircraft::refPoint`, если решатель не получил `options["ref"]="cg"`.
+3. Решатель не бросает исключений наружу: ошибки через `PointResult::status` и `messages`. Проверяет `ProgressSink::isCancelled()` хотя бы раз в 0,2 с.
+4. Пустое поле результата = «не считалось». GUI показывает только заполненное.
+5. `id` решателей: `panel2d`, `llt`, `vlm`, `bemt`, `coupled` (винт + крыло), `trim`, `panel3d`, `rans2d`. Новые id — сообщить интеграции.
+6. Изменение контракта: добавлять поля можно в любой момент (минорная версия), переименование или удаление — только через интеграцию (мажорная версия, `kContractVersionMajor`).
+7. Внешние библиотеки: JSON — собственный парсер ядра (порядок и неизвестные ключи сохраняются, BOM читается), Qt 6.5+ и VTK 9.3 (gui), GoogleTest (тесты). Подключение через vcpkg (`vcpkg.json` в корне) или `find_package`; без найденной библиотеки модуль должен собираться с понятной ошибкой CMake.
+8. Сборка: `cmake -S . -B build && cmake --build build && ctest --test-dir build`. Цель — MSVC 2022 на Windows; Linux GCC 13 — для проверки в облаке. Без предупреждений на `/W4` и `-Wall -Wextra`.
+
+## Универсальность (v0.3)
+
+- **Поверхности:** `LiftingSurface.role` (Wing, HorizontalTail, VerticalTail, VTail, Canard, Fin, Winglet, Other), `tilt` — поворотное крыло или стабилизатор (`TiltJoint`: pivot, axis, minDeg, maxDeg, controlName; угол в `controlsDeg[controlName]`).
+- **Тела:** `Body.shape` (Octagon, Ellipse, SuperEllipse с `superEllipseExponent`, Revolution), `tilt` или `tiltWithRotor` для поворотной гондолы.
+- **Роторы:** `role` (Lift, Cruise, LiftAndCruise, Tail, Other), `ducted` + `ductChord`, `variablePitch` (шаг в `RotorState.collectiveDeg`), `coaxialWith`. Неподвижный винт: `tiltMinDeg == tiltMaxDeg`.
+- **Массы:** `attachedTo` = `rotor:<id>`, `surface:<id>`, `gear:px,py,pz:ax,ay,az` или пусто.
+- **Sweep:** параметры `altitude` и `geometry` (`target` — путь в проекте, например `surfaces/vtail/sections/1/chord`) для параметрических исследований конструкции.
+- **Запрещено в коде модулей:** сравнения с конкретными id (`"front_r"`, `"vtail"`), фиксированное число роторов или поверхностей, константы аппарата. Всё — из `Aircraft`.
+
+## Эталоны и проверка конструкции (v0.3)
+
+- **Данные пользователя не истина.** Проект tilt-tri и результаты AVL — это проверка совпадения на одинаковых входных данных, а не доказательство правильности. Сам аппарат тоже не идеален.
+- **Правильность методов** проверяется только по независимым эталонам: аналитика (Жуковский, эллиптическое крыло, теория импульса), XFOIL, опубликованные эксперименты (NACA TR/TN, продувки UIUC, данные винтов APC/UIUC). Совпадение с AVL — вторая ступень: проверка, что мы читаем ту же геометрию.
+- **Программа сама указывает на слабые места.** Решатели кладут замечания в `PointResult.findings`, ядро сливает их в `CaseResult.findings` (без дублей по code + where, с худшим value) (`DesignFinding`: severity, code, category, text, where, value, threshold, unit, suggestion), `IEngine::reviewDesign` собирает их по всем кейсам. GUI показывает их отдельным списком «Замечания к конструкции».
+
+| code | Условие (по умолчанию) | Severity |
+| --- | --- | --- |
+| `static_margin_low` / `static_margin_negative` | запас (Xnp − Xcg)/САХ < 5 % / < 0 | Warning / Critical |
+| `spiral_unstable` | Re λ спиральной моды > 0, время удвоения < 20 с — Warning, < 8 с — Critical | Warning / Critical |
+| `dutch_roll_damping_low` | ζ голландского шага < 0,08 | Warning |
+| `short_period_damping_low` | ζ короткопериодической < 0,35 | Warning |
+| `cnb_negative` | Cnβ < 0 | Critical |
+| `stall_margin_low` | CL крейсера > 0,8·CLmax | Warning |
+| `hover_thrust_margin_low` | T_max/W < 1,3 в висении | Warning |
+| `oei_uncontrollable` | при отказе любого ротора нет баланса сил и моментов | Critical |
+| `motor_overload` | ток или мощность мотора > паспорта в любом кейсе | Warning |
+| `transition_corridor_gap` | в коридоре перехода есть V без баланса | Critical |
+
+Пороги — значения по умолчанию, пользователь меняет их в проекте (`designChecks` в JSON). Новые коды — сообщить интеграции.
+
+## Данные аппарата
+
+- `data/vtol_tilt_tri_rev7.4.vtol.json` — проект tilt-tri ред. 7.4 (геометрия, роторы, кейсы, эталонные значения и список допущений).
+- `data/vtol_tilt_tri_chertezhi_rev6-7.4.pdf` (+ текст `chertezhi_text.txt`) — чертежи, 19 листов.
+- `data/cad/VTOL_rev7_maket_shrinkwrap_1-1.stl` — оболочка всего аппарата, мм, в системе геометрии (грунт z = −142,4). Для 3D-панелей и CFD.
+- `data/cad/VTOL_rev6_sborka.stp` — сборка ред. 6 (STEP). Полные STL ред. 6 и печатный макет 1:9,3 — в корне `/mnt/project-files/`.
+- `data/params/VTOL_rev7_ArduPilot.param`, `VTOL_rev7_komplektaciya.xlsx` — параметры автопилота и комплектация с массами.
+
+## Соглашения (v0.2)
+
+- **Рули.** `controlsDeg`: `"<имя>_sym"` и `"<имя>_anti"`; просто `"<имя>"` идёт в anti при `gainSym = 0`, иначе в sym. δ_прав = gS·sym + gA·anti, δ_лев = gS·sym − gA·anti. Плюс — задняя кромка вниз (от нормали поверхности).
+- **Шасси.** Массы группы `gear` хранятся в убранном положении, `attachedTo = "gear:px,py,pz:ax,ay,az"` (точка и ось выпуска), `controlsDeg["gear"]` — угол выпуска, градусы (135 = выпущено).
+- **Знаки моментов и угловых скоростей** — как в AVL: Cl + при правом крыле вниз, Cn + при носе вправо. `omega` (p, q, r) — в связанных осях полёта; в систему геометрии переводится как (−p, q, −r).
+- **Линейная алгебра в physics** — собственный LU, без Eigen.
+- **Оси STL из Inventor** (`1_Model\STL`, `Sborka_STEP_STL`) совпадают с осями геометрии: x назад, y вправо, z вверх, мм.
+
+## История
+
+- v0.3 (2026-12-15): универсальная модель аппарата (роли поверхностей и роторов, `TiltJoint` для tilt-wing, формы сечений тел, ducted/variablePitch/coaxial, `collectiveDeg`, Sweep по высоте и геометрии, `Aircraft.configuration`); `DesignFinding`, `CaseResult.findings`, `PointResult.findings`, `IEngine::reviewDesign` (с реализацией по умолчанию, v0.2-код собирается). Только добавления, мажорная версия прежняя.
+- v0.2 (2026-12-15): цель `vtol::geom` (core/geom) до physics; полный набор операторов `Vec3` и макрос `VTOL_VEC3_FULL_OPS`; JSON без nlohmann.
