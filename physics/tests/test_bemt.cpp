@@ -228,6 +228,14 @@ int main() {
         const double t1 = solveBemt(b1, w, {0, 0}, 1, o).T, t2 = solveBemt(b2, w, {0, 0}, 1, o).T;
         // висение: T ∝ σ^(2/3)…σ при постоянных оборотах — рост 6,6…10 %
         T::within("висение 5000 об/мин: T(×1.1)/T(×1)", t2 / t1, 1.066, 1.10);
+        // множитель Cd: профильная мощность растёт пропорционально, тяга почти не меняется
+        BemtOptions o3 = o;
+        o3.bladeCdScale = 1.2;
+        const BladeGeom b3 = makeBlade(rot, o3, 24);
+        T::near("bladeCdScale 1.2: cdScale = калибровка × 1.2", b3.cdScale, 1.2 * b1.cdScale, 1e-12);
+        const BemtResult r1 = solveBemt(b1, w, {0, 0}, 1, o), r3 = solveBemt(b3, w, {0, 0}, 1, o);
+        T::within("bladeCdScale 1.2: P(×1.2)/P(×1) (профильная доля мощности 15–40 %)", r3.P / r1.P, 1.03, 1.08);
+        T::within("bladeCdScale 1.2: T почти та же", r3.T / r1.T, 0.97, 1.0);
     }
 
     return T::finish("test_bemt");
