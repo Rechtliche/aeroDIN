@@ -1,4 +1,4 @@
-# Контракт модулей aeroDIN (v0.5, 2026-12-15)
+# Контракт модулей aeroDIN (v0.5, документ ред. 2026-12-15b)
 
 Программа универсальная: самолёт любой схемы, мультиротор, VTOL любого вида (tilt-rotor, tilt-wing, lift+cruise, tailsitter, tilt-tri), планер. Ни один модуль не зашивает конкретный аппарат: число поверхностей, тел и роторов любое, имена берутся из данных, роли (`SurfaceRole`, `RotorRole`) только для GUI и отчётов. Tilt-tri ред. 7.4 — первый тестовый проект, а не цель.
 
@@ -24,7 +24,7 @@
 2. Система координат геометрии: x назад от носка, y вправо, z вверх (как в чертежах и AVL). Моменты — относительно `Aircraft::refPoint`, если решатель не получил `options["ref"]="cg"`.
 3. Решатель не бросает исключений наружу: ошибки через `PointResult::status` и `messages`. Проверяет `ProgressSink::isCancelled()` хотя бы раз в 0,2 с.
 4. Пустое поле результата = «не считалось». GUI показывает только заполненное.
-5. `id` решателей: `panel2d`, `llt`, `vlm`, `bemt`, `coupled` (винт + крыло), `trim`, `panel3d`, `rans2d`. Новые id — сообщить интеграции.
+5. `id` решателей: `panel2d`, `llt`, `vlm`, `bemt`, `coupled` (винт + крыло), `trim`, `performance` (лётные характеристики), `loads` (нагрузки и V–n), `panel3d`, `rans2d`. Новые id — сообщить интеграции.
 6. Изменение контракта: добавлять поля можно в любой момент (минорная версия). Поэтому структуры контракта не инициализировать позиционно (`Airfoil{"NACA 4412", {}}`): с `-Wextra` новое поле ломает сборку. Писать по полям или с назначенными инициализаторами (`{.name = "NACA 4412"}`), переименование или удаление — только через интеграцию (мажорная версия, `kContractVersionMajor`).
 7. Внешние библиотеки: JSON — собственный парсер ядра (порядок и неизвестные ключи сохраняются, BOM читается), Qt 6.4+ (gui; 3D — собственный OpenGL 3.3, VTK не обязателен, файлы VTU/VTP пишет geom для ParaView), GoogleTest (тесты). Подключение через vcpkg (`vcpkg.json` в корне) или `find_package`; без найденной библиотеки модуль должен собираться с понятной ошибкой CMake.
 8. Сборка: `cmake -S . -B build && cmake --build build && ctest --test-dir build`. Цель — MSVC 2022 на Windows; Linux GCC 13 — для проверки в облаке. Без предупреждений на `/W4` и `-Wall -Wextra`.
@@ -58,6 +58,8 @@
 | `local_stall` | местный cl > 0,9·clmax хотя бы на одной полосе | Warning |
 | `trim_infeasible` | балансировка не найдена в пределах рулей и оборотов | Critical |
 | `transition_corridor_gap` | в коридоре перехода есть V без баланса | Critical |
+| `root_bending_over_limit` | расчётный корневой изгиб (× `safetyFactor`, по умолчанию 1,5) > `maxRootBending_Nm` (решатель `loads`) | Critical |
+| `gust_exceeds_maneuver` | n порыва при VC (Пратт, с ограничением CLmax/CLmin) > n манёвра (`nPos`, по умолчанию 3,8) | Warning |
 
 Пороги — значения по умолчанию, пользователь меняет их в проекте (`designChecks` в JSON). Новые коды — сообщить интеграции.
 
@@ -77,9 +79,11 @@
 | `panel2d` | `surface`, `section` (индекс) или `airfoil` (имя), `Re`, `Mach`, `nCrit`, `viscous` (0/1). α — из `FlightCondition.alphaDeg`, поляра — через `Sweep` по `alpha`. Результат: `polars[0]` (одна точка), `fields`/`lines` с Cp(x), `coeffs` CL/CD/Cm |
 | `llt` | как `vlm`, одна панель по хорде (Вайсингер) |
 | `vlm` | `nSpanWing`, `nSpanOther`, `nChord`, `bodies`, `viscous`, `derivatives`, `modes`, `ref` (`ref`/`cg`), `dragAreaExtra_m2`, `groundEffect` |
-| `bemt` | `nPsi`, `driveEfficiency`; роторы и `rpm`/`thrustN` — из `FlightCondition.rotors` |
+| `bemt` | `nPsi`, `driveEfficiency`; привод: `drive` (`auto`/`eta`/`electric`), `escEfficiency`, `soc`, `maxDuty`, `batteryMaxCurrent`, `extraCurrent_A` (общие для всех решателей с роторами, после physics/solvers-v1 @482d2d6); роторы и `rpm`/`thrustN` — из `FlightCondition.rotors` |
 | `coupled` | опции `vlm` + `slipstream` |
 | `trim` | `full6`, `oei`, `corridor`, `mass`, `freeControls` (через запятую) |
+| `performance` | `vMin` (пусто — 1,1·Vs), `vMax`, `vStep`, `alphaMaxDeg`, `reserve` (доля энергии АКБ), `mass`, `motorPowerMaxW`, `driveEfficiency`, `nSpanWing`, `nChord`, `nPsi`. Результат: `polars[0]` — сбалансированная поляра CL–CD по V; `lines` `P_electric_W(V)` и `climbRate_mps(V)` (x = V, значение в `scalar`); scalars `perf_*`: `CLmax`, `Vs_mps`, `CD0`, `k`, `oswald_e`, `Kmax`, `V_Kmax_mps`, `Kmax_fit`, `V_minP_mps`, `Pmin_W`, `V_bestRange_mps`, `endurance_min`, `range_km`, `rocMax_mps`, `V_roc_mps`, `excess_thrust_to_weight_max`, `P_at_V_W`, `CL_at_V`, `energy_usable_Wh`. Скороподъёмность = V·min((T−D)/W, 1) на полном газе (предел оборотов модели electric и, если задан, мощности мотора); без мотора с Kv и без предела не выводится |
+| `loads` | `n` (число, `design`, `design-`), `mode` (`point`/`alpha`/`trim`), `rotorMounts` (`auto`/`none`/`rotor:surface,…`), `elasticAxis` (доля хорды, 0,25), `rootStation` (м или `body`), `safetyFactor` (1,5), `maxRootBending_Nm`, `nPos` (3,8), `nNeg` (−1,5), `VC`, `VD` (1,25·VC), `Ude`, `CLmax`, `CLmin`, `massRelief`, `vn`, `mass`, `nSpanWing`, `nChord`. Результат: `spanLoads` (shear, bendingMoment, torsion), линии `loads_shear|bending|torsion:<поверхность>[:left]`, `vn_maneuver`, `vn_gust_pos`, `vn_gust_neg`; scalars `loads_root_*`, `loads_station_*`, `vn_*`. Изгиб «конец вверх» и кручение «на кабрирование» положительны на обеих половинах |
 
 ## Данные аппарата
 
@@ -99,6 +103,7 @@
 
 ## История
 
+- Документ ред. 2026-12-15b (контракт v0.5, структуры не менялись): решатели `performance` и `loads` в таблице опций, коды `root_bending_over_limit` и `gust_exceeds_maneuver`.
 - v0.5 (2026-12-15): `MeasuredPolar` и `Airfoil.polars` (внешние поляры XFOIL/продувок, читает ядро); определения CT/CP/J/FM, опорной точки моментов и запаса; коды `local_stall`, `trim_infeasible`.
 - v0.4 (2026-12-15): `Coefficients.filled` (биты посчитанных полей, 0 = решатель до v0.4); таблица опций решателей; VTK в GUI не обязателен.
 - v0.3 (2026-12-15): универсальная модель аппарата (роли поверхностей и роторов, `TiltJoint` для tilt-wing, формы сечений тел, ducted/variablePitch/coaxial, `collectiveDeg`, Sweep по высоте и геометрии, `Aircraft.configuration`); `DesignFinding`, `CaseResult.findings`, `PointResult.findings`, `IEngine::reviewDesign` (с реализацией по умолчанию, v0.2-код собирается). Только добавления, мажорная версия прежняя.
