@@ -122,6 +122,17 @@ PropagationResult propagate(const UncertaintyModel& model, const std::vector<Unc
             xs.push_back(xp);
             xs.push_back(xm);
         }
+    // сдвиг среднего: у входа, у которого среднее распределения ≠ номиналу (погрешности методов), — расчёт
+    // в точке среднего, а не экстраполяция производной из номинала (величина может быть нелинейной)
+    std::vector<std::size_t> atMean(n, 0);
+    if (!mc)
+        for (std::size_t i = 0; i < n; ++i)
+            if (std::abs(inputs[i].distMean() - inputs[i].nominal) > 1e-12 * (1 + std::abs(inputs[i].nominal))) {
+                auto xm = x0;
+                xm[i] = inputs[i].distMean();
+                atMean[i] = xs.size();
+                xs.push_back(xm);
+            }
     int failed = 0;
     std::string err;
     const auto ys = evaluateAll(model, xs, opt, failed, 0.0, mc ? 0.2 : 1.0, err);
@@ -136,12 +147,14 @@ PropagationResult propagate(const UncertaintyModel& model, const std::vector<Unc
         QuantityStats& s = res.q[k];
         s.nominal = v;
         s.dQdx.assign(n, kNaN);
+        s.deltaQ.assign(n, kNaN);
         s.varShare.assign(n, 0);
         if (wantD)
             for (std::size_t i = 0; i < n; ++i) {
                 const double yp = valueOf(ys[1 + 2 * i], k), ym = valueOf(ys[2 + 2 * i], k), h = inputs[i].halfStep();
                 if (std::isfinite(yp) && std::isfinite(ym)) {
                     s.dQdx[i] = (yp - ym) / (2 * h);
+                    s.deltaQ[i] = yp - ym;
                 } else if (std::isfinite(yp) || std::isfinite(ym)) {  // одна сторона не посчиталась
                     s.dQdx[i] = std::isfinite(yp) ? (yp - v) / h : (v - ym) / h;
                     res.notes.push_back(k + " по " + inputs[i].name + ": односторонняя разность (вторая сторона не посчиталась)");
@@ -151,20 +164,47 @@ PropagationResult propagate(const UncertaintyModel& model, const std::vector<Unc
         double mean = v, var = 0;
         bool complete = true;
         std::vector<double> part(n, 0);
+        bool uniformMatters = false;
         for (std::size_t i = 0; i < n && wantD; ++i) {
             if (!std::isfinite(s.dQdx[i])) { complete = false; continue; }
-            mean += s.dQdx[i] * (inputs[i].distMean() - inputs[i].nominal);
+            double shift = s.dQdx[i] * (inputs[i].distMean() - inputs[i].nominal);
+            if (atMean[i]) {
+                const double ya = valueOf(ys[atMean[i]], k);
+                if (std::isfinite(ya)) shift = ya - v;
+            }
+            mean += shift;
             part[i] = std::pow(s.dQdx[i] * inputs[i].distSd(), 2);
             var += part[i];
         }
         if (var > 0)
-            for (std::size_t i = 0; i < n; ++i) s.varShare[i] = part[i] / var;
+            for (std::size_t i = 0; i < n; ++i) {
+                s.varShare[i] = part[i] / var;
+                if (inputs[i].dist == UncertainInput::Dist::Uniform && s.varShare[i] > 0.01) uniformMatters = true;
+            }
         if (!mc) {
             if (!complete) res.notes.push_back(k + ": часть разностей не посчиталась, разброс занижен");
             s.mean = mean;
             s.sd = std::sqrt(var);
-            s.p05 = mean - kZ95 * s.sd;
-            s.p95 = mean + kZ95 * s.sd;
+            if (!uniformMatters) {  // сумма нормальных — нормальна, квантили точны
+                s.p05 = mean - kZ95 * s.sd;
+                s.p95 = mean + kZ95 * s.sd;
+            } else {  // есть равномерные входы: квантили по выборке линейной модели (без новых расчётов)
+                std::mt19937 g(opt.seed);
+                std::vector<double> v2(20000);
+                for (double& q : v2) {
+                    q = mean;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        if (!std::isfinite(s.dQdx[i])) continue;
+                        const auto& in = inputs[i];
+                        const double x = in.dist == UncertainInput::Dist::Normal ? in.mean + in.sd * normal01(g)
+                                                                                 : in.lo + (in.hi - in.lo) * uniform01(g);
+                        q += s.dQdx[i] * (x - in.distMean());
+                    }
+                }
+                std::sort(v2.begin(), v2.end());
+                s.p05 = percentile(v2, 0.05);
+                s.p95 = percentile(v2, 0.95);
+            }
         }
     }
 
@@ -424,7 +464,8 @@ void scalePolarRows(std::vector<std::array<double, 4>>& rows, double kClMax, dou
 // Решатель
 namespace {
 
-const char* kVersion = "0.1.0";
+const char* kVersion = "0.1.1";
+constexpr double kTrimPowerNoiseW = 3.0;  // шум мощности балансировки tilt-tri в висении (тред физики, 2026-12-15)
 
 class LocalRegistry final : public SolverRegistry {
 public:
@@ -914,6 +955,23 @@ public:
             if (ctOn && po.method == "mc")
                 pr.messages.push_back(makeMessage(Message::Level::Info, "Монте-Карло: нормальные входы — полный расчёт, тела — линейная поправка"));
             for (const auto& n : r.notes) pr.messages.push_back(makeMessage(Message::Level::Warning, "uncertainty: " + n));
+            if (po.method == "linear")
+                pr.messages.push_back(makeMessage(Message::Level::Info,
+                    "linear: среднее — расчётом в среднем каждого смещённого входа; p05/p95 — по выборке линейной модели "
+                    "(20000), если есть равномерные входы, иначе нормальные квантили"));
+            // шум балансировки (trim) ±1–3 Вт: разность меньше 10 шумов — производная ненадёжна
+            for (const char* q : {"power_hover_W", "power_cruise_W"}) {
+                auto it = r.q.find(q);
+                if (it == r.q.end()) continue;
+                for (std::size_t i = 0; i < ins.size(); ++i) {
+                    const double d = it->second.deltaQ[i];
+                    if (std::isfinite(d) && std::abs(d) < 10 * kTrimPowerNoiseW && it->second.varShare[i] > 0.01)
+                        pr.messages.push_back(makeMessage(Message::Level::Warning,
+                            std::string("uncertainty: ") + q + " по " + ins[i].name + ": разность " + fmt(d) +
+                                " Вт меньше 10 шумов балансировки (≈" + fmt(kTrimPowerNoiseW) +
+                                " Вт), производная ненадёжна — увеличить σ или step"));
+                }
+            }
             if (r.failedEvaluations > 0)
                 pr.messages.push_back(makeMessage(Message::Level::Warning,
                     "uncertainty: не посчитано " + std::to_string(r.failedEvaluations) + " вариантов из " + std::to_string(r.evaluations)));

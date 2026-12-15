@@ -104,12 +104,23 @@ void testLinearExact() {
     T::near("среднее Q с учётом смещения равномерного входа", q.mean, 7.0, 1e-9);
     const double sd = std::sqrt(std::pow(3 * 0.1, 2) + std::pow(2 * 0.3, 2) + std::pow(0.5 * 4 / std::sqrt(12.0), 2));
     T::rel("σ(Q) = √Σ(a_i σ_i)²", q.sd, sd, 1e-9);
-    T::rel("p95 = среднее + 1.645 σ", q.p95, 7.0 + 1.6448536269514722 * sd, 1e-9);
+    // только нормальные входы — квантили нормальные точно
+    std::vector<UncertainInput> inN{normal("x0", 1.0, 0.1), normal("x1", 2.0, 0.3), normal("x2", 1.0, 0.5)};
+    PropagationResult rn = propagate(model, inN, po);
+    const double sdN = std::sqrt(0.09 + 0.36 + 0.0625);
+    T::rel("нормальные входы: p95 = среднее + 1.645 σ", rn.q.at("Q").p95, 6.5 + 1.6448536269514722 * sdN, 1e-9);
+    // один равномерный вход: квантили равномерного, а не нормального распределения
+    auto lin2 = [](const std::vector<double>& x) { return UncertaintyOutputs{{"Q", 0.5 * x[0]}, {"S", x[0] * x[0]}}; };
+    PropagationResult ru = propagate(lin2, {uniform("u", 1.0, 0.0, 4.0)}, po);
+    T::near("равномерный U[0, 4]: p05 = 0.5·0.2 (не нормальное 1 − 1.645·0.577)", ru.q.at("Q").p05, 0.1, 0.01);
+    T::near("равномерный U[0, 4]: p95 = 0.5·3.8", ru.q.at("Q").p95, 1.9, 0.01);
+    // среднее нелинейной величины: расчёт в среднем входа, а не экстраполяция из номинала
+    T::near("S = u²: среднее = S(E[u]) = 4, расчётом в E[u] (экстраполяция из номинала дала бы 3; точное E[u²] = 5.33 — только mc)", ru.q.at("S").mean, 4.0, 1e-12);
     double share = 0;
     for (double s : q.varShare) share += s;
     T::near("доли дисперсии в сумме 1", share, 1, 1e-12);
     T::rel("доля x1 = (2·0.3)²/σ²", q.varShare[1], 0.36 / (sd * sd), 1e-9);
-    T::truth("расчётов 2N+1 = 7", r.evaluations == 7);
+    T::truth("расчётов 2N+1 + 1 (среднее смещённого x2) = 8", r.evaluations == 8);
 }
 
 void testMonteCarlo() {
@@ -389,6 +400,9 @@ void testTiltTriTail() {
     const double oursNoBodies = scalar(nb, "d(Xnp_m)/d(" + p + ")") * 2 * h / dS;
     std::printf("   без тел: dXnp/dS = %.4f 1/м\n", oursNoBodies);
     T::rel("dXnp/dS_vtail без тел (как в ручной формуле): против полной формулы (±20 %)", oursNoBodies, handFull, 0.20);
+    // Независимый VLM проверяющего (tools/review, geom::buildLattice 10×50, без тел, невязкий, data/avl/vtol.avl,
+    // обе хорды ±0.01 м): dXnp/dS = 0.0695 1/м (комментарий к PR 19). Другая решётка и файл AVL — допуск ±7 %.
+    T::rel("dXnp/dS_vtail без тел против независимого VLM проверяющего 0.0695 (±7 %)", oursNoBodies, 0.0695, 0.07);
     T::within("запас tilt-tri в номинале (AVL 12.4 %, ручной 15–17 %)", scalar(r, "static_margin_mac_nominal"), 0.08, 0.20);
 }
 

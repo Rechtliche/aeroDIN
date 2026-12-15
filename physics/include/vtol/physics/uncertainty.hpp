@@ -58,6 +58,7 @@ struct QuantityStats {
     int samples = 0;                 // Монте-Карло: число образцов, где величина посчиталась
     std::vector<double> dQdx;        // по входам, NaN — разность не посчиталась
     std::vector<double> varShare;    // доля дисперсии от входа (линейно), 0…1
+    std::vector<double> deltaQ;      // Q(x+h) − Q(x−h) по входам: сравнивать с шумом расчёта
 };
 
 struct PropagationResult {
