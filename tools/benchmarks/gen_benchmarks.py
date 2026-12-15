@@ -187,10 +187,9 @@ CLa_w, e_w = glauert(AR_w, taper(lam_w), N=161)
 dump("llt.json", {
     "id": "llt_glauert",
     "source": "Несущая линия Прандтля, решение Глауэрта рядом Фурье (81 и 161 член, сходимость < 0.1 %). Anderson §5.3; Glauert, The Elements of Aerofoil and Airscrew Theory. Helmbold — приближение для малых λ (Helmbold 1942).",
-    "use": "vlm/llt, viscous=0, bodies=0, крыло без стреловидности по линии 1/4 хорд, без крутки, плоский профиль (α от нулевой подъёмной силы). Эллиптическое крыло — многими сечениями.",
-    "tolerance": {"note": "Прандтль завышает CLα при малых λ; VLM должен сходиться к LLT с ростом λ",
-                  "CLalpha_rel_by_AR": {"50": 0.01, "20": 0.015, "12": 0.03, "10": 0.03, "8": 0.04, "6": 0.05, "4": 0.07},
-                  "CLalpha_vs_Helmbold_rel_AR_le_6": 0.04, "e_abs": 0.02},
+    "use": "Только для решателя по теории несущей линии Прандтля (если появится) и для e. Для vlm и llt (Вайсингер) эталон — lifting_surface.json: Прандтль завышает CLα при малых λ (−10 % у VLM при λ 4). Отсюда для VLM — лишь тенденция: при λ ≥ 20 VLM ниже Прандтля не более чем на 2,5 % и разница убывает с ростом λ.",
+    "tolerance": {"CLalpha_rel_prandtl_solver": 0.01, "e_abs": 0.02,
+                  "vlm_trend": "0 < (LLT − VLM)/LLT < 0.025 при λ ≥ 20, убывает с ростом λ"},
     "a0_perRad": round(2 * math.pi, 6),
     "cases": llt_cases,
     "exampleWing": {"note": "крыло tilt-tri (λ 9.46, сужение 0.651), теория — не AVL",
@@ -198,7 +197,59 @@ dump("llt.json", {
 })
 
 
-# ---------------------------------------------------------------- Теория импульса
+# ---------------------------------------------------------------- Теория несущей поверхности (VLM интеграции)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from vlm_ref import vlm  # noqa: E402
+
+
+def richardson(vals):
+    """vals при ns, 2ns, 4ns → (экстраполяция, порядок, оценка погрешности самой мелкой сетки)."""
+    d1, d2 = vals[1] - vals[0], vals[2] - vals[1]
+    p = math.log2(d1 / d2) if d1 * d2 > 0 and abs(d2) > 1e-12 else 1.0
+    ext = vals[2] + d2 / (2**p - 1)
+    return ext, p, abs(ext - vals[2])
+
+
+# Проверка 1: Bertin & Cummings, Aerodynamics for Engineers, пример VLM: AR 5, λ 1, Λc/4 45°, 4 панели на полуразмах, 1 по хорде
+_t45 = math.tan(math.radians(45))
+bertin = float(vlm(lambda y: 0.2, lambda y: abs(y) * _t45, 1.0, 1, 8, uniform=True)[0])
+assert abs(bertin - 3.443) < 0.005, bertin
+# Проверка 2: круглое крыло (AR 4/π), теория несущей поверхности (Kinner 1937): CLα ≈ 1,790
+_circ = [float(vlm(lambda y: math.sqrt(max(0.0, 1 - (2 * y) ** 2)), lambda y: 0.0, 1.0, 16, ns)[0]) for ns in (40, 80, 160)]
+circ_ext = richardson(_circ)[0]
+assert rel(circ_ext, 1.790) < 0.015, circ_ext
+
+ls_cases = []
+shapes = (("elliptic", None), ("rect", 1.0), ("taper0.5", 0.5), ("taper0.25", 0.25))
+for AR in (4, 6, 8, 10, 12, 20):
+    for name, lam in shapes:
+        if lam is None:
+            c0 = 4 / (math.pi * AR)
+            ch = (lambda c0: (lambda y: c0 * math.sqrt(max(0.0, 1 - (2 * y) ** 2))))(c0)
+        else:
+            cr = 2 / (AR * (1 + lam))
+            ch = (lambda cr, lam: (lambda y: cr * (1 - (1 - lam) * abs(2 * y))))(cr, lam)
+        surf = [float(vlm(ch, lambda y: 0.0, 1.0, 8, ns)[0]) for ns in (40, 80, 160)]
+        weis = [float(vlm(ch, lambda y: 0.0, 1.0, 1, ns)[0]) for ns in (40, 80, 160)]
+        e1, p1, u1 = richardson(surf)
+        e2, p2, u2 = richardson(weis)
+        pr = next(c["CLalpha_perRad"] for c in llt_cases if c["planform"] == name and c["AR"] == AR)
+        ls_cases.append({"planform": name, "AR": AR, "taper": lam,
+                         "CLalpha_perRad": round(e1, 4), "uncertainty_perRad": round(max(u1, 1e-4), 4),
+                         "CLalpha_Weissinger_perRad": round(e2, 4),
+                         "grid_ns_40_80_160_nc8": [round(v, 4) for v in surf],
+                         "vsPrandtl_pct": round(100 * (e1 / pr - 1), 2)})
+dump("lifting_surface.json", {
+    "id": "lifting_surface_vlm_ref",
+    "source": "Теория несущей поверхности: независимый VLM интеграции (tools/benchmarks/vlm_ref.py), подковы на 1/4 панели, точки на 3/4, косинусное разбиение по размаху, nc = 8, экстраполяция Ричардсона по ns = 40/80/160. Проверен на примере Bertin & Cummings и на круглом крыле Kinner.",
+    "use": "vlm и llt, viscous=0, bodies=0: плоское крыло без крутки и V, линия 1/4 хорд прямая и без стреловидности; CLα на рад от нулевой подъёмной силы. Для llt (Вайсингер, одна панель по хорде) — поле CLalpha_Weissinger_perRad.",
+    "tolerance": {"CLalpha_rel_default_grid": 0.03, "CLalpha_rel_converged": 0.01,
+                  "note": "VLM сходится по размаху примерно с первым порядком; на сетке по умолчанию решатель может быть выше эталона на 1–2 %. Дополнительно проверять, что ошибка убывает при удвоении nSpan."},
+    "validation": {"BertinCummings_AR5_sweep45_4x1": {"ours": round(bertin, 4), "book": 3.443},
+                   "circularWing_Kinner": {"ours_extrapolated": round(circ_ext, 4), "theory": 1.790}},
+    "cases": ls_cases,
+})
+
 def isa(h):
     T0, p0, L, R, g0 = 288.15, 101325.0, 0.0065, 287.05287, 9.80665
     T = T0 - L * h
@@ -237,6 +288,10 @@ for h, rr in ((0, 1.2250), (1000, 1.1117), (5000, 0.73612), (11000, 0.36392)):
 dump("isa.json", {"id": "isa", "source": "ISO 2533 / ГОСТ 4401-81, тропосфера", "tolerance": {"rho_rel": 0.0005}, "cases": isa_rows})
 
 print("benchmarks written to", OUT)
+print("Bertin", bertin, "circular", circ_ext)
+for c in ls_cases:
+    if c["planform"] == "rect":
+        print("LS", c)
 for c in llt_cases:
     if c["AR"] in (6, 10):
         print(c)

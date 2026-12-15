@@ -8,3 +8,4 @@ CMakeUserPresets.json
 /vcpkg_installed/
 compile_commands.json
 data/avl/tools/
+__pycache__/

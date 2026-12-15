@@ -1,0 +1,358 @@
+{
+ "id": "lifting_surface_vlm_ref",
+ "source": "Теория несущей поверхности: независимый VLM интеграции (tools/benchmarks/vlm_ref.py), подковы на 1/4 панели, точки на 3/4, косинусное разбиение по размаху, nc = 8, экстраполяция Ричардсона по ns = 40/80/160. Проверен на примере Bertin & Cummings и на круглом крыле Kinner.",
+ "use": "vlm и llt, viscous=0, bodies=0: плоское крыло без крутки и V, линия 1/4 хорд прямая и без стреловидности; CLα на рад от нулевой подъёмной силы. Для llt (Вайсингер, одна панель по хорде) — поле CLalpha_Weissinger_perRad.",
+ "tolerance": {
+  "CLalpha_rel_default_grid": 0.03,
+  "CLalpha_rel_converged": 0.01,
+  "note": "VLM сходится по размаху примерно с первым порядком; на сетке по умолчанию решатель может быть выше эталона на 1–2 %. Дополнительно проверять, что ошибка убывает при удвоении nSpan."
+ },
+ "validation": {
+  "BertinCummings_AR5_sweep45_4x1": {
+   "ours": 3.4442,
+   "book": 3.443
+  },
+  "circularWing_Kinner": {
+   "ours_extrapolated": 1.7822,
+   "theory": 1.79
+  }
+ },
+ "cases": [
+  {
+   "planform": "elliptic",
+   "AR": 4,
+   "taper": null,
+   "CLalpha_perRad": 3.7367,
+   "uncertainty_perRad": 0.014,
+   "CLalpha_Weissinger_perRad": 3.7098,
+   "grid_ns_40_80_160_nc8": [
+    3.8063,
+    3.7679,
+    3.7507
+   ],
+   "vsPrandtl_pct": -10.79
+  },
+  {
+   "planform": "rect",
+   "AR": 4,
+   "taper": 1.0,
+   "CLalpha_perRad": 3.611,
+   "uncertainty_perRad": 0.0167,
+   "CLalpha_Weissinger_perRad": 3.5688,
+   "grid_ns_40_80_160_nc8": [
+    3.6762,
+    3.6441,
+    3.6278
+   ],
+   "vsPrandtl_pct": -10.36
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 4,
+   "taper": 0.5,
+   "CLalpha_perRad": 3.7049,
+   "uncertainty_perRad": 0.0168,
+   "CLalpha_Weissinger_perRad": 3.6695,
+   "grid_ns_40_80_160_nc8": [
+    3.7693,
+    3.7378,
+    3.7217
+   ],
+   "vsPrandtl_pct": -10.47
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 4,
+   "taper": 0.25,
+   "CLalpha_perRad": 3.6979,
+   "uncertainty_perRad": 0.0157,
+   "CLalpha_Weissinger_perRad": 3.6764,
+   "grid_ns_40_80_160_nc8": [
+    3.7587,
+    3.7288,
+    3.7136
+   ],
+   "vsPrandtl_pct": -10.87
+  },
+  {
+   "planform": "elliptic",
+   "AR": 6,
+   "taper": null,
+   "CLalpha_perRad": 4.3954,
+   "uncertainty_perRad": 0.0124,
+   "CLalpha_Weissinger_perRad": 4.3748,
+   "grid_ns_40_80_160_nc8": [
+    4.4637,
+    4.4245,
+    4.4078
+   ],
+   "vsPrandtl_pct": -6.73
+  },
+  {
+   "planform": "rect",
+   "AR": 6,
+   "taper": 1.0,
+   "CLalpha_perRad": 4.2137,
+   "uncertainty_perRad": 0.0162,
+   "CLalpha_Weissinger_perRad": 4.1809,
+   "grid_ns_40_80_160_nc8": [
+    4.2764,
+    4.2456,
+    4.2299
+   ],
+   "vsPrandtl_pct": -6.99
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 6,
+   "taper": 0.5,
+   "CLalpha_perRad": 4.3414,
+   "uncertainty_perRad": 0.0156,
+   "CLalpha_Weissinger_perRad": 4.3144,
+   "grid_ns_40_80_160_nc8": [
+    4.4012,
+    4.3719,
+    4.357
+   ],
+   "vsPrandtl_pct": -6.7
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 6,
+   "taper": 0.25,
+   "CLalpha_perRad": 4.3478,
+   "uncertainty_perRad": 0.0142,
+   "CLalpha_Weissinger_perRad": 4.3308,
+   "grid_ns_40_80_160_nc8": [
+    4.4028,
+    4.3758,
+    4.362
+   ],
+   "vsPrandtl_pct": -6.86
+  },
+  {
+   "planform": "elliptic",
+   "AR": 8,
+   "taper": null,
+   "CLalpha_perRad": 4.7949,
+   "uncertainty_perRad": 0.0106,
+   "CLalpha_Weissinger_perRad": 4.7788,
+   "grid_ns_40_80_160_nc8": [
+    4.8599,
+    4.8212,
+    4.8055
+   ],
+   "vsPrandtl_pct": -4.61
+  },
+  {
+   "planform": "rect",
+   "AR": 8,
+   "taper": 1.0,
+   "CLalpha_perRad": 4.5852,
+   "uncertainty_perRad": 0.0154,
+   "CLalpha_Weissinger_perRad": 4.559,
+   "grid_ns_40_80_160_nc8": [
+    4.644,
+    4.6153,
+    4.6006
+   ],
+   "vsPrandtl_pct": -5.22
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 8,
+   "taper": 0.5,
+   "CLalpha_perRad": 4.7278,
+   "uncertainty_perRad": 0.0142,
+   "CLalpha_Weissinger_perRad": 4.707,
+   "grid_ns_40_80_160_nc8": [
+    4.7822,
+    4.7556,
+    4.742
+   ],
+   "vsPrandtl_pct": -4.76
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 8,
+   "taper": 0.25,
+   "CLalpha_perRad": 4.7427,
+   "uncertainty_perRad": 0.0127,
+   "CLalpha_Weissinger_perRad": 4.7294,
+   "grid_ns_40_80_160_nc8": [
+    4.7915,
+    4.7676,
+    4.7554
+   ],
+   "vsPrandtl_pct": -4.78
+  },
+  {
+   "planform": "elliptic",
+   "AR": 10,
+   "taper": null,
+   "CLalpha_perRad": 5.0586,
+   "uncertainty_perRad": 0.0101,
+   "CLalpha_Weissinger_perRad": 5.0468,
+   "grid_ns_40_80_160_nc8": [
+    5.1215,
+    5.0838,
+    5.0686
+   ],
+   "vsPrandtl_pct": -3.39
+  },
+  {
+   "planform": "rect",
+   "AR": 10,
+   "taper": 1.0,
+   "CLalpha_perRad": 4.8376,
+   "uncertainty_perRad": 0.0145,
+   "CLalpha_Weissinger_perRad": 4.816,
+   "grid_ns_40_80_160_nc8": [
+    4.8928,
+    4.866,
+    4.8522
+   ],
+   "vsPrandtl_pct": -4.14
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 10,
+   "taper": 0.5,
+   "CLalpha_perRad": 4.9855,
+   "uncertainty_perRad": 0.0131,
+   "CLalpha_Weissinger_perRad": 4.969,
+   "grid_ns_40_80_160_nc8": [
+    5.0352,
+    5.011,
+    4.9986
+   ],
+   "vsPrandtl_pct": -3.61
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 10,
+   "taper": 0.25,
+   "CLalpha_perRad": 5.0058,
+   "uncertainty_perRad": 0.0114,
+   "CLalpha_Weissinger_perRad": 4.9951,
+   "grid_ns_40_80_160_nc8": [
+    5.0493,
+    5.028,
+    5.0171
+   ],
+   "vsPrandtl_pct": -3.56
+  },
+  {
+   "planform": "elliptic",
+   "AR": 12,
+   "taper": null,
+   "CLalpha_perRad": 5.2464,
+   "uncertainty_perRad": 0.0088,
+   "CLalpha_Weissinger_perRad": 5.2364,
+   "grid_ns_40_80_160_nc8": [
+    5.306,
+    5.2692,
+    5.2551
+   ],
+   "vsPrandtl_pct": -2.59
+  },
+  {
+   "planform": "rect",
+   "AR": 12,
+   "taper": 1.0,
+   "CLalpha_perRad": 5.0209,
+   "uncertainty_perRad": 0.0137,
+   "CLalpha_Weissinger_perRad": 5.0025,
+   "grid_ns_40_80_160_nc8": [
+    5.0729,
+    5.0476,
+    5.0346
+   ],
+   "vsPrandtl_pct": -3.43
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 12,
+   "taper": 0.5,
+   "CLalpha_perRad": 5.1693,
+   "uncertainty_perRad": 0.0121,
+   "CLalpha_Weissinger_perRad": 5.1557,
+   "grid_ns_40_80_160_nc8": [
+    5.2149,
+    5.1928,
+    5.1814
+   ],
+   "vsPrandtl_pct": -2.87
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 12,
+   "taper": 0.25,
+   "CLalpha_perRad": 5.1929,
+   "uncertainty_perRad": 0.0103,
+   "CLalpha_Weissinger_perRad": 5.1841,
+   "grid_ns_40_80_160_nc8": [
+    5.232,
+    5.213,
+    5.2032
+   ],
+   "vsPrandtl_pct": -2.78
+  },
+  {
+   "planform": "elliptic",
+   "AR": 20,
+   "taper": null,
+   "CLalpha_perRad": 5.6497,
+   "uncertainty_perRad": 0.0041,
+   "CLalpha_Weissinger_perRad": 5.6402,
+   "grid_ns_40_80_160_nc8": [
+    5.6977,
+    5.6638,
+    5.6538
+   ],
+   "vsPrandtl_pct": -1.09
+  },
+  {
+   "planform": "rect",
+   "AR": 20,
+   "taper": 1.0,
+   "CLalpha_perRad": 5.4328,
+   "uncertainty_perRad": 0.0115,
+   "CLalpha_Weissinger_perRad": 5.4214,
+   "grid_ns_40_80_160_nc8": [
+    5.4754,
+    5.4549,
+    5.4442
+   ],
+   "vsPrandtl_pct": -2.01
+  },
+  {
+   "planform": "taper0.5",
+   "AR": 20,
+   "taper": 0.5,
+   "CLalpha_perRad": 5.5682,
+   "uncertainty_perRad": 0.0095,
+   "CLalpha_Weissinger_perRad": 5.5607,
+   "grid_ns_40_80_160_nc8": [
+    5.6031,
+    5.5864,
+    5.5777
+   ],
+   "vsPrandtl_pct": -1.5
+  },
+  {
+   "planform": "taper0.25",
+   "AR": 20,
+   "taper": 0.25,
+   "CLalpha_perRad": 5.5966,
+   "uncertainty_perRad": 0.0076,
+   "CLalpha_Weissinger_perRad": 5.5918,
+   "grid_ns_40_80_160_nc8": [
+    5.6247,
+    5.6112,
+    5.6042
+   ],
+   "vsPrandtl_pct": -1.36
+  }
+ ]
+}
