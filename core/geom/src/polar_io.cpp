@@ -184,17 +184,19 @@ std::vector<std::array<double, 4>> readPolarRows(const std::string& path, const 
 
 void loadMeasuredPolar(MeasuredPolar& p) {
     if (p.file.empty()) {
-        if (std::isnan(p.Re)) p.Re = 0;
-        if (std::isnan(p.Mach)) p.Mach = 0;
-        if (std::isnan(p.nCrit)) p.nCrit = 9;
+        if (!(p.Re > 0)) p.Re = 0;
+        if (!(p.Mach > 0)) p.Mach = 0;
+        if (!(p.nCrit > 0)) p.nCrit = 9;
         normalizePolarRows(p.rows, "поляра" + (p.source.empty() ? std::string() : " (" + p.source + ")"));
         return;
     }
     PolarHeader h;
     p.rows = readPolarRows(p.file, p.format, &h);
     auto check = [&](double& mine, double fromFile, double def, bool relative, const char* name) {
-        if (std::isnan(fromFile)) { if (std::isnan(mine)) mine = def; return; }
-        if (std::isnan(mine)) { mine = fromFile; return; }
+        // NaN и значение <= 0 (умолчание контракта Re = 0, Mach = 0) — «не задано в проекте»
+        bool unset = std::isnan(mine) || !(mine > 0);
+        if (std::isnan(fromFile)) { if (unset) mine = def; return; }
+        if (unset) { mine = fromFile; return; }
         double tol = relative ? 0.01 * std::fabs(fromFile) : 0.005;
         if (std::fabs(mine - fromFile) > tol)
             throw std::runtime_error("поляра " + p.file + ": " + name + " в проекте (" + std::to_string(mine) +

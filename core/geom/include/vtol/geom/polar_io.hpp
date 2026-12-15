@@ -29,7 +29,8 @@ struct PolarHeader {
 std::vector<std::array<double, 4>> readPolarRows(const std::string& path, const std::string& format,
                                                  PolarHeader* header = nullptr);
 
-// Заполнить p.rows из p.file (путь уже абсолютный). Re/Mach/nCrit: NaN в p — «не задано в проекте»,
+// Заполнить p.rows из p.file (путь уже абсолютный). Re/Mach/nCrit: NaN или <= 0 в p — «не задано в проекте»
+// (Re = 0 и Mach = 0 — умолчания контракта),
 // берётся из шапки файла (если и там нет — Re 0, Mach 0, nCrit 9). Заданные в проекте и в шапке
 // должны совпадать (Re и nCrit 1 %, Mach ±0.005), иначе ошибка.
 // Пустой p.file — ничего не делает (rows заданы в JSON), только проверка rows.

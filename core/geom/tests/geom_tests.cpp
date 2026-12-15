@@ -431,8 +431,17 @@ TEST(polar_xfoil_csv) {
     MeasuredPolar bad = mp;
     bad.Re = 3e5;
     GCHECK_THROWS(loadMeasuredPolar(bad));
-    bad = mp; bad.Mach = 0;
+    bad = mp; bad.Mach = 0.2;
     GCHECK_THROWS(loadMeasuredPolar(bad));
+    MeasuredPolar dflt;                       // как создаст GUI: только file, Re/Mach/nCrit по умолчанию контракта
+    dflt.file = mp.file;
+    loadMeasuredPolar(dflt);
+    CHECK_NEAR(dflt.Re, 4e5, 1e-6);
+    CHECK_NEAR(dflt.Mach, 0.05, 1e-12);
+    CHECK_NEAR(dflt.nCrit, 9, 0);
+    MeasuredPolar neg = dflt; neg.Re = -1; neg.Mach = 0;
+    loadMeasuredPolar(neg);
+    CHECK_NEAR(neg.Re, 4e5, 1e-6);
     MeasuredPolar ok = mp; ok.Re = 4.02e5;  // в пределах 1 %
     loadMeasuredPolar(ok);
     CHECK_NEAR(ok.Re, 4.02e5, 0);
