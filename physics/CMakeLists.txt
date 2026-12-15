@@ -1,0 +1,29 @@
+# vtol::physics — расчётные модули: профили (панели + погранслой), поляры 360°, BEMT, VLM/LLT,
+# винт + крыло, балансировка, устойчивость, массы. Зависит только от vtol::interfaces.
+add_library(vtol_physics STATIC
+  src/airfoil2d.cpp
+  src/polardb.cpp
+  src/bemt.cpp
+  src/vlm.cpp
+  src/aero_eval.cpp
+  src/stability.cpp
+  src/trim.cpp
+  src/mass.cpp
+  src/solvers.cpp)
+add_library(vtol::physics ALIAS vtol_physics)
+target_include_directories(vtol_physics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(vtol_physics PUBLIC vtol::interfaces)
+target_compile_features(vtol_physics PUBLIC cxx_std_20)
+
+if(VTOL_BUILD_TESTS)
+  file(GLOB VTOL_PHYSICS_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp)
+  foreach(t ${VTOL_PHYSICS_TESTS})
+    get_filename_component(n ${t} NAME_WE)
+    add_executable(physics_${n} ${t})
+    target_link_libraries(physics_${n} PRIVATE vtol::physics)
+    target_compile_definitions(physics_${n} PRIVATE VTOL_DATA_DIR="${PROJECT_SOURCE_DIR}/data"
+                               VTOL_PHYSICS_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/ref")
+    target_include_directories(physics_${n} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    add_test(NAME physics.${n} COMMAND physics_${n})
+  endforeach()
+endif()
