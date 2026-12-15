@@ -35,7 +35,7 @@ struct StabilityDerivatives {
     double CLq = 0, Cmq = 0, Clp = 0, Cnr = 0, Clr = 0, Cnp = 0;
     std::map<std::string, Coefficients> dControl;   // ∂C/∂δ по каждому рулю
     double neutralPointX = 0;                       // м
-    double staticMarginMac = 0;                     // доля САХ
+    double staticMarginMac = 0;                     // доля САХ: (Xnp − Xcg)/refChord = −Cmα/CLα (Cmα относительно ЦТ)
 };
 
 struct RotorResult {

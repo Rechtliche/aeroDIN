@@ -51,33 +51,37 @@ def joukowski(mu, alpha_deg, n=361):
         u = dW / dz
     cp = 1 - np.abs(u) ** 2 / V**2
     x, y = z.real, z.imag
-    xle, xte = x.min(), x.max()
-    c = xte - xle
-    # Кутта–Жуковский: L' = ρVΓ; член +iΓ/(2π(ζ−μ)) в dW/dζ — циркуляция по часовой, Γ > 0 даёт подъём.
+    # Хорда: от ЗК (z = 2, образ ζ = 1) до самой далёкой точки контура (носок).
+    zte = 2.0 + 0j
+    zle = z[np.argmax(np.abs(z - zte))]
+    c = abs(zte - zle)
+    phi = np.angle(zte - zle)  # наклон хорды к оси x модели
+    # Подъёмная сила по Кутта–Жуковскому: L' = ρVΓ; член +iΓ/(2π(ζ−μ)) в dW/dζ — циркуляция по часовой, Γ > 0 даёт подъём.
     # Проверка тремя способами: Γ из условия Кутты, формула CL = 8πR·sin(α+β)/c, интеграл давления.
     CL = 2 * Gam / (V * c)
     CL_formula = 8 * math.pi * R * math.sin(a + math.asin(mu.imag / R)) / c
-    # Самопроверка: интеграл давления (исключая точки у кромки, где 0/0)
     ok = np.isfinite(cp)
     xs, ys, cps = x[ok], y[ok], cp[ok]
-    # Сила на единицу размаха от давления: dF = -Cp * n ds, n — внешняя нормаль.
     dx, dy = np.diff(xs), np.diff(ys)
     cpm = 0.5 * (cps[1:] + cps[:-1])
-    # Обход против часовой → внешняя нормаль (dy, -dx)
     Fx = np.sum(-cpm * dy)
     Fy = np.sum(cpm * dx)
     L = -Fx * math.sin(a) + Fy * math.cos(a)
     CLp = L / c
-    xc = (xs - xle) / c
-    yc = (ys) / c
-    # Порядок Selig: от ЗК по верхней поверхности к ПК и по нижней обратно
+    # Контур в системе хорды: носок (0,0), ЗК (1,0). Поворот на −φ: α относительно хорды = α_модели − φ
+    w = (z[ok] - zle) * np.exp(-1j * phi) / c
+    xc, yc = w.real, w.imag
+    alpha_chord = alpha_deg - math.degrees(phi)
     pts = list(zip(xc, yc, cps))
-    return {"alphaDeg": alpha_deg, "chord_model": c, "CL_exact": CL, "CL_formula": CL_formula, "CL_pressureIntegral": CLp,
+    return {"alphaDeg": alpha_chord, "alphaDegModel": alpha_deg, "chordTiltDeg": math.degrees(phi), "chord_model": c, "CL_exact": CL, "CL_formula": CL_formula, "CL_pressureIntegral": CLp,
             "points": [[round(p[0], 6), round(p[1], 6), round(p[2], 6)] for p in pts]}
 
 
 mu = complex(-0.1, 0.1)
-jk = [joukowski(mu, a) for a in (0.0, 4.0, 8.0)]
+_tilt = joukowski(mu, 0.0)["chordTiltDeg"]
+jk = [joukowski(mu, a + _tilt) for a in (0.0, 4.0, 8.0)]  # α относительно хорды ровно 0, 4, 8°
+for j in jk:
+    assert abs(j["alphaDeg"] - round(j["alphaDeg"])) < 1e-9
 for j in jk:
     assert rel(j["CL_pressureIntegral"], j["CL_exact"]) < 0.005 and rel(j["CL_formula"], j["CL_exact"]) < 1e-9, j["alphaDeg"]
 # Контур профиля (Selig, x/c от ЗК по верхней к ПК и назад) — один и тот же для всех α
@@ -92,12 +96,13 @@ xy = [[1.0, 0.0]] + [q for q in xy if q[0] < 0.9995] + [[1.0, 0.0]]  # без м
 dump("joukowski.json", {
     "id": "joukowski_mu-0.1+0.1i",
     "source": "Точное решение: конформное отображение z = ζ + 1/ζ, условие Кутты. Anderson, Fundamentals of Aerodynamics, гл. 4; Katz & Plotkin, Low-Speed Aerodynamics, §6.7.",
-    "use": "panel2d, viscous=0: задать профиль контуром airfoil.xy, сравнить CL и Cp(x/c).",
+    "use": "panel2d, viscous=0: задать профиль контуром airfoil.xy, сравнить CL и Cp(x/c). Контур уже в системе хорды (носок (0,0), ЗК (1,0)), α отсчитывается от хорды; нормализация контура ничего не меняет.",
     "tolerance": {"CL_rel": 0.02,
                   "Cp_abs": "max(0.02, 0.03*|Cp|) при >= 400 панелях, кроме x/c < 0.005 (пик у носка) и x/c > 0.95 (острая ЗК)",
                   "convergence": "ошибка пика Cp у носка должна убывать при 160 → 400 → 800 панелях; это и есть проверка носка"},
     "airfoil": {"name": "Joukowski mu=-0.1+0.1i", "xy": xy},
-    "cases": [{"alphaDeg": j["alphaDeg"], "CL": round(j["CL_exact"], 6),
+    "chordTiltInModelDeg": round(_tilt, 5),
+    "cases": [{"alphaDeg": round(j["alphaDeg"], 9), "CL": round(j["CL_exact"], 6),
                "cp": j["points"]} for j in jk],
     "selfCheck": [{"alphaDeg": j["alphaDeg"], "CL_KuttaJoukowski": round(j["CL_exact"], 6),
                    "CL_formula_8piRsin": round(j["CL_formula"], 6),
@@ -216,7 +221,7 @@ for D, T in ((0.5613, 54.7), (0.5613, 30.0), (0.3048, 10.0), (1.0, 100.0)):
 dump("momentum.json", {
     "id": "momentum_theory",
     "source": "Теория идеального диска (Рэнкин–Фруд): vi = √(T/2ρA), P = T·vi; осевой подъём vi = −V/2 + √((V/2)² + T/2ρA). Leishman, Principles of Helicopter Aerodynamics, гл. 2.",
-    "use": "bemt: идеальная мощность — нижняя граница. Проверки: P_bemt ≥ P_ideal; FM = P_ideal/P_bemt в 0.5–0.8 для малых винтов; при росте числа лопастей и без профильного сопротивления (cd=0, без концевых потерь) BEMT → теория импульса в пределах 2 %.",
+    "use": "bemt: идеальная мощность — нижняя граница. Проверки: P_bemt ≥ P_ideal; FM = P_ideal/P_bemt в 0.5–0.8 для малых винтов; при cd = 0, без концевых потерь и с идеальной круткой (θ·r = const, равномерная индуктивная скорость) BEMT → теория импульса в пределах 2 %. У лопасти с постоянным шагом (как bladeStations) коэффициент индуктивных потерь κ больше на 5–15 %, там проверяется только P ≥ P_ideal.",
     "tolerance": {"P_ideal_limit_rel": 0.02, "FM_range": [0.5, 0.8]},
     "cases": mom,
 })
