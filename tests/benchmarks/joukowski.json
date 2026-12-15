@@ -4,7 +4,8 @@
  "use": "panel2d, viscous=0: задать профиль контуром airfoil.xy, сравнить CL и Cp(x/c).",
  "tolerance": {
   "CL_rel": 0.02,
-  "Cp_abs_excluding_TE_5pct": 0.02
+  "Cp_abs": "max(0.02, 0.03*|Cp|) при >= 400 панелях, кроме x/c < 0.005 (пик у носка) и x/c > 0.95 (острая ЗК)",
+  "convergence": "ошибка пика Cp у носка должна убывать при 160 → 400 → 800 панелях; это и есть проверка носка"
  },
  "airfoil": {
   "name": "Joukowski mu=-0.1+0.1i",

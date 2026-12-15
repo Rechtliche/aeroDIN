@@ -144,15 +144,15 @@ static Aircraft conventionalPlane() {
     ac.refArea = 0.5; ac.refChord = 0.25; ac.refSpan = 2.0; ac.refPoint = {0.3, 0, 0};
     LiftingSurface w;
     w.id = "main"; w.role = SurfaceRole::Wing;
-    w.sections = {{{0.2, 0, 0}, 0.25, 3, {"NACA 2412", {}}}, {{0.2, 1.0, 0.05}, 0.25, 1, {"NACA 2412", {}}}};
+    w.sections = {{{0.2, 0, 0}, 0.25, 3, {"NACA 2412", {}, {}}}, {{0.2, 1.0, 0.05}, 0.25, 1, {"NACA 2412", {}, {}}}};
     w.controls = {{"ail", 0.75, 0.6, 0.95, -20, 20, 0, 1}, {"flap", 0.7, 0.05, 0.55, 0, 40, 1, 0}};
     LiftingSurface h;
     h.id = "stab"; h.role = SurfaceRole::HorizontalTail;
-    h.sections = {{{1.0, 0, 0}, 0.15, 0, {"NACA 0009", {}}}, {{1.02, 0.35, 0}, 0.12, 0, {"NACA 0009", {}}}};
+    h.sections = {{{1.0, 0, 0}, 0.15, 0, {"NACA 0009", {}, {}}}, {{1.02, 0.35, 0}, 0.12, 0, {"NACA 0009", {}, {}}}};
     h.controls = {{"elev", 0.7, 0, 1, -25, 25, 1, 0}};
     LiftingSurface f;
     f.id = "fin"; f.role = SurfaceRole::Fin; f.mirrorY = false;
-    f.sections = {{{1.0, 0, 0}, 0.18, 0, {"NACA 0009", {}}}, {{1.08, 0, 0.25}, 0.12, 0, {"NACA 0009", {}}}};
+    f.sections = {{{1.0, 0, 0}, 0.18, 0, {"NACA 0009", {}, {}}}, {{1.08, 0, 0.25}, 0.12, 0, {"NACA 0009", {}, {}}}};
     f.controls = {{"rud", 0.7, 0, 1, -25, 25, 1, 0}};
     ac.surfaces = {w, h, f};
     Body b;
@@ -175,7 +175,7 @@ static Aircraft tiltWing() {
     LiftingSurface w;
     w.id = "tw"; w.role = SurfaceRole::Wing;
     w.tilt = TiltJoint{{0.5, 0, 0}, {0, 1, 0}, 0, 95, "wing_tilt"};
-    w.sections = {{{0.4, 0, 0}, 0.3, 0, {"NACA 4415", {}}}, {{0.4, 1.0, 0}, 0.3, 0, {"NACA 4415", {}}}};
+    w.sections = {{{0.4, 0, 0}, 0.3, 0, {"NACA 4415", {}, {}}}, {{0.4, 1.0, 0}, 0.3, 0, {"NACA 4415", {}, {}}}};
     ac.surfaces = {w};
     for (int i = 0; i < 4; ++i) {
         Rotor r;
@@ -508,7 +508,7 @@ TEST(avl_mass_file) {
     ac.masses = ms;
     LiftingSurface w;
     w.role = SurfaceRole::Wing;
-    w.sections = {{{0.7, 0, 0.1665}, 0.384, 2, {"NACA 4412", {}}}, {{0.7335, 1.5, 0.1665}, 0.25, 2, {"NACA 4412", {}}}};
+    w.sections = {{{0.7, 0, 0.1665}, 0.384, 2, {"NACA 4412", {}, {}}}, {{0.7335, 1.5, 0.1665}, 0.25, 2, {"NACA 4412", {}, {}}}};
     ac.surfaces = {w};
     MassProperties mp = simpleMassProperties(ac, {});
     std::printf("  vtol.mass: позиций %zu, масса %.4f кг, ЦТ x %.4f y %.5f z %.4f м\n", ms.size(), mp.mass, mp.cg.x, mp.cg.y, mp.cg.z);
