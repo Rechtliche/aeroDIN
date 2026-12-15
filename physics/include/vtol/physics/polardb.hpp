@@ -26,6 +26,7 @@ struct Polar360 {
     double alpha0Deg = 0;        // угол нулевой подъёмной силы
     double clMax = 0, alphaClMaxDeg = 0, clMin = 0, alphaClMinDeg = 0;
     double cdMin = 0;
+    double machData = 0;         // Mach данных таблицы: 0 у airfoil2d, MeasuredPolar::Mach у внешних поляр
     void eval(double alphaRad, double& c_l, double& c_d, double& c_m) const;
 };
 
