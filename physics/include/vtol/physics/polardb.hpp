@@ -5,6 +5,7 @@
 // переходный режим, обратное обтекание). Интерполяция по α — линейная, по Re — по log Re.
 // Потокобезопасна (общий кэш под мьютексом).
 #pragma once
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -57,7 +58,8 @@ public:
 private:
     std::shared_ptr<const Polar360> build(const Airfoil& af, double Re) const;
     mutable std::mutex m_;
-    std::map<std::string, std::shared_ptr<const Polar360>> cache_;
+    // ключ → поляра; пока строится — общий shared_future, второй поток ждёт его, а не строит заново
+    std::map<std::string, std::shared_future<std::shared_ptr<const Polar360>>> cache_;
     PolarDBOptions opt_;
 };
 
