@@ -224,6 +224,18 @@ int main() {
         xfoilCase("0012", "3e6", 3e6, {0.04, 0.07, 0.20, 0.02, 0, true, 0.78, 0.92});
         xfoilCase("0012", "1e6", 1e6, {0.04, 0.07, 0.20, 0.02, 0, true, 0.78, 0.92});
 
+        // Вне калибровки модель НЕ проходит допуски CONTRIBUTING по срыву: Cl max занижен на 10–30 %, α срыва
+        // раньше на 1–4°, Cd на 10–22 % выше/ниже. Здесь фиксируется фактическое поведение (не подгоночный допуск):
+        // линейный участок, и что модель консервативна — Cl max и α срыва не выше XFOIL. Для расчёта аппарата
+        // нужны внешние поляры XFOIL (Airfoil.polars), см. README «Ограничения» и data/polars.
+        VT_SECTION("XFOIL 6.99 вне калибровки: фактическое поведение встроенной модели (ограничение)");
+        xfoilCase("2412", "3e5", 3e5, {0.04, 0.07, 0.12, 0.02, 0, true, 0.80, 0.92});
+        xfoilCase("2412", "2e5", 2e5, {0.04, 0.09, 0.12, 0.02, 0, true, 0.75, 0.88});
+        xfoilCase("23012", "3e5", 3e5, {0.04, 0.07, 0.20, 0.02, 0, true, 0.68, 0.80});
+        xfoilCase("23012", "2e5", 2e5, {0.06, 0.11, 0.20, 0.02, 0, true, 0.66, 0.77});
+        xfoilCase("0009", "3e5", 3e5, {0.04, 0.07, 0.22, 0.02, 0, true, 0.82, 0.92});
+        xfoilCase("0009", "2e5", 2e5, {0.05, 0.09, 0.25, 0.02, 0, true, 0.80, 0.90});
+
         VT_SECTION("Внешние поляры в базе");
         {
             PolarDB& db = PolarDB::instance();
@@ -261,6 +273,23 @@ int main() {
             db.eval(bare, 1.6e6, 0, deg2rad(5), cl, cd, cm);
             T::truth("без поляр — расчёт airfoil2d (кэш не путает)", std::abs(cl - rowAt(m1, 5)[1]) > 1e-3);
             T::truth("без поляр — сообщения нет", polarSourceNote(bare, 1e6).empty());
+            // сжимаемость: внешняя поляра, снятая при M 0.3, при расчёте на M 0.3 берётся как есть,
+            // при M 0 — пересчитывается обратно (×β(0.3)); airfoil2d (M 0) при M 0.3 — ÷β(0.3)
+            {
+                Airfoil am; am.name = "NACA 4412";
+                MeasuredPolar mm = m1;
+                mm.Mach = 0.3;
+                am.polars.push_back(mm);
+                double c0, c3, dd, mmm;
+                db.eval(am, 1.6e6, 0.3, deg2rad(5), c3, dd, mmm);
+                T::near("поляра M 0.3 при расчёте M 0.3: Cl без поправки", c3, rowAt(m1, 5)[1], 1e-4);
+                db.eval(am, 1.6e6, 0.0, deg2rad(5), c0, dd, mmm);
+                T::near("поляра M 0.3 при расчёте M 0: Cl·β(0.3)", c0, rowAt(m1, 5)[1] * std::sqrt(1 - 0.09), 1e-4);
+                double cb0, cb3;
+                db.eval(bare, 1.6e6, 0.0, deg2rad(5), cb0, dd, mmm);
+                db.eval(bare, 1.6e6, 0.3, deg2rad(5), cb3, dd, mmm);
+                T::near("airfoil2d: Cl(M 0.3) = Cl(M 0)/β(0.3)", cb3, cb0 / std::sqrt(1 - 0.09), 1e-9);
+            }
         }
     } catch (const std::exception& e) {
         std::printf("FAIL | исключение: %s\n", e.what());

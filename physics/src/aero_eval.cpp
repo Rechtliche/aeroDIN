@@ -340,11 +340,31 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
     const double c = ac.refChord > 0 ? ac.refChord : mac.mac;
     const double b = ac.refSpan > 0 ? ac.refSpan : mac.span;
     if (ev.q > 0 && S > 0) {
+        // coeffs — полные силы аппарата вместе с винтами (то, что уравновешивает балансировка);
+        // планер без винтов — скаляры airframe_* (в переходе CD с тягой бывает < 0, CD планера — нет)
         ev.pr.coeffs = coefficientsFrom(total, deg2rad(fc.alphaDeg), deg2rad(fc.betaDeg), ev.q, S, c, b);
+        Wrench airframe = total;
+        bool anyRotor = false;
+        for (const auto& re : ev.rotors)
+            if (re.active) {
+                airframe.force -= re.result.hubLoads.force;
+                airframe.moment -= re.result.hubLoads.moment;
+                anyRotor = true;
+            }
+        const Coefficients af = anyRotor ? coefficientsFrom(airframe, deg2rad(fc.alphaDeg), deg2rad(fc.betaDeg), ev.q, S, c, b)
+                                         : ev.pr.coeffs;
+        if (anyRotor) {
+            ev.pr.scalars["airframe_CL"] = af.CL;
+            ev.pr.scalars["airframe_CD"] = af.CD;
+            ev.pr.scalars["airframe_CY"] = af.CY;
+            ev.pr.scalars["airframe_Cl"] = af.Cl;
+            ev.pr.scalars["airframe_Cm"] = af.Cm;
+            ev.pr.scalars["airframe_Cn"] = af.Cn;
+        }
         auto it = ev.pr.scalars.find("CDi_trefftz");
-        if (it != ev.pr.scalars.end()) {  // поверхности считались: есть индуктивное и профильное
+        if (it != ev.pr.scalars.end()) {  // поверхности считались: есть индуктивное и профильное (планера)
             ev.pr.coeffs.CDi = it->second;
-            ev.pr.coeffs.CDp = ev.pr.coeffs.CD - ev.pr.coeffs.CDi;
+            ev.pr.coeffs.CDp = af.CD - ev.pr.coeffs.CDi;
             ev.pr.coeffs.set(Coefficients::kCDi);
             ev.pr.coeffs.set(Coefficients::kCDp);
         }

@@ -267,6 +267,11 @@ void testConventional() {
                     t.rotors[0].thrust);
         T::within("CD планера без фюзеляжа (крыло + оперение)", D / (q * kWingB * kWingC), 0.008, 0.03);
         T::rel("тяга винта = сопротивление планера", t.rotors[0].thrust * std::cos(al), D, 0.05);
+        // coeffs — с винтами (в балансе CD ≈ 0), airframe_CD — планер без винтов (= сумма компонентов)
+        const double qS = q * kWingB * kWingC;
+        T::near("airframe_CD = сопротивление компонентов без роторов / qS", scalar(t, "airframe_CD"), D / qS, 1e-3);
+        T::near("coeffs.CD с винтами в балансе ≈ 0 (тяга = сопротивление)", t.coeffs.CD, 0, 0.002);
+        T::truth("CDp ≥ 0 (профильное планера, без тяги)", t.coeffs.CDp >= 0);
     }
 }
 
