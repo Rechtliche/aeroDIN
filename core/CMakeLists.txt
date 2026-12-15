@@ -1,0 +1,32 @@
+# vtol::core — движок (IEngine): проект JSON, реестр решателей, запуск серий, импорт/экспорт.
+# Цель vtol::geom (core/geom) подключает корневой CMake до physics — здесь её не добавляем.
+file(GLOB VTOL_CORE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+add_library(vtol_core STATIC ${VTOL_CORE_SOURCES})
+if(MSVC)
+  # getenv/sscanf используются корректно; убираем C4996
+  target_compile_definitions(vtol_core PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_library(vtol::core ALIAS vtol_core)
+target_include_directories(vtol_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(vtol_core PUBLIC vtol::interfaces vtol::geom)
+target_compile_features(vtol_core PUBLIC cxx_std_20)
+find_package(Threads REQUIRED)
+target_link_libraries(vtol_core PUBLIC Threads::Threads)
+if(TARGET vtol_physics)
+  target_link_libraries(vtol_core PUBLIC vtol_physics)
+  target_compile_definitions(vtol_core PRIVATE VTOL_HAVE_PHYSICS=1)
+  message(STATUS "vtol: core собирается с physics (решатели регистрируются)")
+else()
+  message(STATUS "vtol: core без physics — решателей нет, массы считаются упрощённо")
+endif()
+
+if(VTOL_BUILD_TESTS)
+  add_executable(vtol_core_tests tests/core_tests.cpp)
+  if(MSVC)
+    target_compile_definitions(vtol_core_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  target_link_libraries(vtol_core_tests PRIVATE vtol::core)
+  target_compile_definitions(vtol_core_tests PRIVATE
+    VTOL_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../data")
+  add_test(NAME core.unit COMMAND vtol_core_tests)
+endif()
