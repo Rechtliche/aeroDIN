@@ -65,7 +65,7 @@
 
 - Винт: CT = T/(ρn²D⁴), CP = P/(ρn³D⁵), n — об/с (как APC и UIUC); J = Va/(nD), Va — осевая составляющая скорости воздуха через диск; КПД = T·Va/P; FM = T^1,5/(√(2ρA)·P).
 - Моменты в `PointResult.coeffs`/`total` — относительно `Aircraft::refPoint`, при `ref=cg` — относительно ЦТ по массам. Производные устойчивости и балансировка всегда относительно ЦТ.
-- `staticMarginMac` = (Xnp − Xcg)/refChord, Xnp = Xref − Cmα/CLα·refChord.
+- `staticMarginMac` = (Xnp − Xcg)/refChord. Xnp = Xm − Cmα/CLα·refChord, где Xm — точка, относительно которой взят Cmα. Производные всегда относительно ЦТ, поэтому Xnp = Xcg − Cmα/CLα·refChord и staticMarginMac = −Cmα/CLα.
 - Внешние поляры: `Airfoil.polars` (`MeasuredPolar`), ядро читает файл (`xfoil` .pol или `csv` alpha_deg,cl,cd,cm) в `rows`; physics использует их вместо своей поляры, интерполируя по Re, и пишет в `messages`, какая поляра взята.
 
 ## Опции решателей (`RunCase.options`, строки)
