@@ -144,15 +144,15 @@ static Aircraft conventionalPlane() {
     ac.refArea = 0.5; ac.refChord = 0.25; ac.refSpan = 2.0; ac.refPoint = {0.3, 0, 0};
     LiftingSurface w;
     w.id = "main"; w.role = SurfaceRole::Wing;
-    w.sections = {{{0.2, 0, 0}, 0.25, 3, {"NACA 2412", {}}}, {{0.2, 1.0, 0.05}, 0.25, 1, {"NACA 2412", {}}}};
+    w.sections = {{{0.2, 0, 0}, 0.25, 3, {"NACA 2412", {}, {}}}, {{0.2, 1.0, 0.05}, 0.25, 1, {"NACA 2412", {}, {}}}};
     w.controls = {{"ail", 0.75, 0.6, 0.95, -20, 20, 0, 1}, {"flap", 0.7, 0.05, 0.55, 0, 40, 1, 0}};
     LiftingSurface h;
     h.id = "stab"; h.role = SurfaceRole::HorizontalTail;
-    h.sections = {{{1.0, 0, 0}, 0.15, 0, {"NACA 0009", {}}}, {{1.02, 0.35, 0}, 0.12, 0, {"NACA 0009", {}}}};
+    h.sections = {{{1.0, 0, 0}, 0.15, 0, {"NACA 0009", {}, {}}}, {{1.02, 0.35, 0}, 0.12, 0, {"NACA 0009", {}, {}}}};
     h.controls = {{"elev", 0.7, 0, 1, -25, 25, 1, 0}};
     LiftingSurface f;
     f.id = "fin"; f.role = SurfaceRole::Fin; f.mirrorY = false;
-    f.sections = {{{1.0, 0, 0}, 0.18, 0, {"NACA 0009", {}}}, {{1.08, 0, 0.25}, 0.12, 0, {"NACA 0009", {}}}};
+    f.sections = {{{1.0, 0, 0}, 0.18, 0, {"NACA 0009", {}, {}}}, {{1.08, 0, 0.25}, 0.12, 0, {"NACA 0009", {}, {}}}};
     f.controls = {{"rud", 0.7, 0, 1, -25, 25, 1, 0}};
     ac.surfaces = {w, h, f};
     Body b;
@@ -175,7 +175,7 @@ static Aircraft tiltWing() {
     LiftingSurface w;
     w.id = "tw"; w.role = SurfaceRole::Wing;
     w.tilt = TiltJoint{{0.5, 0, 0}, {0, 1, 0}, 0, 95, "wing_tilt"};
-    w.sections = {{{0.4, 0, 0}, 0.3, 0, {"NACA 4415", {}}}, {{0.4, 1.0, 0}, 0.3, 0, {"NACA 4415", {}}}};
+    w.sections = {{{0.4, 0, 0}, 0.3, 0, {"NACA 4415", {}, {}}}, {{0.4, 1.0, 0}, 0.3, 0, {"NACA 4415", {}, {}}}};
     ac.surfaces = {w};
     for (int i = 0; i < 4; ++i) {
         Rotor r;
@@ -508,7 +508,7 @@ TEST(avl_mass_file) {
     ac.masses = ms;
     LiftingSurface w;
     w.role = SurfaceRole::Wing;
-    w.sections = {{{0.7, 0, 0.1665}, 0.384, 2, {"NACA 4412", {}}}, {{0.7335, 1.5, 0.1665}, 0.25, 2, {"NACA 4412", {}}}};
+    w.sections = {{{0.7, 0, 0.1665}, 0.384, 2, {"NACA 4412", {}, {}}}, {{0.7335, 1.5, 0.1665}, 0.25, 2, {"NACA 4412", {}, {}}}};
     ac.surfaces = {w};
     MassProperties mp = simpleMassProperties(ac, {});
     std::printf("  vtol.mass: позиций %zu, масса %.4f кг, ЦТ x %.4f y %.5f z %.4f м\n", ms.size(), mp.mass, mp.cg.x, mp.cg.y, mp.cg.z);
@@ -548,6 +548,21 @@ TEST(avl_errors) {
     }
     std::ofstream(p) << "t\n0\n0 0 0\n1 1 1\n0 0 0\nWHAT\n";
     CHECK_THROWS(readAvl(p.string()));
+    // Проверка №1, п. 7: Xhinge < 0 в AVL — руль у передней кромки; контракт его не выражает -> ошибка, не подмена
+    auto ctl = [&](const char* xh) {
+        std::ofstream(p) << "t\n0\n0 0 0\n1 1 1\n0 0 0\nSURFACE\nW\n8 1 10 1\nYDUPLICATE\n0\n"
+                            "SECTION\n0 0 0 1 0\nNACA\n0012\nCONTROL\nslat 1 " << xh << " 0 0 0 1\n"
+                            "SECTION\n0 1 0 1 0\nNACA\n0012\nCONTROL\nslat 1 " << xh << " 0 0 0 1\n";
+        std::string m;
+        try { readAvl(p.string()); } catch (const std::exception& e) { m = e.what(); }
+        return m;
+    };
+    CHECK(ctl("-0.2").find("передней кромки") != std::string::npos);
+    CHECK(ctl("1.5").find("Xhinge") != std::string::npos);
+    CHECK(ctl("0.7").empty());
+    auto okc = readAvl(p.string());
+    CHECK(okc.aircraft.surfaces.size() == 1 && okc.aircraft.surfaces[0].controls.size() == 1);
+    CHECK_NEAR(okc.aircraft.surfaces[0].controls[0].hingeChordFrac, 0.7, 1e-12);
 }
 
 // ================= Движок =================
@@ -688,7 +703,7 @@ TEST(engine_async_cancel_events) {
     ev.onProgress = [&](JobId, double f, const std::string&) {
         ++progress;
         std::lock_guard lk(mu);
-        if (f < 0 || f > 1) monotone = false;
+        if (f < 0 || f > 1 || f < lastFrac) monotone = false;   // в [0, 1] и не убывает
         lastFrac = f;
     };
     ev.onFinished = [&](JobId, const CaseResult& r) {
@@ -719,7 +734,7 @@ TEST(engine_async_cancel_events) {
     CHECK(monotone);
     // второй запуск после отмены, до конца
     rc.sweeps = {{Sweep::Param::Alpha, "", 0, 3, 1}};
-    finished = false;
+    { std::lock_guard lk(mu); finished = false; lastFrac = 0; }   // новое задание — прогресс снова с 0
     JobId id2 = eng->run(ac, rc, ev);
     CHECK(id2 != id);
     {
@@ -730,6 +745,21 @@ TEST(engine_async_cancel_events) {
     CHECK(fin.status == Status::Ok);
     CHECK(fin.points.size() == 4);
     CHECK_NEAR(lastFrac, 1.0, 1e-12);
+    CHECK(monotone);
+    // Гонка прогресса (проверка: 0.75 после 1.0): много быстрых точек в 8 потоках, прогресс не убывает
+    for (int rep = 0; rep < 30; ++rep) {
+        RunCase fast = rc;
+        fast.solverId = "plate";
+        fast.sweeps = {{Sweep::Param::Alpha, "", 0, 63, 1}};
+        fast.options["threads"] = "8";
+        { std::lock_guard lk(mu); finished = false; lastFrac = 0; }
+        eng->run(ac, fast, ev);
+        std::unique_lock lk(mu);
+        cv.wait_for(lk, std::chrono::seconds(10), [&] { return finished; });
+        CHECK(finished);
+        CHECK_NEAR(lastFrac, 1.0, 1e-12);
+    }
+    CHECK(monotone);
     // разрушение движка с работающим заданием не виснет и не падает
     rc.sweeps = {{Sweep::Param::Alpha, "", 0, 100, 1}};
     eng->run(ac, rc, {});
@@ -879,6 +909,35 @@ TEST(other_schemes_geometry_and_mass) {
     CHECK_NEAR(lo.panels[0].normal.x, std::sin(deg2rad(95)), 1e-9);
     // гондола с tiltWithRotor и масса rotor:/surface: поворачиваются
     MassProperties m0 = simpleMassProperties(t, {}), m90 = simpleMassProperties(t, hover);
+    {   // Проверка №1, п. 9: угол ротора ограничен tiltMaxDeg (95), как в bodyPose
+        FlightCondition o = hover;
+        for (const auto& r : t.rotors) o.rotors[r.id].tiltDeg = 130;
+        FlightCondition lim = hover;
+        for (const auto& r : t.rotors) lim.rotors[r.id].tiltDeg = 95;
+        o.controlsDeg["wing_tilt"] = lim.controlsDeg["wing_tilt"] = 90;
+        MassProperties mo = simpleMassProperties(t, o), ml = simpleMassProperties(t, lim);
+        CHECK_NEAR(mo.cg.x, ml.cg.x, 1e-12);
+        CHECK_NEAR(mo.cg.z, ml.cg.z, 1e-12);
+        geom::Transform Tb = geom::bodyPose(t.bodies[0], t, o), Tm = geom::rotorTransform(t.rotors[0], o);
+        CHECK_NEAR(Tb.apply({0.2, 0.4, 0}).z, Tm.apply({0.2, 0.4, 0}).z, 1e-15);
+        CHECK_NEAR(geom::rotorTiltDeg(t.rotors[0], o), 95, 0);
+    }
+    {   // Проверка №1, п. 9: собственный тензор массы на стойке шасси поворачивается при выпуске
+        Aircraft g;
+        MassItem w{"колесо", 0.2, 1, {0, 0, -0.1}, "gear", "gear:0,0,0:1,0,0", Mat3{}};
+        (*w.inertiaOwn)[0][0] = 1; (*w.inertiaOwn)[1][1] = 2; (*w.inertiaOwn)[2][2] = 3;
+        g.masses = {w};
+        FlightCondition up;
+        up.controlsDeg["gear"] = 90;   // поворот на 90° вокруг x: y <-> z
+        MassProperties a = simpleMassProperties(g, {}), b = simpleMassProperties(g, up);
+        CHECK_NEAR(a.inertia[1][1], 2, 1e-12);
+        CHECK_NEAR(b.inertia[0][0], 1, 1e-12);
+        CHECK_NEAR(b.inertia[1][1], 3, 1e-12);
+        CHECK_NEAR(b.inertia[2][2], 2, 1e-12);
+        CHECK_NEAR(b.inertia[1][2], 0, 1e-12);
+        CHECK_NEAR(b.cg.y, 0.1, 1e-12);   // (0,0,-0.1) повёрнута на +90° вокруг +x -> (0, 0.1, 0)
+        CHECK_NEAR(b.cg.z, 0, 1e-12);
+    }
     CHECK_NEAR(m0.mass, m90.mass, 1e-15);
     CHECK_NEAR(m0.cg.z, 0, 1e-15);
     // мотор (0.25 впереди оси 0.5 на 0.25) -> z = +0.25; крыло (0.55, за осью на 0.05) -> z = −0.05

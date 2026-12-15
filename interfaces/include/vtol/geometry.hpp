@@ -13,9 +13,20 @@
 namespace vtol {
 
 // Профиль: точки в долях хорды, обход Selig (от задней кромки по верху к носку и по низу назад).
+// v0.5: внешняя поляра профиля (XFOIL .pol, продувка). Ядро читает file и заполняет rows;
+// решатели берут rows вместо своей поляры при близких Re/Mach (интерполяция по Re).
+struct MeasuredPolar {
+    std::string file;                         // путь относительно проекта; пусто, если rows заданы в JSON
+    std::string format = "xfoil";             // "xfoil" (.pol) | "csv" (alpha_deg,cl,cd,cm)
+    double Re = 0, Mach = 0, nCrit = 9;
+    std::string source;                       // откуда данные: "XFOIL 6.99", "NACA TR-824", "продувка 2026"
+    std::vector<std::array<double, 4>> rows;  // alpha_deg, cl, cd, cm
+};
+
 struct Airfoil {
     std::string name;                         // "NACA 4412"
     std::vector<std::array<double, 2>> xy;    // пусто => генерировать по name (NACA 4/5 цифр)
+    std::vector<MeasuredPolar> polars;        // v0.5: внешние поляры
 };
 
 struct ControlSurface {

@@ -376,7 +376,7 @@ private slots:
 
     void surfaceTiltJoint() {
         LiftingSurface s;
-        s.sections = {WingSection{{0, 0, 0}, 0.2, 0, {"NACA 0012", {}}}, WingSection{{0, 1, 0}, 0.2, 0, {"NACA 0012", {}}}};
+        s.sections = {WingSection{{0, 0, 0}, 0.2, 0, {"NACA 0012", {}, {}}}, WingSection{{0, 1, 0}, 0.2, 0, {"NACA 0012", {}, {}}}};
         s.tilt = TiltJoint{{0, 0, 0}, {0, 1, 0}, 0, 90, "wing_tilt"};
         // Поворот по правилу правой руки вокруг +y, как у роторов (ось тяги −x → +z при 90°):
         // tilt-wing на 90° — носок вверх, задняя кромка внизу, хорда вдоль будущей тяги.
