@@ -25,6 +25,7 @@ add_library(vtol_gui_lib STATIC
     src/MeshBuilder.cpp         src/MeshBuilder.h
     src/Templates.cpp           src/Templates.h
     src/ContractInit.h
+    src/CpuState.cpp            src/CpuState.h
     src/widgets/FindingsPanel.cpp src/widgets/FindingsPanel.h
     src/widgets/GeometryPage.cpp  src/widgets/GeometryPage.h
     src/widgets/CasePage.cpp      src/widgets/CasePage.h

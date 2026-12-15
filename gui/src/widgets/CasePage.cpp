@@ -356,7 +356,8 @@ void CasePage::store() {
         sw.target = s.target->text().toStdString();
         sw.from = s.from->value();
         sw.to = s.to->value();
-        sw.step = s.step->value();
+        // В форме шаг по модулю; в проект — со знаком, ведущим от «от» к «до» (так требует ядро: 90 → 0 шагом −10).
+        sw.step = (sw.to < sw.from ? -1.0 : 1.0) * s.step->value();
         rc.sweeps.push_back(sw);
     }
     rc.options.clear();

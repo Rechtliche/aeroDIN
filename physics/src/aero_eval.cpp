@@ -26,6 +26,7 @@ EvalOptions evalOptionsFrom(const std::map<std::string, std::string>& o, const s
     e.refMode = optStr(o, "ref", "ref");
     e.bemt.nPsi = static_cast<int>(optNum(o, "nPsi", e.bemt.nPsi));
     e.bemt.driveEfficiency = optNum(o, "driveEfficiency", e.bemt.driveEfficiency);
+    e.bemt.bladeChordScale = optNum(o, "bladeChordScale", e.bemt.bladeChordScale);
     e.drive = optStr(o, "drive", "auto");
     e.stoppedRotorCd = optNum(o, "stoppedRotorCd", e.stoppedRotorCd);
     e.electric.escEfficiency = optNum(o, "escEfficiency", e.electric.escEfficiency);
@@ -137,7 +138,7 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                 Vec3 va = vAir - Om.cross(re.pose.hub - ev.ref);
                 for (std::size_t j = 0; j < ev.rotors.size(); ++j)
                     if (j != i && ev.rotors[j].active && pass > 0) va += ev.rotors[j].slip.velocityAt(re.pose.hub);
-                BladeGeom b = makeBlade(r);
+                BladeGeom b = makeBlade(r, opt.bemt);
                 auto it = fc.rotors.find(r.id);
                 const RotorState st = it == fc.rotors.end() ? RotorState{} : it->second;
                 if (r.variablePitch && st.collectiveDeg != 0)
@@ -243,7 +244,7 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                 const RotorEval& re = ev.rotors[i];
                 if (re.active) continue;
                 const Rotor& r = ac.rotors[i];
-                const BladeGeom bg = makeBlade(r, 24);
+                const BladeGeom bg = makeBlade(r, opt.bemt, 24);
                 double S = 0;
                 for (std::size_t k = 0; k < bg.r.size(); ++k) {
                     const double lo = k == 0 ? bg.Rhub : 0.5 * (bg.r[k - 1] + bg.r[k]);

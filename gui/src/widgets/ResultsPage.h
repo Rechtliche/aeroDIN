@@ -32,6 +32,8 @@ using VarRows = std::vector<std::vector<std::pair<QString, double>>>;
 // computed — величины, которые решатель явно отметил посчитанными (Coefficients.filled, v0.4):
 // они показываются и при нуле во всех точках.
 QStringList shownVariables(const VarRows& rows, bool showZeros, const QStringList& computed = {});
+// Число для таблицы: 5 значащих цифр; остаток округления решателя (|v| < 1e-10) показывается как 0.
+QString formatValue(double v);
 // Коэффициенты, отмеченные посчитанными (пусто, если решатель до v0.4: filled == 0).
 QStringList computedVariables(const PointResult& p);
 
@@ -71,6 +73,8 @@ public:
 
 public slots:
     void showPoint(int resultIndex, int pointIndex);
+    // Подсветка узла (замечание, дерево). Если модель из геометрии скрыта полями, узел рисуется поверх поля.
+    void highlightElement(const QString& layerName);
     void reloadCad();
 
 private:
