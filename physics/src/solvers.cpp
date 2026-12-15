@@ -118,6 +118,7 @@ static const std::vector<SolverInfo::Option>& driveOptions() {
         makeOption("maxDuty", "Доля напряжения на полном газе", "0.83", "калибровка по стенду Hobbywing"),
         makeOption("batteryMaxCurrent", "Предельный ток батареи, А", "0", "0 — не проверять"),
         makeOption("extraCurrent_A", "Прочие потребители, А", "0", "авионика на той же батарее"),
+        makeOption("bladeChordScale", "Множитель хорды лопасти", "1", "чувствительность; калибровка сохраняется"),
         makeOption("stoppedRotorCd", "Cd остановленного винта", "1.0",
                    "по площади лопастей при потоке вдоль оси (флюгер ≈ 0.05); поток поперёк оси — 0.05")};
     return v;

@@ -215,5 +215,20 @@ int main() {
         }
     }
 
+    VT_SECTION("Множитель хорды лопасти (BemtOptions::bladeChordScale)");
+    {
+        BemtOptions o2 = o;
+        o2.bladeChordScale = 1.1;
+        const BladeGeom b1 = makeBlade(rot, o, 24), b2 = makeBlade(rot, o2, 24);
+        T::near("×1: та же лопасть, что makeBlade(rotor)", b1.chord[5], b.chord[5], 1e-15);
+        T::rel("×1.1: хорда ×1.1", b2.chord[5], 1.1 * b1.chord[5], 1e-12);
+        T::near("×1.1: калибровка сохраняется (cdScale)", b2.cdScale, b1.cdScale, 0);
+        T::near("×1.1: углы установки те же", b2.beta[5], b1.beta[5], 1e-15);
+        const double w = 5000 * kPi / 30;
+        const double t1 = solveBemt(b1, w, {0, 0}, 1, o).T, t2 = solveBemt(b2, w, {0, 0}, 1, o).T;
+        // висение: T ∝ σ^(2/3)…σ при постоянных оборотах — рост 6,6…10 %
+        T::within("висение 5000 об/мин: T(×1.1)/T(×1)", t2 / t1, 1.066, 1.10);
+    }
+
     return T::finish("test_bemt");
 }
