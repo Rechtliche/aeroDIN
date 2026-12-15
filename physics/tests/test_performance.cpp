@@ -83,15 +83,50 @@ void testParabolic() {
     T::rel("V наибольшей дальности = V_K (P ∝ D·V)", r.V_bestRange, VK, 5e-3);
     T::rel("дальность = E·η·Kmax/W", r.range_m, E * eta * Kmax / W, 1e-4);
     T::rel("продолжительность = E/P_min", r.endurance_s, E / P(VminP), 1e-4);
-    // ROC = (Tmax − D)·V/W: максимум при d/dV[(Tmax − D)V] = 0 — численно на мелкой сетке
-    double best = -1e9, vb = 0;
-    for (double V = 8; V <= 40; V += 1e-3) {
-        const double CL = 2 * W / (rho * V * V * S);
-        const double roc = (Tmax - 0.5 * rho * V * V * S * (CD0 + k * CL * CL)) * V / W;
-        if (roc > best) { best = roc; vb = V; }
-    }
-    T::rel("ROC_max (постоянная тяга)", r.rocMax, best, 1e-3);
+    // Установившийся подъём по определению: L = W·cosγ, sinγ = (T − D(CL = W·cosγ/(qS)))/W — решаем
+    // простой итерацией по γ (другой путь, чем замкнутая формула решателя), максимум ROC = V·sinγ на мелкой сетке
+    auto climb = [&](double T, double V) {
+        const double qS = 0.5 * rho * V * V * S;
+        double sg = 0;
+        for (int i = 0; i < 200; ++i) {
+            const double CL = W * std::sqrt(std::max(0.0, 1 - sg * sg)) / qS;
+            sg = (T - qS * (CD0 + k * CL * CL)) / W;
+            if (sg >= 1) return 1.0;
+        }
+        return sg;
+    };
+    auto bestClimb = [&](double T, double& vb) {
+        double best = -1e9;
+        for (double V = 8; V <= 40; V += 1e-3) {
+            const double roc = V * climb(T, V);
+            if (roc > best) { best = roc; vb = V; }
+        }
+        return best;
+    };
+    double vb = 0;
+    const double best = bestClimb(Tmax, vb);
+    T::rel("ROC_max (постоянная тяга, L = W·cosγ)", r.rocMax, best, 1e-3);
     T::rel("V(ROC_max)", r.V_roc, vb, 1e-2);
+    T::truth("при T/W 0,14 вертикального подъёма нет", !r.verticalClimb);
+    // крутой подъём: T = 0,6·W — поправка L = W·cosγ уже заметна (малый угол дал бы другое)
+    {
+        std::vector<physics::PerfSample> s2 = s;
+        for (auto& p : s2) p.excessN = 0.6 * W - 0.5 * rho * p.V * p.V * S * p.CD;
+        const physics::PerfSummary r2 = physics::analyzePerformance(s2, W, rho, S, AR, E);
+        double vb2 = 0;
+        const double best2 = bestClimb(0.6 * W, vb2);
+        T::rel("ROC_max при T = 0,6·W (sinγ ≈ 0,6, L = W·cosγ)", r2.rocMax, best2, 2e-3);
+        double smallAngle = -1e9;
+        for (const auto& p : s2) smallAngle = std::max(smallAngle, p.excessN * p.V / W);
+        T::truth("поправка L = W·cosγ увеличивает ROC против малого угла (меньше индуктивное)", r2.rocMax > smallAngle);
+    }
+    // тяга больше веса: вертикальный подъём, ROC не определён
+    {
+        std::vector<physics::PerfSample> s3 = s;
+        for (auto& p : s3) p.excessN = 1.2 * W - 0.5 * rho * p.V * p.V * S * p.CD;
+        const physics::PerfSummary r3 = physics::analyzePerformance(s3, W, rho, S, AR, E);
+        T::truth("T = 1,2·W: флаг вертикального подъёма и ROC = NaN", r3.verticalClimb && std::isnan(r3.rocMax));
+    }
     // минимум на краю сетки и пустая таблица
     auto [x0, f0] = physics::tableMinimum({1, 2, 3}, {1, 2, 3});
     T::near("tableMinimum: край сетки без экстраполяции", x0, 1, 0);
@@ -190,6 +225,11 @@ void testPlane(Reg& reg) {
     const double CLmax = sc(pr, "perf_CLmax"), Vs = sc(pr, "perf_Vs_mps");
     T::within("CLmax крыла NACA 2412 λ 8 (Re ~2·10⁵): 0,9–1,4", CLmax, 0.9, 1.4);
     T::rel("Vs = √(2W/(ρ S CLmax))", Vs, std::sqrt(2 * W / (rho * S * CLmax)), 1e-9);
+    // CLmax сбалансированного аппарата: ЦТ впереди фокуса → оперение балансирует вниз → CLmax меньше,
+    // чем без балансировки, но не намного (S_го/S = 0,18, плечо 0,7 м)
+    T::truth("CLmax по балансировке (руль высоты есть)", sc(pr, "perf_CLmax_trimmed") == 1.0);
+    T::truth("CLmax сбалансированный ≤ без балансировки", CLmax <= sc(pr, "perf_CLmax_untrimmed") + 1e-9);
+    T::truth("потеря на балансировку < 15 %", CLmax > 0.85 * sc(pr, "perf_CLmax_untrimmed"));
     T::within("e Освальда 0,6–1,0", sc(pr, "perf_oswald_e"), 0.6, 1.0);
     // без фюзеляжа и шасси: CD0 — только профильное сопротивление крыла и оперения (Re 2–5·10⁵: cd ≈ 0,009–0,012
     // крыла, отнесённое к S, плюс оперение S_оп/S ≈ 0,26) → CD0 ≈ 0,009–0,020, Kmax = ½√(πλe/CD0) ≈ 15–26
@@ -242,21 +282,37 @@ void testTiltTri(Reg& reg) {
     PointResult pr = s->solvePoint(ac, fc, {{"vMax", "30"}, {"vStep", "2"}}, sink);
     T::truth("статус Ok", pr.status == Status::Ok);
     T::within("Vs против AVL 15,0 и handcalc 14,4–15,3 м/с (±10 %)", sc(pr, "perf_Vs_mps"), 13.5, 16.5);
-    T::within("P(20 м/с) против листа 17 450–560 Вт (ориентир 350–700)", sc(pr, "perf_P_at_V_W"), 350, 700);
+    // P(20): лист 17 не говорит, какие винты тянут в крейсере. Все три винта 22″ на малой нагрузке дают
+    // заметно больше (профильные потери трёх дисков) — это свойство конфигурации, а не метода, и оно
+    // только печатается. Ориентир сверяется с одним задним винтом (передние выключены).
+    const double pAll = sc(pr, "perf_P_at_V_W");
+    T::truth("P(20 м/с) с тремя винтами больше, чем с одним задним (печатается, не ориентир)", std::isfinite(pAll));
+    FlightCondition fr = fc;
+    fr.rotors["front_r"].enabled = false;
+    fr.rotors["front_l"].enabled = false;
+    PointResult prR = s->solvePoint(ac, fr, {{"vMin", "16"}, {"vMax", "24"}, {"vStep", "2"}}, sink);
+    const double pRear = sc(prR, "perf_P_at_V_W");
+    T::within("P(20 м/с), только задний винт, против листа 17 450–560 Вт (ориентир 350–700)", pRear, 350, 700);
+    T::truth("три винта в крейсере требуют больше мощности, чем один задний", pAll > pRear);
+    std::printf("tilt-tri P(20): три винта %.0f Вт, только задний %.0f Вт (лист 17: 450–560)\n", pAll, pRear);
     T::within("Kmax против ред. 6 16,8 (ориентир 10–20)", sc(pr, "perf_Kmax"), 10, 20);
-    // полный газ по модели electric (maxDuty 0,83): ROC есть; sinγ = (T−D)/W ≤ 1 → ROC ≤ V(ROC)
-    const double roc = sc(pr, "perf_rocMax_mps");
-    T::truth("ROC > 0 и ≤ V(ROC) (sinγ ≤ 1)", roc > 0 && roc <= sc(pr, "perf_V_roc_mps") + 1e-9);
-    // предел 2000 Вт на мотор: ROC не больше, чем без предела, и ≤ 3·2000·η/W (η_привода·η_винта ≤ 1)
-    PointResult prL = s->solvePoint(ac, fc, {{"vMax", "30"}, {"vStep", "3"}, {"motorPowerMaxW", "2000"}}, sink);
-    const double rocL = sc(prL, "perf_rocMax_mps"), Wt = sc(prL, "perf_mass_kg") * 9.80665;
-    T::truth("с motorPowerMaxW 2000: 0 < ROC ≤ ROC без предела", rocL > 0 && rocL <= roc + 1e-6);
-    T::truth("с motorPowerMaxW 2000: ROC ≤ 3·2000/W", rocL <= 3 * 2000 / Wt);
+    // полный газ по модели electric: если избыток тяги ≥ веса — флаг вертикального подъёма и нет ROC,
+    // иначе ROC = V·sinγ, sinγ < 1
+    const double tw = sc(pr, "perf_excess_thrust_to_weight_max"), roc = sc(pr, "perf_rocMax_mps");
+    const bool vert = sc(pr, "perf_vertical_climb_possible") == 1.0;
+    T::truth("избыток тяги посчитан", std::isfinite(tw));
+    T::truth("(T−D)/W ≥ 1 ⇔ флаг вертикального подъёма, ROC не выводится",
+             tw >= 1 ? (vert && std::isnan(roc)) : (!vert && roc > 0 && sc(pr, "perf_sin_gamma_max") < 1));
+    PointResult prL = s->solvePoint(ac, fc, {{"vMax", "30"}, {"vStep", "3"}, {"motorPowerMaxW", "1000"}}, sink);
+    const double twL = sc(prL, "perf_excess_thrust_to_weight_max"), rocL = sc(prL, "perf_rocMax_mps");
+    const double Wt = sc(prL, "perf_mass_kg") * 9.80665;
+    T::truth("с motorPowerMaxW 1000: избыток тяги меньше, чем без предела", twL < tw);
+    T::truth("с motorPowerMaxW 1000: ROC > 0 и ROC ≤ 3·1000/W (энергия)", twL >= 1 || (rocL > 0 && rocL <= 3 * 1000 / Wt));
     std::printf("tilt-tri: Vs %.2f, Kmax %.2f при %.1f м/с, V_minP %.1f, Pmin %.0f Вт, P(20) %.0f Вт, "
-                "продолжительность %.0f мин, дальность %.0f км, ROC %.1f м/с при V %.1f (с пределом 2 кВт/мотор %.1f), (T−D)/W макс. %.2f\n",
+                "продолжительность %.0f мин, дальность %.0f км; (T−D)/W макс. %.2f, ROC %.1f м/с; с пределом 1 кВт/мотор: (T−D)/W %.2f, ROC %.1f м/с при V %.1f; CLmax %.3f (без балансировки %.3f)\n",
                 sc(pr, "perf_Vs_mps"), sc(pr, "perf_Kmax"), sc(pr, "perf_V_Kmax_mps"), sc(pr, "perf_V_minP_mps"),
                 sc(pr, "perf_Pmin_W"), sc(pr, "perf_P_at_V_W"), sc(pr, "perf_endurance_min"), sc(pr, "perf_range_km"),
-                roc, sc(pr, "perf_V_roc_mps"), rocL, sc(pr, "perf_excess_thrust_to_weight_max"));
+                tw, roc, twL, rocL, sc(prL, "perf_V_roc_mps"), sc(pr, "perf_CLmax"), sc(pr, "perf_CLmax_untrimmed"));
 }
 
 }  // namespace

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 
 #include "vtol/mass.hpp"
@@ -79,14 +80,33 @@ PerfSummary analyzePerformance(const std::vector<PerfSample>& s, double W, doubl
     r.Kmax = -km;
     std::vector<double> Vp;
     std::vector<double> Vr;
+    // Установившийся подъём: L = W·cosγ, sinγ = (T − D(γ))/W. С параболической полярой (k из аппроксимации)
+    // D(γ) = D_гор − W·k·CL_гор·sin²γ, отсюда sinγ = e + k·CL·sin²γ, e = (T − D_гор)/W (T при той же V).
+    // e ≥ 1 или нет корня < 1 — возможен вертикальный подъём, ROC в самолётной схеме не определён.
+    const double kk = r.k > 0 ? r.k : 0;
     for (const auto* p : ok)
         if (p->powerW > 0) {
             Vp.push_back(p->V);
             P.push_back(p->powerW);
             PoV.push_back(p->powerW / p->V);
             if (p->excessValid) {
+                const double e = p->excessN / W, a = kk * p->CL;
+                double sg = e;
+                bool vertical = e >= 1;
+                if (!vertical && a > 1e-12) {
+                    const double disc = 1 - 4 * a * e;
+                    if (disc < 0) vertical = true;
+                    else sg = (1 - std::sqrt(disc)) / (2 * a);
+                }
+                if (sg >= 1) vertical = true;
+                if (vertical) {
+                    r.verticalClimb = true;
+                    r.V_verticalFrom = std::min(r.V_verticalFrom, p->V);
+                    continue;
+                }
                 Vr.push_back(p->V);
-                roc.push_back(-p->V * std::min(p->excessN / W, 1.0));  // минимум −ROC; sinγ ≤ 1
+                roc.push_back(-p->V * sg);  // минимум −ROC
+                r.sinGammaMax = std::max(r.sinGammaMax, sg);
             }
         }
     if (Vp.size() >= 3) {
@@ -98,7 +118,7 @@ PerfSummary analyzePerformance(const std::vector<PerfSample>& s, double W, doubl
         r.PoverV_min = pv;
         if (usableEnergyJ > 0 && pmin > 0) r.endurance_s = usableEnergyJ / pmin;
         if (usableEnergyJ > 0 && pv > 0) r.range_m = usableEnergyJ / pv;
-        if (Vr.size() >= 3) {
+        if (Vr.size() >= 3 && !r.verticalClimb) {
             auto [vr, mroc] = tableMinimum(Vr, roc);
             r.V_roc = vr;
             r.rocMax = -mroc;
@@ -117,33 +137,92 @@ double totalMass(const Aircraft& ac, const FlightCondition& fc, double override_
     return ac.masses.empty() ? 0 : computeMassProperties(ac, fc).mass;
 }
 
-// CLmax по развёртке α (поверхности и тела, без роторов, с вязкой поправкой).
-// Предельная электрическая мощность ротора, Вт: опция motorPowerMaxW, иначе maxCurrent мотора · U_ном АКБ; 0 — неизвестна.
-double rotorPowerLimit(const Aircraft& ac, const Rotor& r, const std::map<std::string, std::string>& o) {
+// Предел нагрузки мотора ротора: опция motorPowerMaxW (Вт, электрическая мощность мотора с регулятором),
+// иначе паспортный maxCurrent мотора (А, ток мотора — как в electric). value = 0 — предела нет.
+struct RotorLimit {
+    double value = 0;
+    bool current = false;  // true — предел по току мотора, false — по электрической мощности
+};
+RotorLimit rotorLimit(const Aircraft& ac, const Rotor& r, const std::map<std::string, std::string>& o) {
+    RotorLimit l;
     const double opt = optNum(o, "motorPowerMaxW", 0);
-    if (opt > 0) return opt;
-    if (ac.batteries.empty()) return 0;
-    const double U = ac.batteries.front().nominalVoltage;
+    if (opt > 0) { l.value = opt; return l; }
     for (const auto& m : ac.motors)
-        if (m.id == r.motorId && m.maxCurrent > 0 && U > 0) return m.maxCurrent * U;
-    return 0;
+        if (m.id == r.motorId && m.maxCurrent > 0) { l.value = m.maxCurrent; l.current = true; }
+    return l;
+}
+// Нагрузка ротора в той же величине, что и предел.
+double rotorLoad(const Aircraft& ac, const RotorEval& re, const RotorLimit& l) {
+    if (!l.current) return re.electricPower;
+    if (re.electricModel) return re.electric.currentMotor;
+    // привод по постоянному КПД: ток мотора ≈ P_эл / U_ном (без модели мотора — оценка)
+    const double U = ac.batteries.empty() ? 0 : ac.batteries.front().nominalVoltage;
+    return U > 0 ? re.electricPower / U : 0;
 }
 
+// Руль тангажа для балансировки CLmax: первый симметричный руль (gainSym ≠ 0) не на крыле —
+// горизонтальное или V-оперение, канард. Ключ как в trim: "<name>_sym".
+struct PitchControl {
+    std::string key;
+    double lo = 0, hi = 0;  // градусы
+};
+std::optional<PitchControl> pitchControl(const Aircraft& ac) {
+    for (const auto& srf : ac.surfaces) {
+        if (srf.role == SurfaceRole::Wing) continue;
+        for (const auto& c : srf.controls)
+            if (c.gainSym != 0) return PitchControl{c.name + "_sym", c.minDeg, c.maxDeg};
+    }
+    return std::nullopt;
+}
+
+// CL аппарата при Cm(ЦТ) = 0 подбором руля тангажа (бисекция). trimmable = false, если в пределах руля
+// Cm не меняет знак: при этом α балансировка невозможна.
+double trimmedCL(const Aircraft& ac, FlightCondition fc, const EvalOptions& eo, const PitchControl& pc, bool& trimmable) {
+    auto eval = [&](double d) {
+        fc.controlsDeg[pc.key] = d;
+        return evaluateAircraft(ac, fc, eo).pr.coeffs;
+    };
+    double lo = pc.lo, hi = pc.hi;
+    Coefficients cLo = eval(lo), cHi = eval(hi);
+    trimmable = (cLo.Cm <= 0) != (cHi.Cm <= 0);
+    if (!trimmable) return std::abs(cLo.Cm) < std::abs(cHi.Cm) ? cLo.CL : cHi.CL;
+    Coefficients cm = cLo;
+    for (int it = 0; it < 14; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        cm = eval(mid);
+        if ((cm.Cm <= 0) == (cLo.Cm <= 0)) { lo = mid; cLo = cm; }
+        else hi = mid;
+    }
+    return cm.CL;
+}
+
+// CLmax по развёртке α (поверхности и тела, без роторов, с вязкой поправкой). С рулём тангажа — CLmax
+// сбалансированного аппарата (Cm относительно ЦТ = 0, потеря на балансировку оперением учтена);
+// trimLimited = true, если развёртку остановил предел руля, а не срыв.
 double findCLmax(const Aircraft& ac, FlightCondition fc, EvalOptions eo, double aMax, bool& reachedEnd, bool& localStall,
-                 const ProgressSink& sink) {
+                 const ProgressSink& sink, const std::optional<PitchControl>& pc, bool& trimLimited) {
     eo.rotors = false;
     eo.slipstream = false;
+    if (pc) eo.refMode = "cg";
     double best = -1e30, bestA = 0;
     reachedEnd = true;
     localStall = false;
+    trimLimited = false;
     double prev = -1e30;
-    for (double a = 0; a <= aMax + 1e-9; a += 1.0) {
-        if (sink.isCancelled()) break;
+    auto clAt = [&](double a, bool& ok) {
         fc.alphaDeg = a;
+        ok = true;
+        if (pc) return trimmedCL(ac, fc, eo, *pc, ok);
         AircraftEval ev = evaluateAircraft(ac, fc, eo);
-        const double cl = ev.pr.coeffs.CL;
         for (const auto& f : ev.pr.findings)
             if (f.code == "local_stall") localStall = true;
+        return ev.pr.coeffs.CL;
+    };
+    for (double a = 0; a <= aMax + 1e-9; a += 1.0) {
+        if (sink.isCancelled()) break;
+        bool ok = true;
+        const double cl = clAt(a, ok);
+        if (!ok) { trimLimited = true; reachedEnd = false; break; }
         if (cl > best) { best = cl; bestA = a; }
         if (cl < prev - 1e-4) { reachedEnd = false; break; }  // за максимумом
         prev = cl;
@@ -151,9 +230,9 @@ double findCLmax(const Aircraft& ac, FlightCondition fc, EvalOptions eo, double 
     // уточнение у максимума шагом 0.25°
     for (double a = bestA - 0.75; a <= bestA + 0.75 + 1e-9; a += 0.25) {
         if (a < 0 || sink.isCancelled()) continue;
-        fc.alphaDeg = a;
-        const double cl = evaluateAircraft(ac, fc, eo).pr.coeffs.CL;
-        best = std::max(best, cl);
+        bool ok = true;
+        const double cl = clAt(a, ok);
+        if (ok) best = std::max(best, cl);
     }
     return best;
 }
@@ -174,7 +253,7 @@ public:
                 makeOption("reserve", "Резерв энергии", "0.2", "доля энергии АКБ, которую не расходуют"),
                 makeOption("mass", "Масса, кг", "", "если в проекте нет масс"),
                 makeOption("motorPowerMaxW", "Макс. эл. мощность мотора, Вт", "",
-                           "пусто — maxCurrent·U_ном; иначе только предел оборотов модели electric"),
+                           "пусто — паспортный maxCurrent мотора (ток); без него — только предел оборотов модели electric"),
                 makeOption("driveEfficiency", "КПД мотор+ESC", "0.85", ""),
                 makeOption("nSpanWing", "Панелей по размаху (крыло)", "16", ""),
                 makeOption("nChord", "Панелей по хорде", "4", ""),
@@ -213,17 +292,27 @@ public:
             const double AR = ac.refSpan > 0 ? ac.refSpan * ac.refSpan / S : 0;
 
             // 1) CLmax и Vs (два прохода: Re при оценке Vs)
-            bool atEnd = false, lstall = false;
+            bool atEnd = false, lstall = false, trimLim = false, atEndU = false, trimLimU = false;
+            const std::optional<PitchControl> pc = pitchControl(ac);
+            const double aMax = optNum(o, "alphaMaxDeg", 20);
             FlightCondition f0 = fc;
             f0.airspeed = 15;
-            double CLmax = findCLmax(ac, f0, eo, optNum(o, "alphaMaxDeg", 20), atEnd, lstall, sink);
+            double CLmax = findCLmax(ac, f0, eo, aMax, atEnd, lstall, sink, pc, trimLim);
             double Vs = CLmax > 0 ? std::sqrt(2 * W / (rho * S * CLmax)) : 0;
             if (Vs > 0) {
                 f0.airspeed = Vs;
-                CLmax = findCLmax(ac, f0, eo, optNum(o, "alphaMaxDeg", 20), atEnd, lstall, sink);
+                CLmax = findCLmax(ac, f0, eo, aMax, atEnd, lstall, sink, pc, trimLim);
                 Vs = std::sqrt(2 * W / (rho * S * CLmax));
             }
+            // CLmax без балансировки — для сравнения (потеря на балансировку)
+            const double CLmaxU = pc ? findCLmax(ac, f0, eo, aMax, atEndU, lstall, sink, std::nullopt, trimLimU) : CLmax;
             sink.report(0.1, "CLmax");
+            if (!pc)
+                pr.messages.push_back(makeMessage(Message::Level::Warning,
+                    "performance: нет руля тангажа на оперении — CLmax и Vs без балансировки (верхняя оценка)"));
+            if (trimLim)
+                pr.messages.push_back(makeMessage(Message::Level::Warning,
+                    "performance: CLmax ограничен пределом руля тангажа, а не срывом — Vs по балансировке"));
             if (atEnd)
                 pr.messages.push_back(makeMessage(Message::Level::Warning,
                     "performance: CL растёт до α макс. — CLmax не достигнут, Vs — верхняя оценка"));
@@ -264,9 +353,10 @@ public:
                 sp.CD = aero.pr.coeffs.CD;
                 // избыток силы вдоль траектории: включённые роторы на полном газе. Предел оборотов — модель
                 // electric (U_м ≤ maxDuty·U_б при Q ∝ ω², калибровка по стенду V6215), дополнительно предел
-                // электрической мощности (опция motorPowerMaxW или maxCurrent·U_ном), если задан.
+                // мотора: опция motorPowerMaxW (электрическая мощность) или паспортный maxCurrent (ток мотора).
                 // Ротор без мотора с Kv и без предела мощности → ROC не считается (обороты по M_конца нереальны).
-                std::map<std::string, double> w, wLo, wHi, pLim;
+                std::map<std::string, double> w, wLo, wHi;
+                std::map<std::string, RotorLimit> pLim;
                 bool allLimited = true;
                 const int nOn = static_cast<int>(std::count_if(tr.eval.rotors.begin(), tr.eval.rotors.end(),
                                                                [](const RotorEval& re) { return re.active; }));
@@ -277,30 +367,30 @@ public:
                     if (!rp) continue;
                     const Motor* mp = nullptr;
                     for (const auto& mo : ac.motors) if (mo.id == rp->motorId) mp = &mo;
-                    const double lim = rotorPowerLimit(ac, *rp, o);
+                    const RotorLimit lim = rotorLimit(ac, *rp, o);
                     double wl = rotorOmegaMax(ac, *rp, ft.atm.a);
                     if (mp && mp->kv > 0 && !ac.batteries.empty() && re.omega > 0) {
                         // закон винта от точки балансировки: Q(ω) = Q₀·(ω/ω₀)²
                         const ElectricPoint ep = electricPoint(*mp, ac.batteries.front(), re.omega,
                                                                std::max(re.result.torque, 0.0), std::max(nOn, 1), eo.electric);
                         if (ep.omegaMaxUnderLoad > 0) wl = std::min(wl, ep.omegaMaxUnderLoad);
-                    } else if (!(lim > 0)) {
+                    } else if (!(lim.value > 0)) {
                         allLimited = false;
                     }
                     w[re.id] = wHi[re.id] = wl;
                     wLo[re.id] = std::min(re.omega, wl);
-                    if (lim > 0) pLim[re.id] = lim;
+                    if (lim.value > 0) pLim[re.id] = lim;
                 }
                 if (sp.feasible && !w.empty() && allLimited) {
                     AircraftEval full = evaluateAircraft(ac, ft, eoT, &w);
                     if (!pLim.empty()) {
-                        // параллельная бисекция по роторам с пределом мощности: P_эл(ω) ≤ P_lim
+                        // параллельная бисекция по роторам с пределом: ток мотора или P_эл(ω) не больше предела
                         for (int it = 0; it < 14; ++it) {
                             bool allOk = true;
                             for (const auto& re : full.rotors) {
                                 auto l = pLim.find(re.id);
                                 if (l == pLim.end()) continue;
-                                if (re.electricPower > l->second) { wHi[re.id] = w[re.id]; allOk = false; }
+                                if (rotorLoad(ac, re, l->second) > l->second.value) { wHi[re.id] = w[re.id]; allOk = false; }
                                 else wLo[re.id] = w[re.id];
                             }
                             if (allOk && it == 0) break;  // предел не достигнут даже на полном газе
@@ -320,10 +410,6 @@ public:
                     polar.points.push_back(makePolarPoint(sp.alphaDeg, sp.CL, sp.CD, aero.pr.coeffs.Cm, 0, 0));
                     pLine.points.push_back({V, 0, 0});
                     pLine.scalar.push_back(sp.powerW);
-                    if (sp.excessValid) {
-                        rocLine.points.push_back({V, 0, 0});
-                        rocLine.scalar.push_back(V * std::min(sp.excessN / W, 1.0));
-                    }
                 }
                 sink.report(0.1 + 0.9 * (iv + 1) / nV, "V = " + std::to_string(static_cast<int>(V)) + " м/с");
             }
@@ -336,10 +422,12 @@ public:
 
             pr.polars.push_back(polar);
             pr.lines.push_back(pLine);
-            pr.lines.push_back(rocLine);
             auto& sc = pr.scalars;
             sc["perf_mass_kg"] = m;
             sc["perf_CLmax"] = CLmax;
+            sc["perf_CLmax_untrimmed"] = CLmaxU;
+            sc["perf_CLmax_trimmed"] = pc ? 1.0 : 0.0;
+            sc["perf_CLmax_trim_limited"] = trimLim ? 1.0 : 0.0;
             sc["perf_Vs_mps"] = Vs;
             sc["perf_points_feasible"] = static_cast<double>(polar.points.size());
             sc["perf_points_total"] = static_cast<double>(samples.size());
@@ -355,22 +443,37 @@ public:
                     sc["perf_V_minP_mps"] = sm.V_minP;
                     sc["perf_Pmin_W"] = sm.Pmin;
                     sc["perf_V_bestRange_mps"] = sm.V_bestRange;
-                    if (std::isfinite(sm.rocMax)) {
+                    bool anyExcess = false;
+                    double twMax = 0;
+                    for (const auto& q : samples)
+                        if (q.feasible && q.excessValid) { anyExcess = true; twMax = std::max(twMax, q.excessN / W); }
+                    if (anyExcess) sc["perf_excess_thrust_to_weight_max"] = twMax;
+                    if (sm.verticalClimb) {
+                        sc["perf_vertical_climb_possible"] = 1;
+                        sc["perf_V_vertical_from_mps"] = sm.V_verticalFrom;
+                        pr.messages.push_back(makeMessage(Message::Level::Info,
+                            "performance: с V = " + std::to_string(sm.V_verticalFrom).substr(0, 4) +
+                            " м/с избыток тяги не меньше веса — возможен вертикальный подъём; скороподъёмность самолётной "
+                            "схемы не определена (perf_rocMax_mps не выводится), смотрите perf_excess_thrust_to_weight_max"));
+                    } else if (std::isfinite(sm.rocMax)) {
                         sc["perf_rocMax_mps"] = sm.rocMax;
                         sc["perf_V_roc_mps"] = sm.V_roc;
-                        double sgMax = 0;
-                        for (const auto& q : samples)
-                            if (q.feasible && q.excessValid) sgMax = std::max(sgMax, q.excessN / W);
-                        sc["perf_excess_thrust_to_weight_max"] = sgMax;
-                        if (sgMax >= 1)
-                            pr.messages.push_back(makeMessage(Message::Level::Info,
-                                "performance: избыток тяги больше веса — возможен вертикальный подъём; ROC = V·sinγ "
-                                "упирается в sinγ = 1, и ROC_max ограничен сеткой скоростей и пределом мощности, "
-                                "а не аэродинамикой (смотрите perf_excess_thrust_to_weight_max)"));
-                    } else {
+                        sc["perf_sin_gamma_max"] = sm.sinGammaMax;
+                    } else if (!anyExcess) {
                         pr.messages.push_back(makeMessage(Message::Level::Warning,
                             "performance: скороподъёмность не посчитана — у ротора нет мотора с Kv и батареи "
                             "и не задан предел мощности (maxCurrent мотора или опция motorPowerMaxW)"));
+                    }
+                    // линия ROC(V) по той же формуле (sinγ при L = W·cosγ)
+                    const double kk = sm.k > 0 ? sm.k : 0;
+                    for (const auto& q : samples) {
+                        if (!q.feasible || !q.excessValid) continue;
+                        const double e = q.excessN / W, aq = kk * q.CL;
+                        double sg = e;
+                        if (e < 1 && aq > 1e-12 && 1 - 4 * aq * e >= 0) sg = (1 - std::sqrt(1 - 4 * aq * e)) / (2 * aq);
+                        if (e >= 1 || sg >= 1 || (aq > 1e-12 && 1 - 4 * aq * e < 0)) continue;  // вертикальный подъём
+                        rocLine.points.push_back({q.V, 0, 0});
+                        rocLine.scalar.push_back(q.V * sg);
                     }
                 }
                 if (sm.endurance_s > 0) sc["perf_endurance_min"] = sm.endurance_s / 60;
@@ -379,6 +482,7 @@ public:
                 pr.status = Status::NotConverged;
                 pr.messages.push_back(makeMessage(Message::Level::Warning, "performance: " + sm.note));
             }
+            pr.lines.push_back(rocLine);
             sc["perf_energy_usable_Wh"] = E / 3600;
             // мощность на скорости fc.airspeed — интерполяция по сетке
             for (std::size_t i = 1; i < pLine.points.size(); ++i) {

@@ -31,7 +31,11 @@ struct PerfSummary {
     double V_minP = 0, Pmin = 0;           // минимум электрической мощности
     double V_bestRange = 0, PoverV_min = 0;// минимум P/V (максимум дальности)
     double endurance_s = 0, range_m = 0;   // по usableEnergyJ
-    double rocMax = 0, V_roc = 0;          // м/с: V·min((T−D)/W, 1); NaN — предел мощности моторов неизвестен
+    double rocMax = 0, V_roc = 0;          // м/с: V·sinγ, sinγ = (T − D(L = W·cosγ))/W; NaN — не определён
+    double sinGammaMax = 0;                // наибольший sinγ установившегося подъёма по сетке
+    bool verticalClimb = false;            // на какой-то V избыток тяги ≥ веса: возможен вертикальный подъём,
+                                           // rocMax = NaN (самолётная формула не применима)
+    double V_verticalFrom = 1e30;          // наименьшая V сетки с verticalClimb
     bool ok = false;
     std::string note;
 };
