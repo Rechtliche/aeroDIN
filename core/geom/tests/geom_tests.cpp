@@ -56,11 +56,11 @@ static Aircraft tiltTri() {
     ac.refArea = 0.95; ac.refChord = 0.322; ac.refSpan = 3.0; ac.refPoint = {0.7945, 0, 0.132};
     LiftingSurface w;
     w.id = "wing";
-    w.sections = {{{0.7, 0, 0.1665}, 0.384, 2.0, {"NACA 4412", {}}}, {{0.7335, 1.5, 0.1665}, 0.25, 2.0, {"NACA 4412", {}}}};
+    w.sections = {{{0.7, 0, 0.1665}, 0.384, 2.0, {"NACA 4412", {}, {}}}, {{0.7335, 1.5, 0.1665}, 0.25, 2.0, {"NACA 4412", {}, {}}}};
     w.controls = {{"aileron", 0.75, 0.5333, 0.9667, -25, 25, 0, 1}};
     LiftingSurface v;
     v.id = "vtail";
-    v.sections = {{{1.25, 0, 0.16}, 0.275, -2.0, {"NACA 0010", {}}}, {{1.28, 0.48, 0.612}, 0.275, -2.0, {"NACA 0010", {}}}};
+    v.sections = {{{1.25, 0, 0.16}, 0.275, -2.0, {"NACA 0010", {}, {}}}, {{1.28, 0.48, 0.612}, 0.275, -2.0, {"NACA 0010", {}, {}}}};
     v.controls = {{"ruddervator", 0.71, 0, 1, -20, 20, 1, 1}};
     ac.surfaces = {w, v};
     Rotor rr;

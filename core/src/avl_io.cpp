@@ -244,7 +244,7 @@ AvlImport readAvl(const std::string& path) {
                         if (std::isdigit((unsigned char)c)) digits += c;
                         else if (!digits.empty()) break;
                     if (digits.size() != 4 && digits.size() != 5) L.fail("NACA: ожидалось 4 или 5 цифр");
-                    secs.back().af = {"NACA " + digits, {}};
+                    secs.back().af = {"NACA " + digits, {}, {}};
                 } else if (kk == "AFIL" || kk == "AFILE") {
                     if (secs.empty()) L.fail("AFILE до SECTION");
                     std::string fn = L.next();
