@@ -252,6 +252,7 @@ public:
                 makeOption("alphaMaxDeg", "α макс. для CLmax, °", "20", ""),
                 makeOption("reserve", "Резерв энергии", "0.2", "доля энергии АКБ, которую не расходуют"),
                 makeOption("mass", "Масса, кг", "", "если в проекте нет масс"),
+                makeOption("rotorSet", "Работающие роторы", "all", "all — все; auto — набор с наименьшей мощностью; id через запятую"),
                 makeOption("motorPowerMaxW", "Макс. эл. мощность мотора, Вт", "",
                            "пусто — паспортный maxCurrent мотора (ток); без него — только предел оборотов модели electric"),
                 makeOption("driveEfficiency", "КПД мотор+ESC", "0.85", ""),
@@ -335,7 +336,10 @@ public:
                 f.airspeed = V;
                 EvalOptions eoT = eo;
                 eoT.rotors = true;
-                TrimResult tr = trimAircraft(ac, f, eoT, to);
+                // набор работающих роторов: опция rotorSet (all — все, auto — наименьшая мощность, список id)
+                const RotorSetTrim rs = trimWithRotorSet(ac, f, eoT, to, optStr(o, "rotorSet", "all"));
+                const TrimResult& tr = rs.trim;
+                f = rs.fc;
                 PerfSample sp;
                 sp.V = V;
                 sp.feasible = tr.converged && tr.feasible;
