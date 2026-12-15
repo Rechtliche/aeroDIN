@@ -19,7 +19,7 @@
 - Шаг серии `step` — со знаком, от `from` к `to`: для 90 → 0 шаг −10. Шаг 0 или знак, уводящий от `to`, ядро отвергает. Значения: from, from+step, … до `to` включительно.
 - Перечисления — строками как в C++: `"role": "VTail"`, `"shape": "Revolution"`, `"role": "LiftAndCruise"`.
 - `tilt` у поверхности или тела: `{"pivot": [x,y,z], "axis": [0,1,0], "minDeg": 0, "maxDeg": 90, "controlName": "wing_tilt"}`.
-- Ротор: `ducted`, `ductChord`, `variablePitch`, `coaxialWith` (id). `RotorState.collectiveDeg` в кейсах.
+- Ротор: `ducted`, `ductChord`, `variablePitch`, `coaxialWith` (id), `mountedOn` (id поверхности, v0.6) и `mountedSide` (+1 правая, −1 левая, 0 по знаку y втулки; пишутся только если заданы). `RotorState.collectiveDeg` в кейсах.
 - `Airfoil.polars`: `[{"file": "polars/naca4412_re4e5.pol", "format": "xfoil", "Re": 4e5, "nCrit": 9, "source": "XFOIL 6.99"}]` или с `rows` прямо в JSON. При записи ядро сохраняет `file`, если он задан, а не `rows`.
 - `aircraft.configuration` — свободный текст для людей, решатели его не читают.
 - Файл v0.1 читается без изменений: отсутствующие поля получают значения по умолчанию.

@@ -14,6 +14,7 @@
 #include "vtol/core/avl_io.hpp"
 #include "vtol/core/engine_impl.hpp"
 #include "vtol/core/project_io.hpp"
+#include "vtol/geom/cpu_state.hpp"
 #include "vtol/geom/airfoil.hpp"
 #include "vtol/geom/pose.hpp"
 #include "vtol/geom/vtk_io.hpp"
@@ -83,7 +84,33 @@ static void applySweep(FlightCondition& fc, const Sweep& s, double v, const Airc
         case Sweep::Param::Alpha: fc.alphaDeg = v; std::snprintf(buf, sizeof buf, "α=%g°", v); break;
         case Sweep::Param::Beta: fc.betaDeg = v; std::snprintf(buf, sizeof buf, "β=%g°", v); break;
         case Sweep::Param::Airspeed: fc.airspeed = v; std::snprintf(buf, sizeof buf, "V=%g м/с", v); break;
-        case Sweep::Param::Tilt: forRotors([&](RotorState& r) { r.tiltDeg = v; }); std::snprintf(buf, sizeof buf, "наклон=%g°", v); break;
+        case Sweep::Param::Tilt: {
+            // Только наклоняемые роторы (tiltMin != tiltMax); угол ограничен пределами ротора.
+            // Неподвижный ротор (tiltMin == tiltMax) серия не трогает: его наклон задан геометрией.
+            bool clamped = false, any = false;
+            auto apply = [&](const Rotor& r) {
+                const double lo = std::min(r.tiltMinDeg, r.tiltMaxDeg), hi = std::max(r.tiltMinDeg, r.tiltMaxDeg);
+                const double t = std::clamp(v, lo, hi);
+                if (t != v) clamped = true;
+                fc.rotors[r.id].tiltDeg = t;
+                any = true;
+            };
+            auto tiltable = [](const Rotor& r) { return r.tiltMinDeg != r.tiltMaxDeg; };
+            if (s.target.empty()) {
+                for (const auto& r : ac.rotors)
+                    if (tiltable(r)) apply(r);
+                if (!any) throw std::runtime_error("серия по наклону: у аппарата нет наклоняемых роторов (tiltMin < tiltMax)");
+            } else {
+                auto it = std::find_if(ac.rotors.begin(), ac.rotors.end(), [&](const Rotor& r) { return r.id == s.target; });
+                if (it == ac.rotors.end()) throw std::runtime_error("серия: нет ротора \"" + s.target + "\"");
+                if (!tiltable(*it))
+                    throw std::runtime_error("серия по наклону: ротор \"" + s.target + "\" неподвижный (tiltMin = tiltMax = " +
+                                             std::to_string(it->tiltMinDeg) + "°)");
+                apply(*it);
+            }
+            std::snprintf(buf, sizeof buf, clamped ? "наклон=%g° (огр. пределами)" : "наклон=%g°", v);
+            break;
+        }
         case Sweep::Param::Rpm: forRotors([&](RotorState& r) { r.rpm = v; }); std::snprintf(buf, sizeof buf, "n=%g об/мин", v); break;
         case Sweep::Param::Control:
             if (s.target.empty()) throw std::runtime_error("серия по рулю без target");
@@ -635,6 +662,10 @@ public:
                     e.push_back(w + "coaxialWith \"" + r.coaxialWith + "\" — нет такого ротора");
             }
             if (!r.motorId.empty() && !motors.count(r.motorId)) e.push_back(w + "мотор \"" + r.motorId + "\" не описан в motors");
+            if (!r.mountedOn.empty() &&
+                std::none_of(ac.surfaces.begin(), ac.surfaces.end(), [&](const LiftingSurface& q) { return q.id == r.mountedOn; }))
+                e.push_back(w + "mountedOn \"" + r.mountedOn + "\" — нет такой поверхности");
+            if (r.mountedSide < -1 || r.mountedSide > 1) e.push_back(w + "mountedSide должен быть −1, 0 или +1");
         }
         for (const auto& m : ac.masses) {
             if (m.mass < 0) e.push_back("масса \"" + m.name + "\": отрицательная");
@@ -672,6 +703,7 @@ public:
             jobs_[id] = job;
         }
         job->th = std::thread([this, job, id, ac, rc, ev]() {
+            geom::clearUpperVectorState();  // поток наследует «грязные» YMM вызывающего: штраф SSE<->AVX
             CaseResult r = execute(ac, rc, job->cancel, ev, id);
             if (ev.onFinished) {
                 try { ev.onFinished(id, r); } catch (...) {}
@@ -687,6 +719,7 @@ public:
     }
 
     CaseResult runBlocking(const Aircraft& ac, const RunCase& rc) override {
+        geom::clearUpperVectorState();  // вызывающий поток (GUI) мог оставить «грязные» YMM
         std::atomic<bool> c{false};
         return execute(ac, rc, c, {}, 0);
     }
@@ -855,6 +888,7 @@ private:
         std::vector<char> finished(n, 0);
         const bool keepSolverCondition = (solverId == "trim");
         auto worker = [&](ISolver* solver) {
+            geom::clearUpperVectorState();
             std::unique_ptr<ISolver> own;
             if (!solver) {
                 own = reg_->create(solverId);
