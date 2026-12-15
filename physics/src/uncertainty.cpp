@@ -705,9 +705,12 @@ UncertaintyOutputs evalModel(const Context& c, const std::vector<double>& x) {
                 sec.airfoil.polars = it->second;
                 for (auto& p : sec.airfoil.polars) scalePolarRows(p.rows, kCl, kCd);
             }
-    if (kCt != 1)
-        for (auto& r : ac.rotors)
-            for (auto& b : r.blade) b.chordR *= kCt;
+    if (kCt != 1) {
+        std::ostringstream os;
+        os.precision(17);
+        os << kCt * optNum(c.fwd, "bladeChordScale", 1.0);
+        o["bladeChordScale"] = os.str();
+    }
     UncertaintyOutputs y = quantities(c, ac, fc, o);
     if (c.useBodyDelta)
         for (auto& [k, v] : y) {
@@ -847,27 +850,19 @@ public:
                     else bodiesOn = false;
                 }
                 const bool rotorsUsed = !acIn.rotors.empty() && (c.hover || c.base == "coupled" || c.base == "trim");
-                bool explicitBlades = !acIn.rotors.empty();
-                for (const auto& r : acIn.rotors) explicitBlades = explicitBlades && !r.blade.empty();
-                if (rotorsUsed && optNum(o, "err.ct", 0.20) > 0 && !explicitBlades) {
-                    // лопасть по умолчанию калибруется в расчёте (makeBlade: +0.8°, cdScale 2) — явными станциями её
-                    // не повторить; множитель хорды появится в BemtOptions (bladeChordScale, тред физики)
-                    pr.messages.push_back(makeMessage(Message::Level::Warning,
-                        "err:ct не учтена: у роторов лопасть по умолчанию (калибровка makeBlade). Разброс мощности висения и "
-                        "запаса тяги занижен: погрешность винта — главный источник (сверка BEMT: висение +5 %, слабая "
-                        "нагрузка +20…35 %); нужен BemtOptions::bladeChordScale"));
-                } else if (rotorsUsed && optNum(o, "err.ct", 0.20) > 0) {
-                    // σ множителя хорды, при которой σ(CT) = err.ct/2: dlnCT/dlnc по BEMT в висении
+                if (rotorsUsed && optNum(o, "err.ct", 0.20) > 0) {
+                    // множитель хорды лопасти BemtOptions::bladeChordScale (калибровка makeBlade сохраняется);
+                    // σ множителя — та, при которой σ(CT) = err.ct/2: dlnCT/dlnc по BEMT в висении
                     double g = 1;
-                    for (const auto& r : c.ac.rotors) {
+                    for (const auto& r : acIn.rotors) {
                         if (r.diameter <= 0) continue;
                         BemtOptions bo;
                         bo.rho = fc.atm.rho; bo.mu = fc.atm.mu; bo.a = fc.atm.a;
-                        Rotor r2 = r;
-                        for (auto& b : r2.blade) b.chordR *= 1.05;
-                        const double w = 0.6 * rotorOmegaMax(c.ac, r, fc.atm.a);
-                        const double T1 = solveBemt(makeBlade(r), w, DiskInflow{}, r.spin, bo).T;
-                        const double T2 = solveBemt(makeBlade(r2), w, DiskInflow{}, r.spin, bo).T;
+                        BemtOptions b2 = bo;
+                        b2.bladeChordScale = 1.05;
+                        const double w = 0.6 * rotorOmegaMax(acIn, r, fc.atm.a);
+                        const double T1 = solveBemt(makeBlade(r, bo), w, DiskInflow{}, r.spin, bo).T;
+                        const double T2 = solveBemt(makeBlade(r, b2), w, DiskInflow{}, r.spin, b2).T;
                         if (T1 > 0 && T2 > T1) g = std::log(T2 / T1) / std::log(1.05);
                         break;
                     }
@@ -878,7 +873,7 @@ public:
                     addIn({Kind::ErrCt, ""}, u);
                     ctOn = true;
                     pr.messages.push_back(makeMessage(Message::Level::Info,
-                        "CT лопасти: множитель хорды явных станций; dlnCT/dln(хорда) = " + fmt(g) + ", σ множителя " + fmt(u.sd)));
+                        "CT лопасти: bladeChordScale; dlnCT/dln(хорда) = " + fmt(g) + ", σ множителя хорды " + fmt(u.sd)));
                 }
                 if (aero) {
                     UncertainInput u;

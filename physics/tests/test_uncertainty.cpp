@@ -436,8 +436,15 @@ void testTiltTriFull() {
     T::near("d ln(T/W) / d ln m = −1 (тяга от массы не зависит)", tw, -1, 0.02);
     T::truth("тела: доля тонкого тела 40–100 % сдвигает фокус вперёд меньше → среднее Xnp ≥ номинала",
              scalar(r, "Xnp_m_mean") >= scalar(r, "Xnp_m_nominal") - 1e-6);
-    // лопасть по умолчанию не подменяется: номинал висения = прямой trim (err:ct ждёт bladeChordScale)
-    T::truth("лопасть по умолчанию: err:ct не учтена (нет множителя хорды в BemtOptions)", std::isnan(scalar(r, "d(power_hover_W)/d(err:ct)")));
+    // err:ct через BemtOptions::bladeChordScale: σ(CT) = err.ct/2 → d ln(T/W)/d(err:ct)·σ ≈ err.ct/2 (тяга ∝ CT)
+    const double sdCt = scalar(r, "d(hover_T_over_W_max)/d(err:ct)") / scalar(r, "hover_T_over_W_max_nominal");
+    T::truth("лопасть по умолчанию: err:ct учтена (bladeChordScale)", std::isfinite(sdCt));
+    double sigK = 0;
+    for (const auto& m : r.messages) {
+        const auto p = m.text.find("σ множителя хорды ");
+        if (p != std::string::npos) sigK = std::stod(m.text.substr(p + std::string("σ множителя хорды ").size()));
+    }
+    T::rel("err:ct: σ(T_max)/T_max = err.ct/2 = 2 % (калибровка σ хорды по BEMT)", sdCt * sigK, 0.02, 0.15);
     PointResult t = run("trim", ac, [&] {
         FlightCondition f;
         for (const auto& ro : ac.rotors) f.rotors[ro.id].tiltDeg = ro.tiltMaxDeg;
