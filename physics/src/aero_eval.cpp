@@ -26,6 +26,14 @@ EvalOptions evalOptionsFrom(const std::map<std::string, std::string>& o, const s
     e.refMode = optStr(o, "ref", "ref");
     e.bemt.nPsi = static_cast<int>(optNum(o, "nPsi", e.bemt.nPsi));
     e.bemt.driveEfficiency = optNum(o, "driveEfficiency", e.bemt.driveEfficiency);
+    e.bemt.bladeChordScale = optNum(o, "bladeChordScale", e.bemt.bladeChordScale);
+    e.drive = optStr(o, "drive", "auto");
+    e.stoppedRotorCd = optNum(o, "stoppedRotorCd", e.stoppedRotorCd);
+    e.electric.escEfficiency = optNum(o, "escEfficiency", e.electric.escEfficiency);
+    e.electric.soc = optNum(o, "soc", e.electric.soc);
+    e.electric.maxDuty = optNum(o, "maxDuty", e.electric.maxDuty);
+    e.electric.batteryMaxCurrent = optNum(o, "batteryMaxCurrent", e.electric.batteryMaxCurrent);
+    e.electric.extraCurrent = optNum(o, "extraCurrent_A", e.electric.extraCurrent);
     e.rotors = solverId == "bemt" || solverId == "coupled" || solverId == "trim";
     e.surfaces = solverId != "bemt";
     e.slipstream = (solverId == "coupled" || solverId == "trim") && optNum(o, "slipstream", 1) != 0;
@@ -130,7 +138,7 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                 Vec3 va = vAir - Om.cross(re.pose.hub - ev.ref);
                 for (std::size_t j = 0; j < ev.rotors.size(); ++j)
                     if (j != i && ev.rotors[j].active && pass > 0) va += ev.rotors[j].slip.velocityAt(re.pose.hub);
-                BladeGeom b = makeBlade(r);
+                BladeGeom b = makeBlade(r, opt.bemt);
                 auto it = fc.rotors.find(r.id);
                 const RotorState st = it == fc.rotors.end() ? RotorState{} : it->second;
                 if (r.variablePitch && st.collectiveDeg != 0)
@@ -178,6 +186,82 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                 s.wakeDir = (va + re.pose.axis * (-re.raw.viMean)).normalized();
                 if (s.wakeDir.norm() < 0.5) s.wakeDir = re.pose.axis * -1.0;
                 re.electricPower = re.result.power / std::max(opt.bemt.driveEfficiency, 0.05);
+            }
+        }
+        // привод: модель мотор + регулятор + батарея (electric) или постоянный КПД
+        {
+            int nActive = 0;
+            for (const auto& re : ev.rotors) nActive += re.active ? 1 : 0;
+            bool usedEta = false, usedModel = false;
+            for (auto& re : ev.rotors) {
+                if (!re.active) continue;
+                const Rotor* rp = nullptr;
+                for (const auto& r : ac.rotors) if (r.id == re.id) rp = &r;
+                const Motor* mp = nullptr;
+                if (rp) for (const auto& m : ac.motors) if (m.id == rp->motorId) mp = &m;
+                const bool haveModel = mp && mp->kv > 0 && !ac.batteries.empty();
+                const bool want = opt.drive == "electric" ||
+                                  (opt.drive == "auto" && haveModel && (mp->r0 > 0 || mp->i0 > 0));
+                if (want && haveModel) {
+                    // допущение: все включённые моторы на одной батарее и нагружены одинаково для просадки
+                    re.electric = electricPoint(*mp, ac.batteries.front(), re.omega, std::max(re.result.torque, 0.0),
+                                                std::max(nActive, 1), opt.electric);
+                    re.electricModel = true;
+                    re.electricPower = re.electric.powerElectric;
+                    usedModel = true;
+                    const std::string k = "rotor_" + re.id + "_";
+                    ev.pr.scalars[k + "current_A"] = re.electric.current;
+                    ev.pr.scalars[k + "eta_motor"] = re.electric.efficiencyMotor;
+                    ev.pr.scalars[k + "rpm_max_under_load"] = re.electric.omegaMaxUnderLoad * 60 / (2 * kPi);
+                    if (!re.electric.ok)
+                        ev.pr.messages.push_back(makeMessage(Message::Level::Warning, "ротор " + re.id + ": " + re.electric.note));
+                    ev.pr.scalars["battery_voltage_V"] = re.electric.voltageBattery;
+                    ev.pr.scalars["battery_current_A"] = re.electric.currentBatteryTotal;
+                } else {
+                    usedEta = true;
+                }
+            }
+            if (usedEta && usedModel)
+                ev.pr.messages.push_back(makeMessage(Message::Level::Info, "привод: часть роторов по модели electric, часть по КПД"));
+            else if (usedEta && nActive > 0)
+                ev.pr.messages.push_back(makeMessage(Message::Level::Info,
+                    "привод: постоянный КПД " + std::to_string(opt.bemt.driveEfficiency).substr(0, 4) +
+                    " (у мотора нет R0/I0 или нет батареи; модель electric — опция drive=electric)"));
+        }
+        {
+            std::string gen;
+            for (std::size_t i = 0; i < ev.rotors.size(); ++i)
+                if (ev.rotors[i].active && ac.rotors[i].blade.empty()) gen += (gen.empty() ? "" : ", ") + ac.rotors[i].id;
+            if (!gen.empty())
+                ev.pr.messages.push_back(makeMessage(Message::Level::Info,
+                    "лопасть сгенерирована по диаметру и шагу (" + gen + "), калибровка по одному винту MV 22.1×7.4 "
+                    "(+0,8°, Cd ×2); для других винтов погрешность CT/CP не установлена (UIUC APC 10×4.7: CT −17…−23 %, "
+                    "CP −33…−38 %). Задайте Rotor::blade для точного расчёта"));
+        }
+        // остановленные винты: сопротивление лопастей (не тяга; входит в airframe_*)
+        if (ev.V > 0.5) {
+            for (std::size_t i = 0; i < ev.rotors.size(); ++i) {
+                const RotorEval& re = ev.rotors[i];
+                if (re.active) continue;
+                const Rotor& r = ac.rotors[i];
+                const BladeGeom bg = makeBlade(r, opt.bemt, 24);
+                double S = 0;
+                for (std::size_t k = 0; k < bg.r.size(); ++k) {
+                    const double lo = k == 0 ? bg.Rhub : 0.5 * (bg.r[k - 1] + bg.r[k]);
+                    const double hi = k + 1 == bg.r.size() ? bg.R : 0.5 * (bg.r[k] + bg.r[k + 1]);
+                    S += bg.chord[k] * (hi - lo);
+                }
+                S *= bg.B;
+                const double c = std::abs(re.pose.axis.normalized().dot(vAir / ev.V));
+                const double D = ev.q * S * (opt.stoppedRotorCd * c + 0.05 * (1 - c));
+                Wrench w;
+                w.ref = ev.ref;
+                w.force = vAir / ev.V * D;  // по потоку
+                w.moment = (re.pose.hub - ev.ref).cross(w.force);
+                total.force += w.force;
+                total.moment += w.moment;
+                ev.pr.byComponent["rotor_stopped:" + r.id] = w;
+                ev.pr.scalars["rotor_" + r.id + "_stopped_drag_N"] = D;
             }
         }
         for (auto& re : ev.rotors) {
@@ -294,11 +378,31 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
     const double c = ac.refChord > 0 ? ac.refChord : mac.mac;
     const double b = ac.refSpan > 0 ? ac.refSpan : mac.span;
     if (ev.q > 0 && S > 0) {
+        // coeffs — полные силы аппарата вместе с винтами (то, что уравновешивает балансировка);
+        // планер без винтов — скаляры airframe_* (в переходе CD с тягой бывает < 0, CD планера — нет)
         ev.pr.coeffs = coefficientsFrom(total, deg2rad(fc.alphaDeg), deg2rad(fc.betaDeg), ev.q, S, c, b);
+        Wrench airframe = total;
+        bool anyRotor = false;
+        for (const auto& re : ev.rotors)
+            if (re.active) {
+                airframe.force -= re.result.hubLoads.force;
+                airframe.moment -= re.result.hubLoads.moment;
+                anyRotor = true;
+            }
+        const Coefficients af = anyRotor ? coefficientsFrom(airframe, deg2rad(fc.alphaDeg), deg2rad(fc.betaDeg), ev.q, S, c, b)
+                                         : ev.pr.coeffs;
+        if (anyRotor) {
+            ev.pr.scalars["airframe_CL"] = af.CL;
+            ev.pr.scalars["airframe_CD"] = af.CD;
+            ev.pr.scalars["airframe_CY"] = af.CY;
+            ev.pr.scalars["airframe_Cl"] = af.Cl;
+            ev.pr.scalars["airframe_Cm"] = af.Cm;
+            ev.pr.scalars["airframe_Cn"] = af.Cn;
+        }
         auto it = ev.pr.scalars.find("CDi_trefftz");
-        if (it != ev.pr.scalars.end()) {  // поверхности считались: есть индуктивное и профильное
+        if (it != ev.pr.scalars.end()) {  // поверхности считались: есть индуктивное и профильное (планера)
             ev.pr.coeffs.CDi = it->second;
-            ev.pr.coeffs.CDp = ev.pr.coeffs.CD - ev.pr.coeffs.CDi;
+            ev.pr.coeffs.CDp = af.CD - ev.pr.coeffs.CDi;
             ev.pr.coeffs.set(Coefficients::kCDi);
             ev.pr.coeffs.set(Coefficients::kCDp);
         }

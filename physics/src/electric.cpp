@@ -110,9 +110,11 @@ ElectricPoint electricPoint(const Motor& m, const Battery& b, double omega, doub
     }
     e.currentBatteryTotal = n * e.current + o.extraCurrent;
 
-    if (m.maxCurrent > 0 && e.current > m.maxCurrent) {
+    // паспортный предел относится к току мотора (фазному), а не к току со стороны батареи: на частичном газе
+    // регулятор понижает напряжение, и ток мотора больше тока батареи
+    if (m.maxCurrent > 0 && e.currentMotor > m.maxCurrent) {
         e.ok = false;
-        addNote(e.note, fmt("ток мотора %.1f А больше паспортного %.1f А", e.current, m.maxCurrent));
+        addNote(e.note, fmt("ток мотора %.1f А больше паспортного %.1f А", e.currentMotor, m.maxCurrent));
     }
     if (o.batteryMaxCurrent > 0 && e.currentBatteryTotal > o.batteryMaxCurrent) {
         e.ok = false;

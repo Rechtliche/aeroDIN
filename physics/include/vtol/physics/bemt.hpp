@@ -22,11 +22,19 @@ struct BladeGeom {
     std::vector<Airfoil> airfoil;
     double R = 0, Rhub = 0;
     int B = 2;
+    double cdScale = 1.0;        // множитель профильного сопротивления (1 — поляра как есть; калибровка — см. makeBlade)
 };
 
-// Лопасть из Rotor::blade или генерация по диаметру и шагу (допущение: типичная углепластиковая
-// лопасть мультикоптера: хорда 0,165R у 0,25R → 0,075R на конце, постоянный шаг +1°, NACA 4410;
-// форма откалибрована по стенду Hobbywing V6215 + 22.1×7.4, тяга ±4 % на 2900…7200 об/мин).
+// Лопасть из Rotor::blade (без калибровки) или, если её нет, та же лопасть, что строит ядро
+// (geom::bladeStations: типичная углепластиковая лопасть, крутка по шагу, NACA 4412) плюс калибровка
+// по стенду Hobbywing V6215 + 22.1×7.4, 46 В (тяга и момент на валу, 6 точек 2900…7200 об/мин, ±3,5 %):
+// угол установки +kGeneratedBladeTwistCalDeg и профильное сопротивление ×kGeneratedBladeCdScale
+// (сумма неучтённых потерь реального винта: шероховатость, толстый комель, неравномерная индуктивная
+// скорость; без него момент занижен на 10–14 %, FM завышен до 0,82 против 0,71–0,73 на стенде).
+inline constexpr double kGeneratedBladeTwistCalDeg = 0.8;
+inline constexpr double kGeneratedBladeCdScale = 2.0;
+// Лопасть по умолчанию без калибровки — копия geom::bladeStations ядра (совпадение проверяет test_avl).
+std::vector<BladeStation> defaultBladeStations(const Rotor& r, int nStations = 25);
 BladeGeom makeBlade(const Rotor& rotor, int nStations = 24);
 
 // Скорости набегающего потока в системе диска: V_a — сквозь диск (+ против тяги, как при полёте вперёд),
@@ -40,8 +48,12 @@ struct BemtOptions {
     bool tipLoss = true;
     bool swirl = true;
     double rho = 1.225, mu = 1.789e-5, a = 340.3;
-    double driveEfficiency = 0.75;   // мотор + регулятор: P_эл = P_вал / η (по стенду Hobbywing, средний газ)
+    double bladeChordScale = 1.0;    // множитель хорды лопасти (исследование чувствительности; 1 — как задано)
+    double driveEfficiency = 0.80;   // мотор + регулятор: P_эл = P_вал / η (стенд Hobbywing V6215: Qω/P_эл 0,75…0,81)
 };
+
+// То же с множителем хорды BemtOptions::bladeChordScale (калибровка лопасти сохраняется).
+BladeGeom makeBlade(const Rotor& rotor, const BemtOptions& o, int nStations = 24);
 
 // Результат в системе диска: T вдоль оси тяги, H — по x_h (по потоку), Y — по y_h = n × x_h,
 // Mx, My — моменты втулки (крен/тангаж диска), Q — момент сопротивления вращению (> 0).

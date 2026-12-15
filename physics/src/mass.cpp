@@ -104,14 +104,14 @@ MassProperties computeMassProperties(const Aircraft& ac, const FlightCondition& 
     struct P { double m; Vec3 r; std::optional<Mat3> I; };
     std::vector<P> pts;
     for (const MassItem& it : ac.masses) {
-        const double m = it.mass * std::max(1, it.count);
+        const double m = it.mass * std::max(0, it.count);  // count = 0 — штуки нет (как в core)
         if (m <= 0) continue;
         Vec3 r = it.position;
         std::optional<Mat3> I;
         if (it.inertiaOwn) {
             I = *it.inertiaOwn;
             for (auto& row : *I)
-                for (auto& v : row) v *= std::max(1, it.count);
+                for (auto& v : row) v *= std::max(0, it.count);
         }
         Vec3 pivot, axis;
         double ang = 0;

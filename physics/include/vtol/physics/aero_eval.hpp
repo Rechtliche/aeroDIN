@@ -10,6 +10,7 @@
 #include "vtol/geometry.hpp"
 #include "vtol/mass.hpp"
 #include "vtol/physics/bemt.hpp"
+#include "vtol/physics/electric.hpp"
 #include "vtol/physics/vlm.hpp"
 #include "vtol/results.hpp"
 
@@ -26,6 +27,14 @@ struct EvalOptions {
     double dragAreaExtra = 0;   // дополнительное сопротивление D/q, м² (шасси, антенны…)
     BemtOptions bemt;
     std::string refMode = "ref";  // "ref" — Aircraft::refPoint, "cg" — ЦТ по массам
+    // привод: "auto" — модель electric, если у мотора ротора заданы R0 или I0 и есть батарея, иначе КПД
+    // bemt.driveEfficiency; "eta" — всегда КПД; "electric" — всегда модель (нули R0/I0 = идеальный мотор)
+    std::string drive = "auto";
+    ElectricOptions electric;
+    // Остановленный (выключенный или без оборотов) винт при V > 0,5 м/с: сопротивление
+    // D = q·S_лоп·(Cd·|cos θ| + 0,05·(1 − |cos θ|)), θ — угол между потоком и осью винта, S_лоп = B·∫c dr.
+    // Cd 1,0 — лопасти поперёк потока (поток вдоль оси); флюгированный винт ≈ 0,05. Допущение, не эталон.
+    double stoppedRotorCd = 1.0;
 };
 
 EvalOptions evalOptionsFrom(const std::map<std::string, std::string>& o, const std::string& solverId);
@@ -39,6 +48,8 @@ struct RotorEval {
     BemtResult raw;
     Slipstream slip;
     double electricPower = 0;
+    ElectricPoint electric;          // если привод считался моделью electric (electricModel = true)
+    bool electricModel = false;
 };
 
 struct AircraftEval {
