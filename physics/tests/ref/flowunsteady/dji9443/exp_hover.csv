@@ -1,0 +1,6 @@
+# DJI 9443 (9.4×4.3), висение, 5400 об/мин, ρ = 1.071778 кг/м³, μ = 1.85508e-5 Па·с: CT = T/(ρ n² D⁴), D = 0.24 м.
+# Источник: Zawodny N. S., Boyd D. D. (2016) "Acoustic Characterization and Prediction of Representative,
+# Small-scale Rotary-wing Unmanned Aircraft System Components", AHS 72nd Forum; среднее и σ —
+# из FLOWUnsteady (examples/rotorhover/rotorhover_postprocessing.jl, MIT).
+rpm,CT,CT_std
+5400,0.072,0.0018
