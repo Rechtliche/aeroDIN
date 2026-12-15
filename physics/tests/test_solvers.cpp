@@ -9,6 +9,7 @@
 #include <set>
 
 #include "support/check.hpp"
+#include "vtol/physics/bemt.hpp"
 #include "support/project_json.hpp"
 #include "vtol/types.hpp"
 #include "vtol/solver.hpp"
@@ -411,6 +412,61 @@ void testTiltTriHover() {
     T::rel("модель electric: ток батареи = P_эл / U_б", scalar(te, "battery_current_A"), Pe / scalar(te, "battery_voltage_V"), 0.02);
 }
 
+
+void testTiltTriCruiseRotorSet() {
+    VT_SECTION("tilt-tri ред. 7.4: крейсер 20 м/с, набор работающих роторов (rotorSet)");
+    Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
+    for (auto& m : ac.motors) { m.r0 = 0.0482; m.i0 = 2.6; m.maxCurrent = 81; }  // паспорт V6215 (PR 20)
+    FlightCondition fc;
+    fc.label = "крейсер 20";
+    fc.airspeed = 20;
+    for (const auto& r : ac.rotors) fc.rotors[r.id].tiltDeg = 0;
+    PointResult all = run("trim", ac, fc, {{"rotorSet", "all"}});
+    PointResult rear = run("trim", ac, fc, {{"rotorSet", "rear"}});
+    PointResult au = run("trim", ac, fc, {{"rotorSet", "auto"}});
+    PointResult def = run("trim", ac, fc, {});
+    const double pAll = scalar(all, "power_electric_W"), pRear = scalar(rear, "power_electric_W"), pAuto = scalar(au, "power_electric_W");
+    std::printf("   мощность: все роторы %.0f Вт, только задний (передние остановлены, Cd 1) %.0f Вт, auto %.0f Вт (наборов %g)\n",
+                pAll, pRear, pAuto, scalar(au, "trim_rotor_sets_tried"));
+    T::near("по умолчанию rotorSet = all (решение о схеме — пользователя)", scalar(def, "power_electric_W"), pAll, 1e-6);
+    T::near("по умолчанию: один набор", scalar(def, "trim_rotor_sets_tried"), 1, 0);
+    T::truth("все роторы: балансировка выполнима", scalar(all, "trim_feasible") == 1);
+    T::truth("только задний: балансировка выполнима", scalar(rear, "trim_feasible") == 1);
+    T::truth("только задний: передние выключены в результате",
+             scalar(rear, "trim_rotor_on_front_r") == 0 && scalar(rear, "trim_rotor_on_front_l") == 0 &&
+                 scalar(rear, "trim_rotor_on_rear") == 1);
+    // сопротивление остановленного винта: q·S_лоп·Cd (поток вдоль оси, Cd 1), S_лоп = B·∫c dr по лопасти расчёта
+    {
+        const Rotor* fr = nullptr;
+        for (const auto& r : ac.rotors) if (r.id == "front_r") fr = &r;
+        const physics::BladeGeom bg = physics::makeBlade(*fr, 400);
+        double S = 0;
+        for (std::size_t k = 0; k + 1 < bg.r.size(); ++k) S += 0.5 * (bg.chord[k] + bg.chord[k + 1]) * (bg.r[k + 1] - bg.r[k]);
+        S = (S + bg.chord.front() * (bg.r.front() - bg.Rhub) + bg.chord.back() * (bg.R - bg.r.back())) * bg.B;
+        const double qd = 0.5 * rear.condition.atm.rho * 400;
+        const double al = vtol::kPi / 180 * scalar(rear, "trim_alpha_deg");
+        // ось винта при наклоне 0 — вдоль x; поток под углом α к оси: |cos θ| = cos α
+        const double Dref = qd * S * (1.0 * std::cos(al) + 0.05 * (1 - std::cos(al)));
+        std::printf("   остановленный 22″: S лопастей %.4f м², D %.2f Н (ручной %.2f Н)\n", S,
+                    scalar(rear, "rotor_front_r_stopped_drag_N"), Dref);
+        T::rel("остановленный винт: D = q·S_лоп·Cd (ручной расчёт)", scalar(rear, "rotor_front_r_stopped_drag_N"), Dref, 0.01);
+        T::truth("остановленный винт: сила в разбивке по компонентам", rear.byComponent.count("rotor_stopped:front_r") == 1);
+    }
+    T::truth("auto: выполнима", scalar(au, "trim_feasible") == 1);
+    T::near("auto выбирает наименьшую мощность (не больше, чем только задний)", std::min(pAuto - pRear, 0.0), 0, 1.0);
+    T::truth("auto: не больше, чем все роторы", pAuto <= pAll + 1.0);
+    T::truth("auto: передние пары включаются/выключаются вместе",
+             scalar(au, "trim_rotor_on_front_r") == scalar(au, "trim_rotor_on_front_l"));
+    T::near("auto: просчитано 2² − 1 = 3 набора (пара + задний)", scalar(au, "trim_rotor_sets_tried"), 3, 0);
+    T::truth("замечание cruise_rotor_set_suboptimal, если все роторы дороже > 15 %",
+             (pAll > 1.15 * pAuto) == hasFinding(au, "cruise_rotor_set_suboptimal"));
+    // без сопротивления остановленных (Cd 0) выгода больше — модель сопротивления влияет на выбор
+    PointResult rear0 = run("trim", ac, fc, {{"rotorSet", "rear"}, {"stoppedRotorCd", "0"}});
+    T::truth("Cd остановленного 0 → мощность меньше, чем при Cd 1", scalar(rear0, "power_electric_W") < pRear);
+    // при V < 5 м/с auto = all (висение)
+    PointResult h = run("trim", ac, hover(ac, 90), {{"rotorSet", "auto"}});
+    T::near("висение: auto не перебирает наборы", scalar(h, "trim_rotor_sets_tried"), 1, 0);
+}
 }  // namespace
 
 int main() {
@@ -418,6 +474,7 @@ int main() {
         testRegistry();
         testConventional();
         testQuad();
+        testTiltTriCruiseRotorSet();
         testTiltTriHover();
     } catch (const std::exception& e) {
         std::printf("FAIL | исключение: %s\n", e.what());
