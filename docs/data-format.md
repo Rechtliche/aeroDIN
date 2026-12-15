@@ -16,6 +16,7 @@
 
 - `Vec3` — массив `[x, y, z]`.
 - `Sweep.param` — строкой: `alpha`, `beta`, `airspeed`, `tilt`, `rpm`, `control`, `heightAboveGround`, `altitude`, `geometry` (с `target` — путь в проекте через `/`, индексы массивов числами: `surfaces/vtail/sections/1/chord`).
+- Шаг серии `step` — со знаком, от `from` к `to`: для 90 → 0 шаг −10. Шаг 0 или знак, уводящий от `to`, ядро отвергает. Значения: from, from+step, … до `to` включительно.
 - Перечисления — строками как в C++: `"role": "VTail"`, `"shape": "Revolution"`, `"role": "LiftAndCruise"`.
 - `tilt` у поверхности или тела: `{"pivot": [x,y,z], "axis": [0,1,0], "minDeg": 0, "maxDeg": 90, "controlName": "wing_tilt"}`.
 - Ротор: `ducted`, `ductChord`, `variablePitch`, `coaxialWith` (id). `RotorState.collectiveDeg` в кейсах.
