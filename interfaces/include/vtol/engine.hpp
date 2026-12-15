@@ -50,6 +50,15 @@ public:
     virtual void exportCsv(const CaseResult& r, const std::string& path) const = 0;
     virtual void exportVtk(const PointResult& r, const std::string& dir) const = 0;     // .vtu/.vtp для ParaView
     virtual void exportAvl(const Aircraft& ac, const std::string& path) const = 0;      // для сверки с AVL
+
+    // v0.3: обзор конструкции по всем посчитанным кейсам (устойчивость, запасы, висение, OEI).
+    // Реализация по умолчанию пуста, чтобы v0.2-реализации собирались без изменений.
+    virtual std::vector<DesignFinding> reviewDesign(const Aircraft& ac,
+                                                    const std::vector<CaseResult>& results) const {
+        (void)ac;
+        (void)results;
+        return {};
+    }
 };
 
 namespace core {

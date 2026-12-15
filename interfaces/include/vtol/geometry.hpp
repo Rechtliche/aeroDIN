@@ -1,4 +1,6 @@
-// vtol/geometry.hpp — модель аппарата. Контракт v0.1.
+// vtol/geometry.hpp — модель аппарата. Контракт v0.3.
+// Универсальна: самолёт любой схемы, мультиротор, VTOL любого вида (tilt-rotor, tilt-wing,
+// lift+cruise, tailsitter, tilt-tri…), планер. Ни одно поле не привязано к конкретному аппарату.
 // Это то, что лежит в файле проекта (*.vtol.json, см. docs/data-format.md).
 // Все координаты — в системе геометрии (x назад, y вправо, z вверх), метры.
 #pragma once
@@ -32,9 +34,24 @@ struct WingSection {
     Airfoil airfoil;
 };
 
-// Несущая поверхность: крыло, V-оперение и т. п. Сечения от корня к концу одной половины.
+// Поворотный узел (наклон винта, поворотное крыло tilt-wing, поворот всего аппарата нет — это FlightCondition).
+// Угол задаётся в FlightCondition::controlsDeg[controlName] или RotorState::tiltDeg.
+struct TiltJoint {
+    Vec3 pivot;                     // точка оси
+    Vec3 axis{0, 1, 0};             // ось, правило правой руки
+    double minDeg = 0, maxDeg = 90;
+    std::string controlName;        // для поверхностей: имя в controlsDeg ("wing_tilt"); для роторов не нужно
+};
+
+// Роль поверхности — только для GUI, отчётов и подсказок; решатели её не используют.
+enum class SurfaceRole { Wing, HorizontalTail, VerticalTail, VTail, Canard, Fin, Winglet, Other };
+
+// Несущая поверхность: крыло, оперение, канард, киль и т. п. Сечения от корня к концу одной половины.
+// Любое число поверхностей; излом и V задаются сечениями.
 struct LiftingSurface {
-    std::string id;                 // "wing", "vtail"
+    std::string id;                 // "wing", "vtail", "canard"...
+    SurfaceRole role = SurfaceRole::Other;
+    std::optional<TiltJoint> tilt;  // tilt-wing / поворотный стабилизатор
     std::vector<WingSection> sections;
     bool mirrorY = true;            // зеркалить в -y
     std::vector<ControlSurface> controls;
@@ -50,9 +67,21 @@ struct BodyStation {
     double chamfer = 0;  // скос 45°, м
 };
 
+// Форма поперечного сечения тела.
+enum class SectionShape {
+    Octagon,       // halfWidth, zTop, zBottom, chamfer (скосы 45°)
+    Ellipse,       // halfWidth, zTop, zBottom
+    SuperEllipse,  // + exponent
+    Revolution,    // тело вращения: радиус = halfWidth, ось на высоте (zTop+zBottom)/2
+};
+
 struct Body {
-    std::string id;                     // "fuselage", "nacelle_r"
+    std::string id;                     // "fuselage", "nacelle_r", "pod"
     Vec3 origin;                        // сдвиг станций
+    SectionShape shape = SectionShape::Octagon;
+    double superEllipseExponent = 2.5;
+    std::optional<TiltJoint> tilt;      // гондола, поворачивающаяся вместе с винтом
+    std::string tiltWithRotor;          // id ротора, если тело поворачивается вместе с ним
     std::vector<BodyStation> stations;
     bool mirrorY = false;
     std::string meshFile;               // опционально: STL для панельного метода/CFD
@@ -64,9 +93,17 @@ struct BladeStation {
     std::string airfoil;  // имя из библиотеки профилей
 };
 
-// Винт с узлом наклона.
+// Назначение ротора — для GUI и отчётов.
+enum class RotorRole { Lift, Cruise, LiftAndCruise, Tail, Other };
+
+// Винт/ротор/импеллер. Неподвижный винт = tiltMinDeg == tiltMaxDeg.
 struct Rotor {
-    std::string id;                 // "front_r", "front_l", "rear"
+    std::string id;                 // любые: "front_r", "lift_3", "pusher"
+    RotorRole role = RotorRole::Other;
+    bool ducted = false;            // импеллер / кольцевой винт
+    double ductChord = 0;           // м, если ducted
+    bool variablePitch = false;     // изменяемый шаг (коллектив в RotorState::collectiveDeg)
+    std::string coaxialWith;        // id второго ротора соосной пары
     Vec3 hub;                       // центр диска при tilt = 0 (крейсер)
     Vec3 thrustAxisCruise{-1, 0, 0};// направление тяги при tilt = 0 (тянущий вперёд: -x)
     Vec3 tiltPivot;                 // точка оси наклона
@@ -103,13 +140,16 @@ struct MassItem {
     int count = 1;
     Vec3 position;       // м
     std::string group;   // "propulsion", "structure", "battery", "payload", "avionics"...
-    std::string attachedTo;  // id ротора, если масса поворачивается вместе с ним
+    // Подвижная часть, с которой масса поворачивается: "rotor:<id>", "surface:<id>",
+    // "gear:px,py,pz:ax,ay,az" (см. CONTRACT, соглашения). Пусто — масса неподвижна.
+    std::string attachedTo;
     std::optional<Mat3> inertiaOwn;  // собственный тензор, кг·м²
 };
 
 struct Aircraft {
     std::string name;
     std::string revision;           // "7.4"
+    std::string configuration;      // свободный текст для людей: "tilt-tri", "conventional", "quad+pusher"...
     double refArea = 0;             // S, м²
     double refChord = 0;            // САХ, м
     double refSpan = 0;             // b, м

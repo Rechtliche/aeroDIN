@@ -1,4 +1,5 @@
 // Проверяет, что контракт компилируется и что фиктивный решатель встаёт в реестр.
+#include <string>
 #include <cstdio>
 #include <cstdlib>
 
@@ -57,6 +58,28 @@ int main() {
     CHECK(r.status == vtol::Status::Ok && r.coeffs.CL > 0.4 && r.coeffs.CL < 0.5);
     vtol::Wrench w = vtol::moveTo(r.total, {0, 0, 0});
     CHECK(w.moment.norm() > 0);
+    // v0.3: контракт описывает любую схему, не только tilt-tri.
+    vtol::Aircraft plane; plane.configuration = "conventional";
+    vtol::LiftingSurface wing; wing.id = "wing"; wing.role = vtol::SurfaceRole::Wing;
+    vtol::LiftingSurface ht; ht.id = "htail"; ht.role = vtol::SurfaceRole::HorizontalTail;
+    vtol::LiftingSurface vt; vt.id = "fin"; vt.role = vtol::SurfaceRole::VerticalTail;
+    plane.surfaces = {wing, ht, vt};
+    vtol::Rotor prop; prop.id = "nose"; prop.role = vtol::RotorRole::Cruise;
+    plane.rotors = {prop};
+    CHECK(plane.surfaces.size() == 3 && !plane.surfaces[0].tilt);
+    vtol::Aircraft quad; quad.configuration = "quad+pusher, tilt-wing";
+    for (int i = 0; i < 4; ++i) {
+        vtol::Rotor lr; lr.id = "lift_" + std::to_string(i); lr.role = vtol::RotorRole::Lift;
+        lr.ducted = (i % 2 == 0); quad.rotors.push_back(lr);
+    }
+    vtol::LiftingSurface tw; tw.id = "wing"; tw.role = vtol::SurfaceRole::Wing;
+    tw.tilt = vtol::TiltJoint{}; tw.tilt->controlName = "wing_tilt"; tw.tilt->maxDeg = 90;
+    quad.surfaces = {tw};
+    CHECK(quad.rotors.size() == 4 && quad.surfaces[0].tilt && quad.surfaces[0].tilt->maxDeg == 90);
+    vtol::CaseResult cr;
+    cr.findings.push_back({vtol::DesignFinding::Severity::Warning, "spiral_unstable", "stability",
+                           "Спиральная мода неустойчива", "aircraft", 0.099, 0.0, "1/s", ""});
+    CHECK(cr.findings.size() == 1 && cr.findings[0].value > cr.findings[0].threshold);
     std::printf("contract v%d.%d ok, CL=%.3f\n", vtol::kContractVersionMajor,
                 vtol::kContractVersionMinor, r.coeffs.CL);
     return 0;

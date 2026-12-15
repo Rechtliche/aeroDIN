@@ -1,4 +1,6 @@
-# Контракт модулей VTOL aero solver (v0.2, 2026-12-15)
+# Контракт модулей aeroDIN (v0.3, 2026-12-15)
+
+Программа универсальная: самолёт любой схемы, мультиротор, VTOL любого вида (tilt-rotor, tilt-wing, lift+cruise, tailsitter, tilt-tri), планер. Ни один модуль не зашивает конкретный аппарат: число поверхностей, тел и роторов любое, имена берутся из данных, роли (`SurfaceRole`, `RotorRole`) только для GUI и отчётов. Tilt-tri ред. 7.4 — первый тестовый проект, а не цель.
 
 Владелец контракта — тред интеграции. Код модулей зависит только от `interfaces/` и друг от друга так, как показано ниже.
 
@@ -27,6 +29,36 @@
 7. Внешние библиотеки: JSON — собственный парсер ядра (порядок и неизвестные ключи сохраняются, BOM читается), Qt 6.5+ и VTK 9.3 (gui), GoogleTest (тесты). Подключение через vcpkg (`vcpkg.json` в корне) или `find_package`; без найденной библиотеки модуль должен собираться с понятной ошибкой CMake.
 8. Сборка: `cmake -S . -B build && cmake --build build && ctest --test-dir build`. Цель — MSVC 2022 на Windows; Linux GCC 13 — для проверки в облаке. Без предупреждений на `/W4` и `-Wall -Wextra`.
 
+## Универсальность (v0.3)
+
+- **Поверхности:** `LiftingSurface.role` (Wing, HorizontalTail, VerticalTail, VTail, Canard, Fin, Winglet, Other), `tilt` — поворотное крыло или стабилизатор (`TiltJoint`: pivot, axis, minDeg, maxDeg, controlName; угол в `controlsDeg[controlName]`).
+- **Тела:** `Body.shape` (Octagon, Ellipse, SuperEllipse с `superEllipseExponent`, Revolution), `tilt` или `tiltWithRotor` для поворотной гондолы.
+- **Роторы:** `role` (Lift, Cruise, LiftAndCruise, Tail, Other), `ducted` + `ductChord`, `variablePitch` (шаг в `RotorState.collectiveDeg`), `coaxialWith`. Неподвижный винт: `tiltMinDeg == tiltMaxDeg`.
+- **Массы:** `attachedTo` = `rotor:<id>`, `surface:<id>`, `gear:px,py,pz:ax,ay,az` или пусто.
+- **Sweep:** параметры `altitude` и `geometry` (`target` — путь в проекте, например `surfaces/vtail/sections/1/chord`) для параметрических исследований конструкции.
+- **Запрещено в коде модулей:** сравнения с конкретными id (`"front_r"`, `"vtail"`), фиксированное число роторов или поверхностей, константы аппарата. Всё — из `Aircraft`.
+
+## Эталоны и проверка конструкции (v0.3)
+
+- **Данные пользователя не истина.** Проект tilt-tri и результаты AVL — это проверка совпадения на одинаковых входных данных, а не доказательство правильности. Сам аппарат тоже не идеален.
+- **Правильность методов** проверяется только по независимым эталонам: аналитика (Жуковский, эллиптическое крыло, теория импульса), XFOIL, опубликованные эксперименты (NACA TR/TN, продувки UIUC, данные винтов APC/UIUC). Совпадение с AVL — вторая ступень: проверка, что мы читаем ту же геометрию.
+- **Программа сама указывает на слабые места.** Решатели кладут замечания в `CaseResult.findings` (`DesignFinding`: severity, code, category, text, where, value, threshold, unit, suggestion), `IEngine::reviewDesign` собирает их по всем кейсам. GUI показывает их отдельным списком «Замечания к конструкции».
+
+| code | Условие (по умолчанию) | Severity |
+| --- | --- | --- |
+| `static_margin_low` / `static_margin_negative` | запас (Xnp − Xcg)/САХ < 5 % / < 0 | Warning / Critical |
+| `spiral_unstable` | Re λ спиральной моды > 0, время удвоения < 20 с — Warning, < 8 с — Critical | Warning / Critical |
+| `dutch_roll_damping_low` | ζ голландского шага < 0,08 | Warning |
+| `short_period_damping_low` | ζ короткопериодической < 0,35 | Warning |
+| `cnb_negative` | Cnβ < 0 | Critical |
+| `stall_margin_low` | CL крейсера > 0,8·CLmax | Warning |
+| `hover_thrust_margin_low` | T_max/W < 1,3 в висении | Warning |
+| `oei_uncontrollable` | при отказе любого ротора нет баланса сил и моментов | Critical |
+| `motor_overload` | ток или мощность мотора > паспорта в любом кейсе | Warning |
+| `transition_corridor_gap` | в коридоре перехода есть V без баланса | Critical |
+
+Пороги — значения по умолчанию, пользователь меняет их в проекте (`designChecks` в JSON). Новые коды — сообщить интеграции.
+
 ## Данные аппарата
 
 - `data/vtol_tilt_tri_rev7.4.vtol.json` — проект tilt-tri ред. 7.4 (геометрия, роторы, кейсы, эталонные значения и список допущений).
@@ -45,4 +77,5 @@
 
 ## История
 
+- v0.3 (2026-12-15): универсальная модель аппарата (роли поверхностей и роторов, `TiltJoint` для tilt-wing, формы сечений тел, ducted/variablePitch/coaxial, `collectiveDeg`, Sweep по высоте и геометрии, `Aircraft.configuration`); `DesignFinding`, `CaseResult.findings`, `IEngine::reviewDesign` (с реализацией по умолчанию, v0.2-код собирается). Только добавления, мажорная версия прежняя.
 - v0.2 (2026-12-15): цель `vtol::geom` (core/geom) до physics; полный набор операторов `Vec3` и макрос `VTOL_VEC3_FULL_OPS`; JSON без nlohmann.

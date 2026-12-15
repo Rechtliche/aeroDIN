@@ -11,7 +11,7 @@
 namespace vtol {
 
 inline constexpr int kContractVersionMajor = 0;
-inline constexpr int kContractVersionMinor = 2;
+inline constexpr int kContractVersionMinor = 3;
 
 struct Vec3 {
     double x = 0, y = 0, z = 0;

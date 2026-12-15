@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <cstdint>
 #include <vector>
 
 #include "vtol/condition.hpp"
@@ -89,6 +90,21 @@ struct PointResult {
 };
 
 // Результат RunCase: точки в порядке перебора sweeps (внешний цикл — sweeps[0]).
+// v0.3: замечание к конструкции. Программа сама указывает слабые места аппарата
+// (неустойчивая спираль, малый запас по срыву, перегрузка мотора в OEI и т. п.),
+// а не только печатает числа. Пороги — в docs/CONTRACT.md, «Проверки конструкции».
+struct DesignFinding {
+    enum class Severity : std::uint8_t { Info, Warning, Critical } severity = Severity::Info;
+    std::string code;        // машинный код: "spiral_unstable", "static_margin_low", ...
+    std::string category;    // "stability", "performance", "hover", "structure", "control", ...
+    std::string text;        // объяснение для человека (русский)
+    std::string where;       // к чему относится: "aircraft", "surface:wing", "rotor:front_r", "case:cruise_20"
+    double value = 0;        // найденное значение (СИ или безразмерное)
+    double threshold = 0;    // порог, с которым сравнивали
+    std::string unit;        // единица value/threshold, "" для безразмерных
+    std::string suggestion;  // что можно изменить в конструкции
+};
+
 struct CaseResult {
     std::string caseId;
     std::string solverId;
@@ -96,6 +112,7 @@ struct CaseResult {
     double wallTimeSec = 0;
     Status status = Status::Ok;
     std::vector<Message> messages;
+    std::vector<DesignFinding> findings;  // v0.3: замечания решателя по этому кейсу
 };
 
 }  // namespace vtol

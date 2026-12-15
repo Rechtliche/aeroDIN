@@ -20,6 +20,7 @@ struct RotorState {
     double tiltDeg = 0;       // 0 = крейсер, 90 = висение
     double rpm = 0;           // если 0 и задана thrustN — решатель подбирает обороты
     double thrustN = 0;       // целевая тяга (режим trim), 0 = не задана
+    double collectiveDeg = 0; // шаг, если Rotor::variablePitch
     bool enabled = true;      // false = мотор остановлен / отказ (OEI)
 };
 
@@ -40,7 +41,8 @@ struct FlightCondition {
 
 // Серия расчётов: перебор одного или двух параметров.
 struct Sweep {
-    enum class Param { Alpha, Beta, Airspeed, Tilt, Rpm, Control, HeightAboveGround };
+    enum class Param { Alpha, Beta, Airspeed, Tilt, Rpm, Control, HeightAboveGround, Altitude,
+                       Geometry };  // Geometry: target = путь параметра проекта, напр. "surfaces/vtail/sections/1/chord"
     Param param = Param::Alpha;
     std::string target;               // для Tilt/Rpm/Control — id ротора или имя руля
     double from = 0, to = 0, step = 1;
