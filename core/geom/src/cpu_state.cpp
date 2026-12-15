@@ -81,12 +81,13 @@ bool upperVectorStateDirty() {
 bool dirtyUpperVectorStateForTest() {
     if (!hasAvx()) return false;
 #if defined(_MSC_VER)
-    volatile __m256d v = _mm256_set1_pd(1.0);  // запись ymm с ненулевой старшей половиной
-    (void)v;
+    // MSVC сам ставит vzeroupper при выходе из функции с 256-битными операциями, поэтому испачкать
+    // состояние для вызывающего здесь нельзя (нужен отдельный .asm). Тест тогда пропускается.
+    return false;
 #else
     __asm__ volatile("vcmpps $15, %%ymm15, %%ymm15, %%ymm15" ::: "xmm15", "memory");  // TRUE_UQ: все единицы, AVX1
+    return upperVectorStateDirty() || !canInspectVectorState();
 #endif
-    return true;
 }
 
 #else

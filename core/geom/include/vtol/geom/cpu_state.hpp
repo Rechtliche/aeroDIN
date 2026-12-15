@@ -22,7 +22,7 @@ bool upperVectorStateDirty();
 bool canInspectVectorState();
 
 // Для тестов: сделать старшие половины YMM текущего потока «грязными» (запись в ymm15).
-// false, если AVX нет и состояние не изменено.
+// false, если испачкать не удалось (нет AVX; MSVC сам ставит vzeroupper на выходе из функции).
 bool dirtyUpperVectorStateForTest();
 
 }  // namespace vtol::geom

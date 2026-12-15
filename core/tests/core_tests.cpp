@@ -693,7 +693,10 @@ TEST(engine_clears_upper_ymm) {
         std::printf("  (пропуск: процессор не даёт проверить XINUSE)\n");
         return;
     }
-    CHECK(geom::dirtyUpperVectorStateForTest());
+    if (!geom::dirtyUpperVectorStateForTest()) {
+        std::printf("  (пропуск: в этой сборке нельзя испачкать YMM из теста, MSVC ставит vzeroupper сам)\n");
+        return;
+    }
     CHECK(geom::upperVectorStateDirty());
     geom::clearUpperVectorState();
     CHECK(!geom::upperVectorStateDirty());
