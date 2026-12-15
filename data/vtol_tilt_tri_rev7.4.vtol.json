@@ -440,7 +440,9 @@
         "blades": 2,
         "spin": -1,
         "pitchInch": 7.4,
-        "motorId": "V6215-210KV"
+        "motorId": "V6215-210KV",
+        "mountedOn": "wing",
+        "mountedSide": 1
       },
       {
         "id": "front_l",
@@ -470,7 +472,9 @@
         "blades": 2,
         "spin": 1,
         "pitchInch": 7.4,
-        "motorId": "V6215-210KV"
+        "motorId": "V6215-210KV",
+        "mountedOn": "wing",
+        "mountedSide": -1
       },
       {
         "id": "rear",
@@ -509,7 +513,7 @@
         "kv": 210,
         "r0": 0.0482,
         "i0": 2.6,
-        "maxCurrent": 0,
+        "maxCurrent": 81,
         "mass": 0.354
       }
     ],
