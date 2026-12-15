@@ -852,8 +852,10 @@ public:
                 if (rotorsUsed && optNum(o, "err.ct", 0.20) > 0 && !explicitBlades) {
                     // лопасть по умолчанию калибруется в расчёте (makeBlade: +0.8°, cdScale 2) — явными станциями её
                     // не повторить; множитель хорды появится в BemtOptions (bladeChordScale, тред физики)
-                    pr.messages.push_back(makeMessage(Message::Level::Info,
-                        "err:ct не учтена: у роторов лопасть по умолчанию (калибровка makeBlade); нужен BemtOptions::bladeChordScale"));
+                    pr.messages.push_back(makeMessage(Message::Level::Warning,
+                        "err:ct не учтена: у роторов лопасть по умолчанию (калибровка makeBlade). Разброс мощности висения и "
+                        "запаса тяги занижен: погрешность винта — главный источник (сверка BEMT: висение +5 %, слабая "
+                        "нагрузка +20…35 %); нужен BemtOptions::bladeChordScale"));
                 } else if (rotorsUsed && optNum(o, "err.ct", 0.20) > 0) {
                     // σ множителя хорды, при которой σ(CT) = err.ct/2: dlnCT/dlnc по BEMT в висении
                     double g = 1;
