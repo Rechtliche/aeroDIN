@@ -71,7 +71,8 @@ bool jointFor(const Aircraft& ac, const FlightCondition& fc, const std::string& 
             pivot = r.tiltPivot;
             axis = r.tiltAxis;
             auto it = fc.rotors.find(r.id);
-            const double t = it == fc.rotors.end() ? r.tiltMinDeg : it->second.tiltDeg;
+            // то же правило, что geom::rotorTiltDeg ядра: нет состояния — 0°, затем ограничение ходом
+            const double t = it == fc.rotors.end() ? 0.0 : it->second.tiltDeg;
             angle = deg2rad(clampd(t, std::min(r.tiltMinDeg, r.tiltMaxDeg), std::max(r.tiltMinDeg, r.tiltMaxDeg)));
             return true;
         }

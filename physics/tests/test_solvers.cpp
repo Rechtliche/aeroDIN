@@ -232,7 +232,8 @@ void testConventional() {
         T::truth("Cmq < 0 (демпфирование тангажа)", d.Cmq < 0);
         T::truth("Clp < 0 (демпфирование крена)", d.Clp < 0);
         // запас = (Xnp − x_cg)/САХ: определение контракта
-        T::near("запас по определению", d.staticMarginMac, (xnp - 0.58) / kWingC, 1e-9);
+        T::near("запас по определению (Xnp − Xcg)/c", d.staticMarginMac, (xnp - 0.58) / kWingC, 1e-9);
+        T::near("запас = −Cmα/CLα (CONTRACT, производные относительно ЦТ)", d.staticMarginMac, -d.Cma / d.CLa, 1e-9);
     }
     T::truth("ЦТ впереди фокуса на ≥ 5 % САХ: замечаний по запасу нет",
              !hasFinding(a, "static_margin_negative") && !hasFinding(a, "static_margin_low"));

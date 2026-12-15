@@ -250,7 +250,7 @@ int main() {
             VlmOptions v = vo;
             v.nSpanWing = ns;
             v.nChord = nc;
-            return (run(ac, 3, v).c.CL - run(ac, -1, v).c.CL) / deg2rad(4);
+            return run(ac, 4, v).c.CL / deg2rad(4);  // плоское крыло: CL(0) = 0
         };
         for (const auto& c : bj["cases"].a) {
             const std::string pf = c["planform"].str();
@@ -261,15 +261,15 @@ int main() {
                 const double ref = llt ? c["CLalpha_Weissinger_perRad"].num() : c["CLalpha_perRad"].num();
                 const int nc = llt ? 1 : 8;
                 const char* who = llt ? "llt (Вайсингер)" : "vlm";
-                const double a30 = slope(ac, 30, nc), a60 = slope(ac, 60, nc), a120 = slope(ac, 120, nc);
+                const double a30 = slope(ac, 30, nc), a60 = slope(ac, 60, nc), a120 = slope(ac, llt ? 120 : 100, nc);
                 std::snprintf(nm, sizeof nm, "%s %s λ%g: CLα, сетка по умолчанию (30×%d)", who, pf.c_str(), AR, nc);
                 T::rel(nm, a30, ref, tolDef);
-                std::snprintf(nm, sizeof nm, "%s %s λ%g: CLα, сошедшаяся сетка (120×%d)", who, pf.c_str(), AR, nc);
+                std::snprintf(nm, sizeof nm, "%s %s λ%g: CLα, сошедшаяся сетка (%d×%d)", who, pf.c_str(), AR, llt ? 120 : 100, nc);
                 T::rel(nm, a120, ref, tolConv);
                 // убывание ошибки при удвоении nSpan (или уже на уровне погрешности эталона)
                 const double e30 = std::abs(a30 / ref - 1), e60 = std::abs(a60 / ref - 1), e120 = std::abs(a120 / ref - 1);
                 const double floor = c["uncertainty_perRad"].num(0.015) / ref;
-                std::snprintf(nm, sizeof nm, "%s %s λ%g: ошибка 30→60→120 полос %.4f→%.4f→%.4f убывает или ≤ погрешности эталона %.4f",
+                std::snprintf(nm, sizeof nm, "%s %s λ%g: ошибка 30→60→100(120) полос %.4f→%.4f→%.4f убывает или ≤ погрешности эталона %.4f",
                               who, pf.c_str(), AR, e30, e60, e120, floor);
                 T::truth(nm, (e60 <= e30 || e60 <= floor) && (e120 <= e60 || e120 <= floor));
             }

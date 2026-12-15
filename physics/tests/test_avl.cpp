@@ -8,6 +8,8 @@
 #include "support/check.hpp"
 #include "support/project_json.hpp"
 #include "vtol/core/avl_io.hpp"
+#include "vtol/geom/pose.hpp"
+#include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/stability.hpp"
 
 using namespace vtol;
@@ -59,6 +61,25 @@ void compare(const std::string& title, const std::string& tag, const Aircraft& a
 
 int main() {
     try {
+        VT_SECTION("Одно правило наклона ротора с ядром (geom::rotorTiltDeg)");
+        {
+            Rotor r;
+            r.id = "x";
+            for (auto [lo, hi] : {std::pair{0.0, 90.0}, std::pair{-10.0, 100.0}, std::pair{15.0, 90.0}, std::pair{90.0, 0.0}}) {
+                r.tiltMinDeg = lo;
+                r.tiltMaxDeg = hi;
+                FlightCondition none;
+                char nm[160];
+                std::snprintf(nm, sizeof nm, "ход [%g, %g], ротор не задан в условии", lo, hi);
+                T::near(nm, physics::rotorTilt(r, none), geom::rotorTiltDeg(r, none), 0);
+                for (double t : {-30.0, 0.0, 45.0, 95.0, 130.0}) {
+                    FlightCondition fc;
+                    fc.rotors["x"].tiltDeg = t;
+                    std::snprintf(nm, sizeof nm, "ход [%g, %g], наклон %g°", lo, hi, t);
+                    T::near(nm, physics::rotorTilt(r, fc), geom::rotorTiltDeg(r, fc), 0);
+                }
+            }
+        }
         const std::string avl = T::dataDir() + "/avl/";
         // допуски — согласие двух реализаций VLM на одном входе; расхождения разобраны в README physics
         // Clb: у нас на 11 % больше по модулю (разбор в README; ноги подковы на поверхности не нагружаем, как AVL)

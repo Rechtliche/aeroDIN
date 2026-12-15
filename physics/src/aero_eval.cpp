@@ -50,7 +50,8 @@ Vec3 momentRef(const Aircraft& ac, const FlightCondition& fc, const std::string&
 double rotorTilt(const Rotor& r, const FlightCondition& fc) {
     auto it = fc.rotors.find(r.id);
     const double lo = std::min(r.tiltMinDeg, r.tiltMaxDeg), hi = std::max(r.tiltMinDeg, r.tiltMaxDeg);
-    return clampd(it == fc.rotors.end() ? r.tiltMinDeg : it->second.tiltDeg, lo, hi);
+    // то же правило, что geom::rotorTiltDeg ядра (гондолы, массы rotor:<id>): нет состояния — 0°, затем ход
+    return clampd(it == fc.rotors.end() ? 0.0 : it->second.tiltDeg, lo, hi);
 }
 
 std::map<std::string, double> jointAngles(const Aircraft& ac, const FlightCondition& fc) {
