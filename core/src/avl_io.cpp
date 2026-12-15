@@ -244,7 +244,7 @@ AvlImport readAvl(const std::string& path) {
                         if (std::isdigit((unsigned char)c)) digits += c;
                         else if (!digits.empty()) break;
                     if (digits.size() != 4 && digits.size() != 5) L.fail("NACA: ожидалось 4 или 5 цифр");
-                    secs.back().af = {"NACA " + digits, {}};
+                    secs.back().af = {"NACA " + digits, {}, {}};
                 } else if (kk == "AFIL" || kk == "AFILE") {
                     if (secs.empty()) L.fail("AFILE до SECTION");
                     std::string fn = L.next();
@@ -272,9 +272,16 @@ AvlImport readAvl(const std::string& path) {
                     }
                     if (std::fabs(hx) + std::fabs(hy) + std::fabs(hz) > 0)
                         out.warnings.push_back(s.id + "/" + c.name + ": задан вектор шарнира — используется линия шарнира по хорде");
+                    // AVL: Xhinge < 0 — руль у передней кромки (0…|Xhinge| хорды). В контракте только рули
+                    // у задней кромки (hingeChordFrac…1), поэтому такой файл не читаем молча неверно.
                     if (c.xhinge < 0) {
-                        out.warnings.push_back(s.id + "/" + c.name + ": Xhinge < 0 (абсолютная хорда руля) — взято |Xhinge|");
-                        c.xhinge = std::fabs(c.xhinge);
+                        --L.i;
+                        L.fail("CONTROL " + c.name + ": Xhinge < 0 — руль у передней кромки (0…" + std::to_string(-c.xhinge) +
+                               " хорды) не поддерживается: в контракте только рули у задней кромки");
+                    }
+                    if (!(c.xhinge > 0 && c.xhinge < 1)) {
+                        --L.i;
+                        L.fail("CONTROL " + c.name + ": Xhinge должен быть в (0, 1)");
                     }
                     secs.back().controls.push_back(c);
                 } else if (kk == "COMP" || kk == "INDE" || kk == "CLAF") {

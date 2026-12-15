@@ -50,6 +50,21 @@ Station interpStation(const LiftingSurface& s, size_t seg, double t, double etaA
     return st;
 }
 
+// Профиль на относительном размахе eta: сегмент, где лежит eta, затем ближайшее сечение.
+std::string stripAirfoil(const LiftingSurface& s, const SpanParam& sp, double eta) {
+    double acc = 0;
+    for (size_t seg = 0; seg < sp.segLength.size(); ++seg) {
+        double e0 = acc / sp.total;
+        acc += sp.segLength[seg];
+        double e1 = acc / sp.total;
+        if (eta <= e1 + 1e-12 || seg + 1 == sp.segLength.size()) {
+            double t = e1 > e0 ? (eta - e0) / (e1 - e0) : 0.0;
+            return (t < 0.5 ? s.sections[seg] : s.sections[seg + 1]).airfoil.name;
+        }
+    }
+    return s.sections.front().airfoil.name;
+}
+
 Vec3 mirror(const Vec3& p) { return {p.x, -p.y, p.z}; }
 
 std::vector<double> chordNodes(const LiftingSurface& s, const LatticeOptions& opt) {
@@ -137,7 +152,8 @@ VortexLattice buildLattice(const LiftingSurface& s, const LatticeOptions& opt, i
             strip.chord = 0.5 * (a.chord + b.chord);
             strip.width = std::hypot(b.le.y - a.le.y, b.le.z - a.le.z);
             strip.yCenter = (left ? -1 : 1) * etaMid * sp.total;
-            strip.airfoil = etaMid < 0.5 ? s.sections.front().airfoil.name : a.airfoil;
+            // Профиль полосы — по её сегменту и ближайшему сечению (то же правило, что interpStation).
+            strip.airfoil = stripAirfoil(s, sp, etaMid);
             strip.twistDeg = 0.5 * (a.incidenceDeg + b.incidenceDeg);
             int stripIdx = int(lat.strips.size());
             lat.strips.push_back(strip);
