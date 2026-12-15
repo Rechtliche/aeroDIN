@@ -1,0 +1,276 @@
+// test_performance.cpp — решатель "performance".
+//  1) постобработка на параболической поляре: точные формулы (Anderson, Aircraft Performance and Design, гл. 5–6):
+//     Kmax = ½·√(1/(CD0·k)), V_K = √(2W/(ρS))·(k/CD0)^¼, V_minP = V_K·3^(−¼) при P ∝ D·V, P_min·… ;
+//     дальность и продолжительность по энергии; скороподъёмность по избытку силы;
+//  2) вторая схема (обычный самолёт с толкающим винтом): решатель через реестр, согласованность
+//     P_электр ≥ D·V/η, Vs по CLmax, точки балансировки;
+//  3) tilt-tri ред. 7.4 (только как ориентир, данные пользователя не эталон): Vs против AVL 15 м/с и handcalc,
+//     мощность в крейсере против листа 17 (450–560 Вт).
+#include <cmath>
+#include <map>
+
+#include "support/check.hpp"
+#include "support/project_json.hpp"
+#include "vtol/physics/performance.hpp"
+#include "vtol/solver.hpp"
+#include "vtol/types.hpp"
+
+using namespace vtol;
+namespace T = vtol::test;
+
+namespace {
+
+class Reg final : public SolverRegistry {
+public:
+    void add(const SolverInfo& info, SolverFactory f) override { items_[info.id] = {info, std::move(f)}; }
+    void setAirfoilAnalyzer(std::shared_ptr<IAirfoilAnalyzer>) override {}
+    std::shared_ptr<IAirfoilAnalyzer> airfoilAnalyzer() const override { return nullptr; }
+    std::vector<SolverInfo> list() const override {
+        std::vector<SolverInfo> v;
+        for (const auto& [k, it] : items_) v.push_back(it.first);
+        return v;
+    }
+    std::unique_ptr<ISolver> create(const std::string& id) const override {
+        auto it = items_.find(id);
+        return it == items_.end() ? nullptr : it->second.second();
+    }
+
+private:
+    std::map<std::string, std::pair<SolverInfo, SolverFactory>> items_;
+};
+
+double sc(const PointResult& pr, const std::string& k) {
+    auto it = pr.scalars.find(k);
+    return it == pr.scalars.end() ? std::nan("") : it->second;
+}
+
+void testParabolic() {
+    VT_SECTION("Параболическая поляра: точные формулы");
+    const double W = 30 * 9.80665, rho = 1.225, S = 0.8, AR = 9, e = 0.82;
+    const double CD0 = 0.028, k = 1 / (kPi * AR * e), eta = 0.6, E = 500 * 3600.0;
+    const double Tmax = 40;  // Н, постоянная тяга — избыток = Tmax − D
+    std::vector<physics::PerfSample> s;
+    for (double V = 8; V <= 40 + 1e-9; V += 0.5) {
+        physics::PerfSample p;
+        p.V = V;
+        p.CL = 2 * W / (rho * V * V * S);
+        p.CD = CD0 + k * p.CL * p.CL;
+        const double D = 0.5 * rho * V * V * S * p.CD;
+        p.powerW = D * V / eta;
+        p.excessN = Tmax - D;
+        p.excessValid = true;
+        s.push_back(p);
+    }
+    const physics::PerfSummary r = physics::analyzePerformance(s, W, rho, S, AR, E);
+    const double Kmax = 0.5 / std::sqrt(CD0 * k);
+    const double VK = std::sqrt(2 * W / (rho * S)) * std::pow(k / CD0, 0.25);
+    const double VminP = VK * std::pow(3.0, -0.25);
+    // P_min = D(V_minP)·V_minP/η; дальность E/min(P/V) = E·η·Kmax/W; продолжительность E/P_min
+    auto P = [&](double V) {
+        const double CL = 2 * W / (rho * V * V * S);
+        return 0.5 * rho * V * V * S * (CD0 + k * CL * CL) * V / eta;
+    };
+    T::truth("постобработка ok", r.ok);
+    T::rel("CD0 по аппроксимации", r.CD0, CD0, 1e-9);
+    T::rel("k по аппроксимации", r.k, k, 1e-9);
+    T::rel("e Освальда", r.e, e, 1e-9);
+    T::rel("Kmax_fit = ½√(1/(CD0·k))", r.Kmax_fit, Kmax, 1e-9);
+    T::rel("V_Kmax_fit", r.V_Kmax_fit, VK, 1e-9);
+    T::rel("Kmax по таблице (шаг 0,5 м/с)", r.Kmax, Kmax, 1e-4);
+    T::rel("V(Kmax) по таблице", r.V_Kmax, VK, 5e-3);
+    T::rel("V_minP = V_K·3^(−¼)", r.V_minP, VminP, 5e-3);
+    T::rel("P_min", r.Pmin, P(VminP), 1e-4);
+    T::rel("V наибольшей дальности = V_K (P ∝ D·V)", r.V_bestRange, VK, 5e-3);
+    T::rel("дальность = E·η·Kmax/W", r.range_m, E * eta * Kmax / W, 1e-4);
+    T::rel("продолжительность = E/P_min", r.endurance_s, E / P(VminP), 1e-4);
+    // ROC = (Tmax − D)·V/W: максимум при d/dV[(Tmax − D)V] = 0 — численно на мелкой сетке
+    double best = -1e9, vb = 0;
+    for (double V = 8; V <= 40; V += 1e-3) {
+        const double CL = 2 * W / (rho * V * V * S);
+        const double roc = (Tmax - 0.5 * rho * V * V * S * (CD0 + k * CL * CL)) * V / W;
+        if (roc > best) { best = roc; vb = V; }
+    }
+    T::rel("ROC_max (постоянная тяга)", r.rocMax, best, 1e-3);
+    T::rel("V(ROC_max)", r.V_roc, vb, 1e-2);
+    // минимум на краю сетки и пустая таблица
+    auto [x0, f0] = physics::tableMinimum({1, 2, 3}, {1, 2, 3});
+    T::near("tableMinimum: край сетки без экстраполяции", x0, 1, 0);
+    (void)f0;
+    std::vector<physics::PerfSample> few(2);
+    T::truth("меньше трёх точек → ok = false", !physics::analyzePerformance(few, W, rho, S, AR, E).ok);
+}
+
+WingSection section(double x, double y, double z, double chord, const std::string& af) {
+    WingSection s;
+    s.leadingEdge = {x, y, z};
+    s.chord = chord;
+    s.airfoil.name = af;
+    return s;
+}
+
+Aircraft plane() {
+    Aircraft ac;
+    ac.name = "обычный самолёт (тест performance)";
+    ac.configuration = "conventional";
+    ac.refArea = 2.0 * 0.25;
+    ac.refChord = 0.25;
+    ac.refSpan = 2.0;
+    ac.refPoint = {0.56, 0, 0};
+    LiftingSurface w;
+    w.id = "wing";
+    w.role = SurfaceRole::Wing;
+    w.sections = {section(0.5, 0, 0, 0.25, "NACA 2412"), section(0.5, 1.0, 0, 0.25, "NACA 2412")};
+    ac.surfaces.push_back(w);
+    LiftingSurface h;
+    h.id = "htail";
+    h.role = SurfaceRole::HorizontalTail;
+    h.sections = {section(1.25, 0, 0.05, 0.15, "NACA 0012"), section(1.25, 0.3, 0.05, 0.15, "NACA 0012")};
+    ControlSurface el;
+    el.name = "elevator";
+    el.hingeChordFrac = 0.7;
+    el.etaStart = 0;
+    el.etaEnd = 1;
+    el.gainSym = 1;
+    el.gainAnti = 0;
+    h.controls.push_back(el);
+    ac.surfaces.push_back(h);
+    LiftingSurface v;
+    v.id = "fin";
+    v.role = SurfaceRole::VerticalTail;
+    v.mirrorY = false;
+    v.sections = {section(1.25, 0, 0.05, 0.15, "NACA 0012"), section(1.28, 0, 0.25, 0.12, "NACA 0012")};
+    ac.surfaces.push_back(v);
+    Rotor p;
+    p.id = "pusher";
+    p.role = RotorRole::Cruise;
+    p.hub = {1.05, 0, 0};
+    p.thrustAxisCruise = {-1, 0, 0};
+    p.tiltPivot = p.hub;
+    p.tiltMinDeg = p.tiltMaxDeg = 0;
+    p.diameter = 0.28;
+    p.pitchInch = 7;
+    p.spin = 1;
+    p.motorId = "m";
+    ac.rotors.push_back(p);
+    Motor m;
+    m.id = "m";
+    m.kv = 900;
+    m.maxCurrent = 30;  // 30 А · 14,8 В = 444 Вт электрической мощности
+    m.mass = 0.15;
+    ac.motors.push_back(m);
+    Battery bt;
+    bt.id = "4s";
+    bt.nominalVoltage = 14.8;
+    bt.maxVoltage = 16.8;
+    bt.minVoltage = 13.2;
+    bt.energyWh = 80;
+    ac.batteries.push_back(bt);
+    MassItem mi;
+    mi.name = "всё";
+    mi.mass = 3.0;
+    mi.position = {0.56, 0, 0};
+    mi.group = "structure";
+    ac.masses.push_back(mi);
+    return ac;
+}
+
+void testPlane(Reg& reg) {
+    VT_SECTION("Вторая схема: обычный самолёт с толкающим винтом");
+    auto s = reg.create("performance");
+    T::truth("решатель performance зарегистрирован", s != nullptr);
+    if (!s) return;
+    const Aircraft ac = plane();
+    FlightCondition fc;
+    fc.label = "крейсер";
+    fc.airspeed = 18;
+    ProgressSink sink;
+    PointResult pr = s->solvePoint(ac, fc, {{"vMax", "30"}, {"vStep", "2"}}, sink);
+    T::truth("статус Ok", pr.status == Status::Ok);
+    const double W = 3.0 * 9.80665, S = 0.5, rho = fc.atm.rho;
+    const double CLmax = sc(pr, "perf_CLmax"), Vs = sc(pr, "perf_Vs_mps");
+    T::within("CLmax крыла NACA 2412 λ 8 (Re ~2·10⁵): 0,9–1,4", CLmax, 0.9, 1.4);
+    T::rel("Vs = √(2W/(ρ S CLmax))", Vs, std::sqrt(2 * W / (rho * S * CLmax)), 1e-9);
+    T::within("e Освальда 0,6–1,0", sc(pr, "perf_oswald_e"), 0.6, 1.0);
+    // без фюзеляжа и шасси: CD0 — только профильное сопротивление крыла и оперения (Re 2–5·10⁵: cd ≈ 0,009–0,012
+    // крыла, отнесённое к S, плюс оперение S_оп/S ≈ 0,26) → CD0 ≈ 0,009–0,020, Kmax = ½√(πλe/CD0) ≈ 15–26
+    T::within("CD0 чистой схемы 0,008–0,020", sc(pr, "perf_CD0"), 0.008, 0.020);
+    T::within("Kmax чистой схемы без фюзеляжа 15–26", sc(pr, "perf_Kmax"), 15, 26);
+    T::rel("Kmax по таблице ≈ ½√(πλe/CD0) по аппроксимации (±5 %)", sc(pr, "perf_Kmax"),
+           0.5 * std::sqrt(kPi * 8.0 * sc(pr, "perf_oswald_e") / sc(pr, "perf_CD0")), 0.05);
+    T::truth("V(Kmax) > V_minP", sc(pr, "perf_V_Kmax_mps") > sc(pr, "perf_V_minP_mps"));
+    T::truth("V_minP > Vs", sc(pr, "perf_V_minP_mps") > Vs);
+    // энергия: P_электр ≥ D·V/η_привода (винт с КПД < 1): P·η_привода·… ≥ D·V
+    bool okP = true;
+    if (!pr.lines.empty() && !pr.polars.empty()) {
+        const auto& L = pr.lines[0];
+        const auto& pol = pr.polars[0].points;
+        for (std::size_t i = 0; i < L.points.size() && i < pol.size(); ++i) {
+            const double V = L.points[i].x;
+            const double D = 0.5 * rho * V * V * S * pol[i].cd;
+            if (!(L.scalar[i] * 0.85 >= D * V * 0.999)) okP = false;
+        }
+    }
+    T::truth("P_электр·η_привода ≥ D·V на всей сетке (КПД винта ≤ 1)", okP);
+    T::rel("продолжительность = E·0,8/P_min", sc(pr, "perf_endurance_min"), 80 * 0.8 * 60 / sc(pr, "perf_Pmin_W"), 1e-6);
+    // ROC: (P_доступ·η − P_потр·η)/W ограничивает сверху: η_привода·η_винта ≤ 0,85, P_доступ = 444 Вт
+    const double rocMax = sc(pr, "perf_rocMax_mps");
+    T::truth("скороподъёмность > 0", rocMax > 0);
+    T::truth("ROC ≤ P_доступ·η_привода/W (энергетический предел)", rocMax <= 444 * 0.85 / W);
+    T::truth("V(ROC) в сетке скоростей", sc(pr, "perf_V_roc_mps") >= sc(pr, "perf_Vs_mps"));
+    // замечание о сваливании: на 1,05·Vs CL > 0,8·CLmax
+    FlightCondition slow = fc;
+    slow.airspeed = 1.05 * Vs;
+    PointResult p2 = s->solvePoint(ac, slow, {{"vMax", "16"}, {"vStep", "2"}}, sink);
+    bool f = false;
+    for (const auto& x : p2.findings) f = f || x.code == "stall_margin_low";
+    T::truth("stall_margin_low на 1,05·Vs", f);
+    // нет масс → InvalidInput без исключения
+    Aircraft nm = ac;
+    nm.masses.clear();
+    T::truth("без масс: InvalidInput", s->solvePoint(nm, fc, {}, sink).status == Status::InvalidInput);
+}
+
+void testTiltTri(Reg& reg) {
+    VT_SECTION("tilt-tri ред. 7.4 (ориентиры: AVL, handcalc, лист 17 — не эталоны)");
+    Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
+    FlightCondition fc;
+    fc.label = "крейсер 20";
+    fc.airspeed = 20;
+    for (const auto& r : ac.rotors) fc.rotors[r.id].tiltDeg = r.tiltMinDeg;
+    auto s = reg.create("performance");
+    ProgressSink sink;
+    PointResult pr = s->solvePoint(ac, fc, {{"vMax", "30"}, {"vStep", "2"}}, sink);
+    T::truth("статус Ok", pr.status == Status::Ok);
+    T::within("Vs против AVL 15,0 и handcalc 14,4–15,3 м/с (±10 %)", sc(pr, "perf_Vs_mps"), 13.5, 16.5);
+    T::within("P(20 м/с) против листа 17 450–560 Вт (ориентир 350–700)", sc(pr, "perf_P_at_V_W"), 350, 700);
+    T::within("Kmax против ред. 6 16,8 (ориентир 10–20)", sc(pr, "perf_Kmax"), 10, 20);
+    // полный газ по модели electric (maxDuty 0,83): ROC есть; sinγ = (T−D)/W ≤ 1 → ROC ≤ V(ROC)
+    const double roc = sc(pr, "perf_rocMax_mps");
+    T::truth("ROC > 0 и ≤ V(ROC) (sinγ ≤ 1)", roc > 0 && roc <= sc(pr, "perf_V_roc_mps") + 1e-9);
+    // предел 2000 Вт на мотор: ROC не больше, чем без предела, и ≤ 3·2000·η/W (η_привода·η_винта ≤ 1)
+    PointResult prL = s->solvePoint(ac, fc, {{"vMax", "30"}, {"vStep", "3"}, {"motorPowerMaxW", "2000"}}, sink);
+    const double rocL = sc(prL, "perf_rocMax_mps"), Wt = sc(prL, "perf_mass_kg") * 9.80665;
+    T::truth("с motorPowerMaxW 2000: 0 < ROC ≤ ROC без предела", rocL > 0 && rocL <= roc + 1e-6);
+    T::truth("с motorPowerMaxW 2000: ROC ≤ 3·2000/W", rocL <= 3 * 2000 / Wt);
+    std::printf("tilt-tri: Vs %.2f, Kmax %.2f при %.1f м/с, V_minP %.1f, Pmin %.0f Вт, P(20) %.0f Вт, "
+                "продолжительность %.0f мин, дальность %.0f км, ROC %.1f м/с при V %.1f (с пределом 2 кВт/мотор %.1f), (T−D)/W макс. %.2f\n",
+                sc(pr, "perf_Vs_mps"), sc(pr, "perf_Kmax"), sc(pr, "perf_V_Kmax_mps"), sc(pr, "perf_V_minP_mps"),
+                sc(pr, "perf_Pmin_W"), sc(pr, "perf_P_at_V_W"), sc(pr, "perf_endurance_min"), sc(pr, "perf_range_km"),
+                roc, sc(pr, "perf_V_roc_mps"), rocL, sc(pr, "perf_excess_thrust_to_weight_max"));
+}
+
+}  // namespace
+
+int main() {
+    try {
+        Reg reg;
+        physics::registerPerformance(reg);
+        testParabolic();
+        testPlane(reg);
+        testTiltTri(reg);
+    } catch (const std::exception& e) {
+        std::printf("FAIL | исключение: %s\n", e.what());
+        return 1;
+    }
+    return T::finish("test_performance");
+}
