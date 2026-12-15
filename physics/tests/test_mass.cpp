@@ -34,6 +34,17 @@ int main() {
             T::near("Iyy относительно ЦТ", mp.inertia[1][1], 9, 1e-12);
             T::near("Izz относительно ЦТ", mp.inertia[2][2], 9, 1e-12);
             T::near("Ixx", mp.inertia[0][0], 0, 1e-12);
+            // count = 0 — штуки нет (правило core, контракт): ни масса, ни ЦТ, ни своя инерция не меняются
+            {
+                Aircraft z = ac;
+                MassItem none; none.name = "нет"; none.mass = 5; none.position = {10, 0, 0}; none.count = 0;
+                none.inertiaOwn = Mat3{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+                z.masses.push_back(none);
+                MassProperties mz = computeMassProperties(z, {});
+                T::near("count = 0: масса не меняется", mz.mass, 4, 1e-12);
+                T::near("count = 0: ЦТ x не меняется", mz.cg.x, 1.5, 1e-12);
+                T::near("count = 0: Iyy не меняется", mz.inertia[1][1], 9, 1e-12);
+            }
             // произведение инерции: Ixz = −Σ m x z (знак тензора)
             Aircraft c;
             MassItem p; p.mass = 1; p.position = {1, 0, 1};

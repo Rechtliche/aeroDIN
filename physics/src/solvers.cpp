@@ -5,6 +5,7 @@
 #include <sstream>
 
 #include "vtol/mass.hpp"
+#include "vtol/physics/loads.hpp"
 #include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/polardb.hpp"
@@ -404,6 +405,7 @@ void registerSolvers(SolverRegistry& reg) {
         reg.add(AeroSolver::infoFor(s), [s] { return std::make_unique<AeroSolver>(s); });
     }
     reg.add(TrimSolver().info(), [] { return std::make_unique<TrimSolver>(); });
+    registerLoads(reg);  // модуль loads (PR 17, тред ядра)
 }
 
 }  // namespace vtol::physics
