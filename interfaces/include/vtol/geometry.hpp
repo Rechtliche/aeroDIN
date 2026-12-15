@@ -111,7 +111,8 @@ struct Rotor {
     double tiltMinDeg = 0, tiltMaxDeg = 90;  // 0 = крейсер, 90 = висение
     double diameter = 0;            // м
     int blades = 2;
-    int spin = +1;                  // +1 — CCW, если смотреть по направлению тяги сзади; -1 — CW
+    int spin = +1;                  // +1 — CCW для наблюдателя за винтом, смотрящего по направлению тяги
+                                    // (в висении — снизу вверх; вид сверху тогда CW); -1 — CW
     double pitchInch = 0;           // номинальный шаг (для генерации лопасти)
     std::vector<BladeStation> blade;// пусто => генерировать по diameter/pitch
     std::string motorId;
