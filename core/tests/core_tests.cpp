@@ -319,6 +319,8 @@ TEST(project_v03_fields_roundtrip) {
     p.aircraft.rotors[0].ductChord = 0.05;
     p.aircraft.rotors[1].variablePitch = true;
     p.aircraft.rotors[2].coaxialWith = "p3";
+    p.aircraft.rotors[0].mountedOn = p.aircraft.surfaces[0].id;  // v0.6
+    p.aircraft.rotors[0].mountedSide = -1;
     p.aircraft.bodies[0].shape = SectionShape::SuperEllipse;
     p.aircraft.bodies[0].superEllipseExponent = 3.5;
     p.aircraft.masses[0].inertiaOwn = Mat3{{{1e-4, 0, 0}, {0, 2e-4, 0}, {0, 0, 3e-4}}};
@@ -338,6 +340,8 @@ TEST(project_v03_fields_roundtrip) {
     CHECK(d.project.aircraft.surfaces[0].tilt->controlName == "wing_tilt");
     CHECK(d.project.aircraft.surfaces[0].role == SurfaceRole::Wing);
     CHECK(d.project.aircraft.rotors[0].role == RotorRole::LiftAndCruise);
+    CHECK(d.project.aircraft.rotors[0].mountedOn == p.aircraft.surfaces[0].id);
+    CHECK(d.project.aircraft.rotors[0].mountedSide == -1);
     CHECK(d.project.aircraft.bodies[0].shape == SectionShape::SuperEllipse);
     CHECK_NEAR(d.project.cases[0].base.rotors.at("p1").collectiveDeg, 2.5, 0);
     CHECK(!d.project.cases[0].base.rotors.at("p1").enabled);
@@ -1087,6 +1091,8 @@ TEST(validate_messages) {
     Aircraft a = tiltWing();
     a.rotors[1].id = a.rotors[0].id;              // дубль id
     a.rotors[2].coaxialWith = "нет";
+    a.rotors[0].mountedOn = "нет-крыла";
+    a.rotors[1].mountedSide = 2;
     a.rotors[3].ducted = true;                    // без ductChord
     a.bodies[0].tiltWithRotor = "нет";
     a.masses[1].attachedTo = "surface:нет";
@@ -1095,6 +1101,8 @@ TEST(validate_messages) {
     auto has = [&](const std::string& s) { return std::any_of(e.begin(), e.end(), [&](const std::string& x) { return x.find(s) != std::string::npos; }); };
     CHECK(has("повторяющийся id"));
     CHECK(has("coaxialWith"));
+    CHECK(has("mountedOn"));
+    CHECK(has("mountedSide"));
     CHECK(has("ductChord"));
     CHECK(has("tiltWithRotor"));
     CHECK(has("нет такой поверхности"));
