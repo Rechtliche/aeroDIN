@@ -540,6 +540,9 @@ Coefficients coefficientsFrom(const Wrench& w, double a, double b, double q, dou
     k.Cl = -w.moment.x / (q * S * span);
     k.Cm = w.moment.y / (q * S * c);
     k.Cn = -w.moment.z / (q * S * span);
+    for (auto bit : {Coefficients::kCL, Coefficients::kCD, Coefficients::kCY, Coefficients::kCl, Coefficients::kCm,
+                     Coefficients::kCn})
+        k.set(bit);
     return k;
 }
 

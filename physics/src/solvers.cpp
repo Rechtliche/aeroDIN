@@ -78,6 +78,7 @@ public:
             p.cpX = r.x; p.cp = r.cp;
             pr.polars.push_back(p);
             pr.coeffs.CL = r.cl; pr.coeffs.CD = r.cd; pr.coeffs.Cm = r.cm; pr.coeffs.CDp = r.cd;
+            for (auto bit : {Coefficients::kCL, Coefficients::kCD, Coefficients::kCm, Coefficients::kCDp}) pr.coeffs.set(bit);
             pr.scalars["cl_inviscid"] = r.clInviscid;
             pr.scalars["cd_friction"] = r.cdFriction;
             pr.scalars["cd_pressure"] = r.cdPressure;

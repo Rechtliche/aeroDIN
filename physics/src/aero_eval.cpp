@@ -268,8 +268,13 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
     const double b = ac.refSpan > 0 ? ac.refSpan : mac.span;
     if (ev.q > 0 && S > 0) {
         ev.pr.coeffs = coefficientsFrom(total, deg2rad(fc.alphaDeg), deg2rad(fc.betaDeg), ev.q, S, c, b);
-        ev.pr.coeffs.CDi = ev.pr.scalars["CDi_trefftz"];
-        ev.pr.coeffs.CDp = ev.pr.coeffs.CD - ev.pr.coeffs.CDi;
+        auto it = ev.pr.scalars.find("CDi_trefftz");
+        if (it != ev.pr.scalars.end()) {  // поверхности считались: есть индуктивное и профильное
+            ev.pr.coeffs.CDi = it->second;
+            ev.pr.coeffs.CDp = ev.pr.coeffs.CD - ev.pr.coeffs.CDi;
+            ev.pr.coeffs.set(Coefficients::kCDi);
+            ev.pr.coeffs.set(Coefficients::kCDp);
+        }
     }
     return ev;
 }
