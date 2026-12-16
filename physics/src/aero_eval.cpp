@@ -294,6 +294,8 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
     if (opt.surfaces && !ac.surfaces.empty() && (ev.V > 0.05 || !on.slips.empty())) {
         VlmOptions vo = opt.vlm;
         vo.jointDeg = jointAngles(acIn, fc);
+        if (opt.jointQuantDeg > 0)
+            for (auto& [k, v] : vo.jointDeg) v = opt.jointQuantDeg * std::round(v / opt.jointQuantDeg);
         if (opt.groundEffect && fc.heightAboveGround >= 0) vo.groundZ = ev.ref.z - fc.heightAboveGround;
         auto mdl = vlmModelFor(ac, vo);
         const VlmControls ctl = mdl->controlsFrom(fc.controlsDeg);
