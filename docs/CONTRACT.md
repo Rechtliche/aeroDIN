@@ -1,4 +1,4 @@
-# Контракт модулей aeroDIN (v0.6, 2026-12-15)
+# Контракт модулей aeroDIN (v0.6, документ ред. 2026-12-15b)
 
 Программа универсальная: самолёт любой схемы, мультиротор, VTOL любого вида (tilt-rotor, tilt-wing, lift+cruise, tailsitter, tilt-tri), планер. Ни один модуль не зашивает конкретный аппарат: число поверхностей, тел и роторов любое, имена берутся из данных, роли (`SurfaceRole`, `RotorRole`) только для GUI и отчётов. Tilt-tri ред. 7.4 — первый тестовый проект, а не цель.
 
@@ -24,7 +24,7 @@
 2. Система координат геометрии: x назад от носка, y вправо, z вверх (как в чертежах и AVL). Моменты — относительно `Aircraft::refPoint`, если решатель не получил `options["ref"]="cg"`.
 3. Решатель не бросает исключений наружу: ошибки через `PointResult::status` и `messages`. Проверяет `ProgressSink::isCancelled()` хотя бы раз в 0,2 с.
 4. Пустое поле результата = «не считалось». GUI показывает только заполненное.
-5. `id` решателей: `panel2d`, `llt`, `vlm`, `bemt`, `coupled` (винт + крыло), `trim`, `panel3d`, `rans2d`. Новые id — сообщить интеграции.
+5. `id` решателей: `panel2d`, `llt`, `vlm`, `bemt`, `coupled` (винт + крыло), `trim`, `performance` (лётные характеристики), `loads` (нагрузки и V–n), `noise` (шум винтов), `panel3d`, `rans2d`. Новые id — сообщить интеграции.
 6. Изменение контракта: добавлять поля можно в любой момент (минорная версия). Поэтому структуры контракта не инициализировать позиционно (`Airfoil{"NACA 4412", {}}`): с `-Wextra` новое поле ломает сборку. Писать по полям или с назначенными инициализаторами (`{.name = "NACA 4412"}`), переименование или удаление — только через интеграцию (мажорная версия, `kContractVersionMajor`).
 7. Внешние библиотеки: JSON — собственный парсер ядра (порядок и неизвестные ключи сохраняются, BOM читается), Qt 6.4+ (gui; 3D — собственный OpenGL 3.3, VTK не обязателен, файлы VTU/VTP пишет geom для ParaView), GoogleTest (тесты). Подключение через vcpkg (`vcpkg.json` в корне) или `find_package`; без найденной библиотеки модуль должен собираться с понятной ошибкой CMake.
 8. Сборка: `cmake -S . -B build && cmake --build build && ctest --test-dir build`. Цель — MSVC 2022 на Windows; Linux GCC 13 — для проверки в облаке. Без предупреждений на `/W4` и `-Wall -Wextra`.
@@ -58,6 +58,10 @@
 | `local_stall` | местный cl > 0,9·clmax хотя бы на одной полосе | Warning |
 | `trim_infeasible` | балансировка не найдена в пределах рулей и оборотов | Critical |
 | `transition_corridor_gap` | в коридоре перехода есть V без баланса | Critical |
+| `root_bending_over_limit` | расчётный корневой изгиб (× `safetyFactor`, по умолчанию 1,5) > `maxRootBending_Nm` (решатель `loads`) | Critical |
+| `cruise_rotor_set_suboptimal` | при `rotorSet=auto` выбран набор без части роторов, и со всеми роторами мощность больше более чем на 15 % (сопротивление остановленных винтов учтено; решатель `trim`, threshold 0,15) | Info |
+| `cruise_propeller_efficiency_low` | у активного ротора в точке сетки, ближайшей к скорости режима, η_винта = T·V/P_вала < 0,4 (винт висения в крейсере работает у нулевой тяги; решатель `performance`, threshold 0,4) | Warning |
+| `gust_exceeds_maneuver` | n порыва при VC (Пратт, с ограничением CLmax/CLmin) > n манёвра (`nPos`, по умолчанию 3,8) | Warning |
 
 Пороги — значения по умолчанию, пользователь меняет их в проекте (`designChecks` в JSON). Новые коды — сообщить интеграции.
 
@@ -77,9 +81,14 @@
 | `panel2d` | `surface`, `section` (индекс) или `airfoil` (имя), `Re`, `Mach`, `nCrit`, `viscous` (0/1). α — из `FlightCondition.alphaDeg`, поляра — через `Sweep` по `alpha`. Результат: `polars[0]` (одна точка), `fields`/`lines` с Cp(x), `coeffs` CL/CD/Cm |
 | `llt` | как `vlm`, одна панель по хорде (Вайсингер) |
 | `vlm` | `nSpanWing`, `nSpanOther`, `nChord`, `bodies`, `viscous`, `derivatives`, `modes`, `ref` (`ref`/`cg`), `dragAreaExtra_m2`, `groundEffect` |
-| `bemt` | `nPsi`, `driveEfficiency`; роторы и `rpm`/`thrustN` — из `FlightCondition.rotors` |
+| `bemt` | `nPsi`, `driveEfficiency` (0,8); привод: `drive` (`auto`/`eta`/`electric`), `escEfficiency`, `soc`, `maxDuty`, `batteryMaxCurrent`, `extraCurrent_A`, `stoppedRotorCd` (1,0; флюгер ≈ 0,05 — сопротивление остановленного винта, scalars `rotor_<id>_stopped_drag_N`, компонент `rotor_stopped:<id>`) (общие для всех решателей с роторами, после physics/solvers-v1 @482d2d6); роторы и `rpm`/`thrustN` — из `FlightCondition.rotors` |
 | `coupled` | опции `vlm` + `slipstream` |
-| `trim` | `full6`, `oei`, `corridor`, `mass`, `freeControls` (через запятую) |
+| `trim` | `full6`, `oei`, `corridor`, `mass`, `freeControls` (через запятую), `rotorSet` (`all` по умолчанию; `auto` — при V ≥ 5 м/с набор роторов с наименьшей мощностью, зеркальные пары вместе; id через запятую; scalars `trim_rotor_on_<id>`, `trim_rotor_sets_tried`, `trim_power_all_rotors_W`) |
+| `performance` | `vMin` (пусто — 1,1·Vs), `vMax`, `vStep`, `alphaMaxDeg`, `reserve` (доля энергии АКБ), `mass`, `motorPowerMaxW` (предел электрической мощности мотора; пусто — паспортный `Motor.maxCurrent` по току мотора), `driveEfficiency`, `nSpanWing`, `nChord`, `nPsi`. Результат: `polars[0]` — сбалансированная поляра CL–CD по V; `lines` `P_electric_W(V)` и `climbRate_mps(V)` (x = V, значение в `scalar`); scalars `perf_*`: `CLmax` (сбалансированный: Cm(ЦТ) = 0 рулём тангажа оперения), `CLmax_untrimmed`, `CLmax_trimmed` (1/0), `CLmax_trim_limited`, `Vs_mps`, `CD0`, `k`, `oswald_e`, `Kmax`, `V_Kmax_mps`, `Kmax_fit`, `V_Kmax_fit_mps`, `V_minP_mps`, `Pmin_W`, `V_bestRange_mps`, `endurance_min`, `range_km`, `rocMax_mps`, `V_roc_mps`, `sin_gamma_max`, `excess_thrust_to_weight_max`, `vertical_climb_possible`, `V_vertical_from_mps`, `P_at_V_W`, `CL_at_V`, `energy_usable_Wh`, по ротору `prop_eta_<id>` и `prop_J_<id>` (КПД винта и поступь в точке сетки, ближайшей к скорости режима). Подъём: sinγ = (T − D(L = W·cosγ))/W на полном газе (предел оборотов модели electric и предел мотора); при (T−D)/W ≥ 1 `rocMax_mps` не выводится, `vertical_climb_possible` = 1 |
+| `loads` | `n` (число, `design`, `design-`), `mode` (`point`/`alpha`/`trim`), `rotorMounts` (`auto`/`none`/`rotor:surface,…`), `elasticAxis` (доля хорды, 0,25), `rootStation` (м или `body`), `safetyFactor` (1,5), `maxRootBending_Nm`, `nPos` (3,8), `nNeg` (−1,5), `VC`, `VD` (1,25·VC), `Ude`, `CLmax`, `CLmin`, `massRelief`, `vn`, `mass`, `nSpanWing`, `nChord`. Результат: `spanLoads` (shear, bendingMoment, torsion), линии `loads_shear|bending|torsion:<поверхность>[:left]`, `vn_maneuver`, `vn_gust_pos`, `vn_gust_neg`; scalars `loads_root_*`, `loads_station_*`, `vn_*`. Изгиб «конец вверх» и кручение «на кабрирование» положительны на обеих половинах |
+| `noise` | `distance` (10 м), `harmonics` (10), `sum` (`energy`), `broadband` (1), `peggHighCL` (0), `dirStep` (10°), `ground` (1), `height` (10 м), `groundHalfWidth` (30 м), `groundN` (21), `fields`, `nPsi` (24), `driveEfficiency`. Без оборотов и тяг — балансировка (нужны массы). Результат: scalars `noise_OASPL_dB`, `noise_dBA`, `noise_tonal_dB`, `noise_broadband_dB` (наблюдатель на `distance` под центром роторов), `noise_OASPL_dB_phi<φ>` (плоскость x–z: 0° вниз, 90° вперёд, 180° вверх), `noise_OASPL_max_dB`, `noise_OASPL_max_phi_deg`, `noise_h<m>_<rotor>_dB`, `BPF_<rotor>_Hz`, `noise_CL_<rotor>`, `noise_distance_m`, `noise_ground_height_m`; линии `noise_directivity` (точки наблюдателя, scalar = OASPL), `noise_spectrum` (тоны) и `noise_spectrum_broadband` (1/3-октавы) — points.x = f, Гц, points.z = scalar = SPL, дБ, это не геометрия; сетка `noise_ground` (pointScalars `OASPL_dB`, `dBA`) |
+
+Результат с роторами (physics ed29d50): `coeffs` — силы аппарата вместе с винтами; планер без винтов — scalars `airframe_CL`, `airframe_CD`, `airframe_CY`, `airframe_Cl`, `airframe_Cm`, `airframe_Cn`; `CDp` — от планера.
 
 ## Данные аппарата
 
@@ -100,6 +109,7 @@
 ## История
 
 - v0.7 (2026-12-16): `Rotor.inertiaKgM2` — момент инерции вращающейся части (винт + ротор мотора) относительно оси, кг·м², 0 = не задан; для гироскопического момента в 6DOF (h = I·Ω·spin·(−n), n — направление тяги). Ядро читает, пишет и проверяет (≥ 0).
+- Документ ред. 2026-12-15b (контракт v0.6, структуры не менялись): решатели `performance` и `loads` в таблице опций, опции привода electric и `trim rotorSet`, решатель `noise`, коды `root_bending_over_limit`, `gust_exceeds_maneuver`, `cruise_rotor_set_suboptimal`, `cruise_propeller_efficiency_low`, `coeffs` и `airframe_*` с роторами.
 - v0.6 (2026-12-15): `Rotor.mountedOn` и `Rotor.mountedSide` — явное крепление ротора к поверхности (для нагрузок `loads`: опция `rotorMounts=auto` берёт их первыми, геометрия — только для незаданных). Ядро читает, пишет и проверяет (поверхность существует, сторона −1/0/+1).
 - v0.5 (2026-12-15): `MeasuredPolar` и `Airfoil.polars` (внешние поляры XFOIL/продувок, читает ядро); определения CT/CP/J/FM, опорной точки моментов и запаса; коды `local_stall`, `trim_infeasible`.
 - v0.4 (2026-12-15): `Coefficients.filled` (биты посчитанных полей, 0 = решатель до v0.4); таблица опций решателей; VTK в GUI не обязателен.
