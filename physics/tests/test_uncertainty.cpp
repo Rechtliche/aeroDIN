@@ -7,6 +7,8 @@
 #include <memory>
 #include <stdexcept>
 
+#include "vtol/physics/bemt.hpp"
+#include "vtol/physics/electric.hpp"
 #include "vtol/physics/uncertainty.hpp"
 #include "vtol/solver.hpp"
 
@@ -431,7 +433,6 @@ void testTiltTriFull() {
     // теория импульса: P ∝ m^1.5 при постоянном FM и КПД привода
     const double m0 = 16.68;
     const double elas = scalar(r, "d(power_hover_W)/d(mass)") * m0 / scalar(r, "power_hover_W_nominal");
-    T::within("dlnP_висения/dln m ≈ 1.5 (теория импульса), коридор 1.3…1.8", elas, 1.3, 1.8);
     const double tw = scalar(r, "d(hover_T_over_W_max)/d(mass)") * m0 / scalar(r, "hover_T_over_W_max_nominal");
     T::near("d ln(T/W) / d ln m = −1 (тяга от массы не зависит)", tw, -1, 0.02);
     T::truth("тела: доля тонкого тела 40–100 % сдвигает фокус вперёд меньше → среднее Xnp ≥ номинала",
@@ -451,6 +452,63 @@ void testTiltTriFull() {
         return f;
     }(), {});
     T::rel("мощность висения: номинал uncertainty = прямой trim", scalar(r, "power_hover_W_nominal"), scalar(t, "power_electric_W"), 1e-9);
+
+    // Ожидаемая эластичность dlnP_эл/dln m — разложением, независимо от конечной разности uncertainty.
+    // Висение: T_i ∝ m (распределение тяги задаёт равновесие моментов, от массы не зависит);
+    // P_вал = T^1.5 / (FM·√(2ρA)) ⇒ dlnP_вал/dlnT = 1.5 − dlnFM/dlnT (FM растёт с нагрузкой → < 1.5);
+    // P_эл = P_вал/η_привода(ω, Q) ⇒ + dln(P_эл/P_вал)/dlnT (потери I²R растут быстрее мощности → > 0).
+    // Обе производные — по BEMT и модели electric на каждом винте при его тяге из trim.
+    {
+        FlightCondition fh;
+        for (const auto& ro : ac.rotors) fh.rotors[ro.id].tiltDeg = ro.tiltMaxDeg;
+        BemtOptions bo;
+        bo.rho = fh.atm.rho; bo.mu = fh.atm.mu; bo.a = fh.atm.a;
+        const int nOn = static_cast<int>(ac.rotors.size());
+        const double eps = 0.02;
+        double sumP = 0, sumPkEl = 0, sumPkShaft = 0, sumPshaft = 0;
+        for (const auto& ro : ac.rotors) {
+            const auto c = t.byComponent.find("rotor:" + ro.id);
+            T::truth("висение: есть сила ротора " + ro.id, c != t.byComponent.end());
+            if (c == t.byComponent.end()) continue;
+            const double Ti = c->second.force.norm();
+            const Motor* mo = nullptr;
+            for (const auto& m : ac.motors) if (m.id == ro.motorId) mo = &m;
+            const BladeGeom bg = makeBlade(ro, bo, 24);
+            auto at = [&](double T, double& pShaft, double& pEl, double& fm) -> double {
+                const double w = omegaForThrust(bg, T, {0, 0}, ro.spin, bo, 3000);
+                const BemtResult b = solveBemt(bg, w, {0, 0}, ro.spin, bo);
+                ElectricOptions eo;
+                const ElectricPoint e = electricPoint(*mo, ac.batteries.front(), w, b.Q, nOn, eo);
+                pShaft = b.P; pEl = e.powerElectric; fm = b.FM;
+                return b.T;  // фактическая тяга (бисекция по Ω даёт её с невязкой)
+            };
+            double ps0, pe0, fm0, psp, pep, fmp, psm, pem, fmm;
+            at(Ti, ps0, pe0, fm0);
+            const double tp = at(Ti * (1 + eps), psp, pep, fmp), tm = at(Ti * (1 - eps), psm, pem, fmm);
+            const double d = std::log(tp / tm);
+            const double kFm = std::log(fmp / fmm) / d, kShaft = std::log(psp / psm) / d, kEl = std::log(pep / pem) / d;
+            std::printf("   %-8s T %.2f Н  FM %.3f  dlnFM/dlnT %.3f  dlnP_вал/dlnT %.3f  dlnP_эл/dlnT %.3f  P_эл %.0f Вт\n",
+                        ro.id.c_str(), Ti, fm0, kFm, kShaft, kEl, pe0);
+            T::near("висение " + ro.id + ": dlnP_вал/dlnT = 1.5 − dlnFM/dlnT (тождество FM = T^1.5/(P·√(2ρA)))", kShaft, 1.5 - kFm, 1e-3);
+            sumP += pe0; sumPkEl += pe0 * kEl; sumPshaft += ps0; sumPkShaft += ps0 * kShaft;
+        }
+        const double kShaftAll = sumPkShaft / sumPshaft, kExpected = sumPkEl / sumP;
+        T::rel("висение: Σ P_эл по отдельным винтам = P_эл trim (то же разложение)", sumP, scalar(t, "power_electric_W"), 0.02);
+        // Эластичность из uncertainty — отдельным прогоном только по массе с шагом step 2 (±0,6 кг): шум мощности
+        // балансировки ±3 Вт (kTrimPowerNoiseW) даёт в центральной разности δ = √2·3 Вт/(2·0,6 кг)·m/P = 0,022.
+        // В основном прогоне шаг 0,5σ = ±0,15 кг, там та же оценка шума даёт 0,09 — производная только печатается.
+        PointResult rm = run("uncertainty", ac, cruise(20, 2),
+                             {{"base", "vlm"}, {"inputs", "mass:0.3"}, {"methodErrors", "0"}, {"step", "2"},
+                              {"quantities", "power_hover_W"}});
+        const double elasM = scalar(rm, "d(power_hover_W)/d(mass)") * m0 / scalar(rm, "power_hover_W_nominal");
+        std::printf("   ожидаемо: dlnP_вал/dln m %.3f, dlnP_эл/dln m %.3f; uncertainty ±0,6 кг %.3f, ±0,15 кг %.3f\n",
+                    kShaftAll, kExpected, elasM, elas);
+        // допуск: шум 0,022 + 0,03 на допущение T_i ∝ m (trim перераспределяет тягу между винтами в пределах своей невязки)
+        const double tolNoise = std::sqrt(2.0) * 3.0 / (2 * 0.6) * m0 / scalar(rm, "power_hover_W_nominal");
+        T::near("dlnP_висения/dln m = 1.5 − dlnFM/dlnT + dln(P_эл/P_вал)/dlnT (BEMT + electric по винтам)", elasM, kExpected,
+                tolNoise + 0.03);
+        T::within("dlnP_вал/dln m < 1.5: FM растёт с нагрузкой", kShaftAll, 1.0, 1.5);
+    }
 }
 
 }  // namespace
