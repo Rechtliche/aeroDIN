@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "vtol/geom/cpu_state.hpp"
 #include "vtol/core/avl_io.hpp"
 #include "vtol/core/engine_impl.hpp"
 #include "vtol/core/json.hpp"
@@ -127,12 +128,30 @@ private:
     bool thr_;
 };
 
+// Пишет, были ли старшие половины YMM «грязными» в начале solvePoint (см. vtol/geom/cpu_state.hpp).
+class YmmProbeSolver final : public ISolver {
+public:
+    YmmProbeSolver() { info_ = {"ymm_probe", "Проба YMM", "", CapSurface3D, "test", {}}; }
+    const SolverInfo& info() const override { return info_; }
+    bool threadSafe() const override { return true; }
+    PointResult solvePoint(const Aircraft&, const FlightCondition&, const std::map<std::string, std::string>&,
+                           const ProgressSink&) override {
+        PointResult r;
+        r.scalars["ymm_dirty"] = geom::upperVectorStateDirty() ? 1 : 0;
+        return r;
+    }
+
+private:
+    SolverInfo info_;
+};
+
 static std::shared_ptr<Registry> testRegistry() {
     auto reg = std::make_shared<Registry>();
     reg->add({"plate", "Пластина", "2πα", CapSurface3D, "test", {}}, [] { return std::make_unique<PlateSolver>(); });
     reg->add({"plate_nts", "Пластина (1 поток)", "", CapSurface3D, "test", {}}, [] { return std::make_unique<PlateSolver>(false); });
     reg->add({"slow", "Медленный", "", CapSurface3D, "test", {}}, [] { return std::make_unique<PlateSolver>(true, 200); });
     reg->add({"throws", "С исключением", "", CapSurface3D, "test", {}}, [] { return std::make_unique<PlateSolver>(true, 0, true); });
+    reg->add({"ymm_probe", "Проба YMM", "", CapSurface3D, "test", {}}, [] { return std::make_unique<YmmProbeSolver>(); });
     return reg;
 }
 
@@ -619,6 +638,37 @@ TEST(sweeps_expand) {
     CHECK_NEAR(pts[2].condition.rotors.at("p3").tiltDeg, 90, 0);
     rc.sweeps = {{Sweep::Param::Tilt, "нет", 0, 90, 45}};
     CHECK_THROWS(expandSweeps(rc, tw));
+    {
+        // tilt без target: неподвижный ротор (tiltMin == tiltMax) не трогается, угол ограничен пределами ротора
+        Aircraft t2 = tiltWing();
+        t2.rotors[3].tiltMaxDeg = 80;  // p3 наклоняется только до 80°
+        Rotor tail;
+        tail.id = "tail"; tail.role = RotorRole::Lift; tail.hub = {1.0, 0, 0.1}; tail.tiltPivot = tail.hub;
+        tail.tiltMinDeg = tail.tiltMaxDeg = 90; tail.diameter = 0.3; tail.pitchInch = 6;
+        t2.rotors.push_back(tail);
+        RunCase rt;
+        rt.base.rotors["tail"].tiltDeg = 90;
+        rt.sweeps = {{Sweep::Param::Tilt, "", 0, 90, 45}};
+        auto pt = expandSweeps(rt, t2);
+        CHECK(pt.size() == 3);
+        for (const auto& sp : pt) CHECK_NEAR(sp.condition.rotors.at("tail").tiltDeg, 90, 0);  // было 0, 45, 90
+        CHECK_NEAR(pt[0].condition.rotors.at("p0").tiltDeg, 0, 0);
+        CHECK_NEAR(pt[1].condition.rotors.at("p3").tiltDeg, 45, 0);
+        CHECK_NEAR(pt[2].condition.rotors.at("p0").tiltDeg, 90, 0);
+        CHECK_NEAR(pt[2].condition.rotors.at("p3").tiltDeg, 80, 0);  // было 90
+        CHECK(pt[2].condition.label.find("огр.") != std::string::npos);
+        CHECK(pt[1].condition.label.find("огр.") == std::string::npos);
+        // явный target: наклоняемый ротор ограничен, неподвижный — ошибка
+        rt.sweeps = {{Sweep::Param::Tilt, "p3", 60, 100, 20}};
+        pt = expandSweeps(rt, t2);
+        CHECK_NEAR(pt[2].condition.rotors.at("p3").tiltDeg, 80, 0);
+        CHECK(pt[2].condition.rotors.count("p0") == 0);
+        rt.sweeps = {{Sweep::Param::Tilt, "tail", 0, 90, 45}};
+        CHECK_THROWS(expandSweeps(rt, t2));
+        // ни одного наклоняемого ротора — ошибка, а не молчаливая серия одинаковых точек
+        rt.sweeps = {{Sweep::Param::Tilt, "", 0, 90, 45}};
+        CHECK_THROWS(expandSweeps(rt, ac));
+    }
     // высота -> ISA
     rc.sweeps = {{Sweep::Param::Altitude, "", 0, 3000, 1500}};
     pts = expandSweeps(rc, ac);
@@ -634,6 +684,58 @@ TEST(sweeps_expand) {
     CHECK_NEAR(setAircraftParameter(ac, "refPoint/0", 0.33).refPoint.x, 0.33, 1e-12);
     CHECK_THROWS(setAircraftParameter(ac, "surfaces/нет/sections/0/chord", 1));
     CHECK_THROWS(setAircraftParameter(ac, "surfaces/stab/sections", 1));
+}
+
+// Потоки расчёта начинают с чистыми старшими половинами YMM, даже если вызывающий поток (GUI) их испачкал:
+// иначе SSE-код физики платит штраф перехода SSE<->AVX (GUI: замедление около 5 раз, PR 24).
+TEST(engine_clears_upper_ymm) {
+    if (!geom::canInspectVectorState()) {
+        std::printf("  (пропуск: процессор не даёт проверить XINUSE)\n");
+        return;
+    }
+    if (!geom::dirtyUpperVectorStateForTest()) {
+        std::printf("  (пропуск: в этой сборке нельзя испачкать YMM из теста, MSVC ставит vzeroupper сам)\n");
+        return;
+    }
+    CHECK(geom::upperVectorStateDirty());
+    geom::clearUpperVectorState();
+    CHECK(!geom::upperVectorStateDirty());
+    auto eng = createEngine(testRegistry());
+    Aircraft ac = conventionalPlane();
+    RunCase rc;
+    rc.id = "ymm";
+    rc.solverId = "ymm_probe";
+    rc.base.airspeed = 20;
+    rc.sweeps = {{Sweep::Param::Alpha, "", 0, 7, 1}};
+    for (const char* th : {"1", "4"}) {
+        rc.options["threads"] = th;
+        geom::dirtyUpperVectorStateForTest();
+        CaseResult r = eng->runBlocking(ac, rc);
+        CHECK(r.points.size() == 8);
+        double dirty = 0;
+        for (const auto& p : r.points) dirty += p.scalars.count("ymm_dirty") ? p.scalars.at("ymm_dirty") : 1;
+        CHECK_NEAR(dirty, 0, 0);
+    }
+    // асинхронный run: свой поток задачи
+    std::mutex mu;
+    std::condition_variable cv;
+    bool fin = false;
+    double dirty = -1;
+    JobEvents ev;
+    ev.onFinished = [&](JobId, const CaseResult& r) {
+        double d = 0;
+        for (const auto& p : r.points) d += p.scalars.count("ymm_dirty") ? p.scalars.at("ymm_dirty") : 1;
+        std::lock_guard lk(mu);
+        dirty = d;
+        fin = true;
+        cv.notify_all();
+    };
+    rc.options["threads"] = "1";
+    geom::dirtyUpperVectorStateForTest();
+    eng->run(ac, rc, ev);
+    std::unique_lock lk(mu);
+    CHECK(cv.wait_for(lk, std::chrono::seconds(30), [&] { return fin; }));
+    CHECK_NEAR(dirty, 0, 0);
 }
 
 TEST(engine_run_blocking_parallel) {
