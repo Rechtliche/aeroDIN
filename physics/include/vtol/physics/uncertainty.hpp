@@ -47,6 +47,13 @@ struct PropagationOptions {
     unsigned seed = 1;
     int threads = 0;                // 0 — по числу ядер (не больше 8)
     bool derivatives = true;        // центральные разности (для "linear" обязательны)
+    // Шум расчёта по величинам (σ, абсолютный, например невязка балансировки, Вт). Для такой величины шаг по входу
+    // увеличивается, пока |Q(x+h) − Q(x−h)| ≥ minDeltaOverNoise·шум (погрешность производной 95 % 2√2·шум/|ΔQ|:
+    // 4,7 % при 60), но не больше maxStepSd·σ входа; линейность проверяется сравнением с половинным шагом.
+    // Вход, вклад которого в σ величины даже с поправкой на шум < 10 % наибольшего, шаг не увеличивает.
+    std::map<std::string, double> noise;
+    double minDeltaOverNoise = 60;
+    double maxStepSd = 2;
     std::function<bool()> cancelled;
     std::function<void(double)> progress;
 };
@@ -59,6 +66,8 @@ struct QuantityStats {
     std::vector<double> dQdx;        // по входам, NaN — разность не посчиталась
     std::vector<double> varShare;    // доля дисперсии от входа (линейно), 0…1
     std::vector<double> deltaQ;      // Q(x+h) − Q(x−h) по входам: сравнивать с шумом расчёта
+    std::vector<double> halfStep;    // использованный полушаг по входам (увеличен для шумных величин)
+    std::vector<double> dQdxRelErr;  // относительная погрешность производной от шума (95 %): 2√2·шум/|ΔQ|; NaN — шум не задан
 };
 
 struct PropagationResult {

@@ -328,7 +328,7 @@ public:
             const double vMax = optNum(o, "vMax", 35);
             const double vStep = std::max(optNum(o, "vStep", 1), 0.1);
             std::vector<PerfSample> samples;
-            struct PropEta { std::string id; double eta, J, V; };
+            struct PropEta { std::string id; double eta, J, V, T; };
             std::vector<PropEta> propEtaAtV;  // КПД работающих винтов в ближайшей к fc.airspeed точке сетки
             double bestDV = 1e30;
             Polar polar;
@@ -421,7 +421,10 @@ public:
                     bestDV = std::abs(V - fc.airspeed);
                     propEtaAtV.clear();
                     for (const auto& re : tr.eval.rotors)
-                        if (re.active && re.result.thrust > 0) propEtaAtV.push_back({re.id, re.result.efficiency, re.result.advanceRatio, V});
+                        // работающий винт с тягой ≤ 0 (авторотация, тормозит) — тоже не в своём режиме: η ≤ 0
+                        if (re.active)
+                            propEtaAtV.push_back({re.id, re.result.thrust > 0 ? re.result.efficiency : std::min(re.result.efficiency, 0.0),
+                                                  re.result.advanceRatio, V, re.result.thrust});
                 }
                 samples.push_back(sp);
                 if (sp.feasible) {
@@ -528,8 +531,12 @@ public:
                 sc["perf_prop_J_" + pe.id] = pe.J;
                 if (pe.eta < 0.4) {
                     char t[200];
-                    std::snprintf(t, sizeof t, "Винт %s на %.0f м/с: КПД %.2f при J %.2f — работает у нулевой тяги", pe.id.c_str(),
-                                  pe.V, pe.eta, pe.J);
+                    if (pe.T > 0)
+                        std::snprintf(t, sizeof t, "Винт %s на %.0f м/с: КПД %.2f при J %.2f — работает у нулевой тяги", pe.id.c_str(),
+                                      pe.V, pe.eta, pe.J);
+                    else
+                        std::snprintf(t, sizeof t, "Винт %s на %.0f м/с: тяга %.2f Н при J %.2f — работает в авторотации (тормозит)",
+                                      pe.id.c_str(), pe.V, pe.T, pe.J);
                     pr.findings.push_back(makeFinding(DesignFinding::Severity::Warning, "cruise_propeller_efficiency_low",
                                                       "performance", t, "rotor:" + pe.id, pe.eta, 0.4, "",
                                                       "винт с большим шагом для крейсера, изменяемый шаг или выключение в крейсере"));

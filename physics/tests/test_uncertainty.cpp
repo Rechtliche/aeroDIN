@@ -125,6 +125,45 @@ void testLinearExact() {
     T::truth("расчётов 2N+1 + 1 (среднее смещённого x2) = 8", r.evaluations == 8);
 }
 
+void testNoiseStep() {
+    VT_SECTION("Шумная величина: автоматический шаг (≥ 60 σ шума), оценка погрешности производной (95 %), линейность");
+    // P = 100·x + шум ±3 (детерминированный, как невязка балансировки); истинная производная 100
+    auto noisy = [](const std::vector<double>& x) {
+        return UncertaintyOutputs{{"P", 100 * x[0] + 3 * std::sin(1.0e4 * x[0] + 0.3)}, {"L", 2 * x[0]}};
+    };
+    PropagationOptions po;
+    PropagationResult r0 = propagate(noisy, {normal("x", 1.0, 0.5)}, po);
+    T::near("без опции noise: шаг 0,5σ = 0,25", r0.q.at("P").halfStep[0], 0.25, 1e-15);
+    T::truth("без опции noise: оценки погрешности нет", std::isnan(r0.q.at("P").dQdxRelErr[0]));
+    po.noise["P"] = 3;
+    PropagationResult r = propagate(noisy, {normal("x", 1.0, 0.5)}, po);
+    const auto& q = r.q.at("P");
+    // ΔP на шаге 0,25 ≈ 50 < 180: шаг ×(180/|ΔP|)·1,1 ≈ 0,93 (предел 2σ = 1)
+    T::near("шаг увеличен до 0,25·(60·3/|ΔP|)·1,1", q.halfStep[0], 0.25 * 180 / std::abs(r0.q.at("P").deltaQ[0]) * 1.1, 1e-12);
+    T::truth("|ΔP| ≥ 60 шумов", std::abs(q.deltaQ[0]) >= 180);
+    // МНК по 5 точкам (0, ±H/2, ±H): σ наклона = σ_шум/(√2,5·H); 95 % — 2σ заданного шума или 3,18σ измеренного
+    T::truth("погрешность производной ≥ 2·3/(√2,5·H·|dP/dx|) (95 %, заданный шум)",
+             q.dQdxRelErr[0] >= 2 * 3 / (std::sqrt(2.5) * q.halfStep[0] * std::abs(q.dQdx[0])) * (1 - 1e-12));
+    T::truth("оценка ≤ 5 %", q.dQdxRelErr[0] <= 0.05);
+    T::near("dP/dx = 100 в пределах худшего случая шума 2·3/|ΔP|", q.dQdx[0], 100, 100 * 6 / std::abs(q.deltaQ[0]));
+    T::near("величина без шума (L) — шаг прежний", r.q.at("L").halfStep[0], 0.25, 1e-15);
+    T::near("dL/dx = 2", r.q.at("L").dQdx[0], 2, 1e-12);
+    T::truth("расчётов 3 + 4 (±H, ±H/2)", r.evaluations == 7);
+    T::truth("линейная величина: замечания о нелинейности нет", r.notes.empty());
+    // предел шага 2σ: при σ 0,1 нужен шаг ×20, а допустим 0,2 — погрешность остаётся > 5 % и видна в результате
+    PropagationResult rc = propagate(noisy, {normal("x", 1.0, 0.1)}, po);
+    T::near("шаг ограничен 2σ = 0,2", rc.q.at("P").halfStep[0], 0.2, 1e-15);
+    T::truth("погрешность > 5 % видна", rc.q.at("P").dQdxRelErr[0] > 0.05);
+    // нелинейность на шаге: P = 100·x³ в x = 0 (производная 0) → шаг 2σ; d(H) = 100·H², d(H/2) = 25·H²
+    auto cubic = [](const std::vector<double>& x) {
+        return UncertaintyOutputs{{"P", 100 * x[0] * x[0] * x[0] + 3 * std::sin(1.0e4 * x[0] + 0.3)}};
+    };
+    PropagationResult rn = propagate(cubic, {normal("x", 0.0, 0.5)}, po);
+    bool nonlin = false;
+    for (const auto& n : rn.notes) nonlin |= n.find("нелинейна") != std::string::npos;
+    T::truth("кубическая величина: замечание «нелинейна на шаге»", nonlin);
+}
+
 void testMonteCarlo() {
     VT_SECTION("Монте-Карло: сумма независимых нормальных и равномерный вход");
     const std::vector<double> a{1.0, -2.0, 0.5, 3.0};
@@ -446,6 +485,16 @@ void testTiltTriFull() {
         if (p != std::string::npos) sigK = std::stod(m.text.substr(p + std::string("σ множителя хорды ").size()));
     }
     T::rel("err:ct: σ(T_max)/T_max = err.ct/2 = 2 % (калибровка σ хорды по BEMT)", sdCt * sigK, 0.02, 0.15);
+    // err:cp через BemtOptions::bladeCdScale: σ(P_висения)/P = err.cp/2 = 1,6 % (тяга в висении задана весом)
+    double sigCd = 0;
+    for (const auto& m : r.messages) {
+        const auto p = m.text.find("σ множителя Cd ");
+        if (p != std::string::npos) sigCd = std::stod(m.text.substr(p + std::string("σ множителя Cd ").size()));
+    }
+    T::truth("err:cp учтена (bladeCdScale)", sigCd > 0);
+    const double sdCp = scalar(r, "d(power_hover_W)/d(err:cp)") * sigCd / scalar(r, "power_hover_W_nominal");
+    std::printf("   err:cp: σ множителя Cd %.4f, σ(P_висения)/P %.4f\n", sigCd, sdCp);
+    T::rel("err:cp: σ(P_висения)/P = err.cp/2 = 1,6 % (калибровка σ Cd по BEMT при той же тяге)", sdCp, 0.016, 0.15);
     PointResult t = run("trim", ac, [&] {
         FlightCondition f;
         for (const auto& ro : ac.rotors) f.rotors[ro.id].tiltDeg = ro.tiltMaxDeg;
@@ -494,19 +543,64 @@ void testTiltTriFull() {
         }
         const double kShaftAll = sumPkShaft / sumPshaft, kExpected = sumPkEl / sumP;
         T::rel("висение: Σ P_эл по отдельным винтам = P_эл trim (то же разложение)", sumP, scalar(t, "power_electric_W"), 0.02);
-        // Эластичность из uncertainty — отдельным прогоном только по массе с шагом step 2 (±0,6 кг): шум мощности
-        // балансировки ±3 Вт (kTrimPowerNoiseW) даёт в центральной разности δ = √2·3 Вт/(2·0,6 кг)·m/P = 0,022.
-        // В основном прогоне шаг 0,5σ = ±0,15 кг, там та же оценка шума даёт 0,09 — производная только печатается.
-        PointResult rm = run("uncertainty", ac, cruise(20, 2),
-                             {{"base", "vlm"}, {"inputs", "mass:0.3"}, {"methodErrors", "0"}, {"step", "2"},
-                              {"quantities", "power_hover_W"}});
-        const double elasM = scalar(rm, "d(power_hover_W)/d(mass)") * m0 / scalar(rm, "power_hover_W_nominal");
-        std::printf("   ожидаемо: dlnP_вал/dln m %.3f, dlnP_эл/dln m %.3f; uncertainty ±0,6 кг %.3f, ±0,15 кг %.3f\n",
-                    kShaftAll, kExpected, elasM, elas);
-        // допуск: шум 0,022 + 0,03 на допущение T_i ∝ m (trim перераспределяет тягу между винтами в пределах своей невязки)
-        const double tolNoise = std::sqrt(2.0) * 3.0 / (2 * 0.6) * m0 / scalar(rm, "power_hover_W_nominal");
-        T::near("dlnP_висения/dln m = 1.5 − dlnFM/dlnT + dln(P_эл/P_вал)/dlnT (BEMT + electric по винтам)", elasM, kExpected,
-                tolNoise + 0.03);
+        std::printf("   разложение: dlnP_вал/dln m %.3f, dlnP_эл/dln m %.3f\n", kShaftAll, kExpected);
+        // Прямая эластичность trim: 21 расчёт по массе ±0,4 кг, МНК y = a + b·dm + c·dm² — шум балансировки
+        // усредняется; остатки МНК дают сам шум (σ_шум) и стандартную ошибку наклона.
+        double S[5] = {0, 0, 0, 0, 0}, Y[3] = {0, 0, 0};
+        std::vector<std::pair<double, double>> pts;
+        for (int k = -10; k <= 10; ++k) {
+            const double dm = 0.04 * k;
+            Aircraft a2 = ac;
+            for (auto& m : a2.masses) m.mass *= (m0 + dm) / m0;
+            for (auto& m : a2.motors) m.mass *= (m0 + dm) / m0;
+            const double y = scalar(run("trim", a2, fh, {}), "power_electric_W");
+            pts.push_back({dm, y});
+            double p = 1;
+            for (int j = 0; j < 5; ++j) { S[j] += p; if (j < 3) Y[j] += p * y; p *= dm; }
+        }
+        // нормальные уравнения 3×3 (Крамер)
+        auto det3 = [](double a, double b, double c, double d, double e, double f, double g, double h, double i) {
+            return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+        };
+        const double D = det3(S[0], S[1], S[2], S[1], S[2], S[3], S[2], S[3], S[4]);
+        const double fa = det3(Y[0], S[1], S[2], Y[1], S[2], S[3], Y[2], S[3], S[4]) / D;
+        const double fb = det3(S[0], Y[0], S[2], S[1], Y[1], S[3], S[2], Y[2], S[4]) / D;
+        const double fc = det3(S[0], S[1], Y[0], S[1], S[2], Y[1], S[2], S[3], Y[2]) / D;
+        double rss = 0, rmax = 0;
+        for (const auto& [x, y] : pts) {
+            const double e = y - (fa + fb * x + fc * x * x);
+            rss += e * e;
+            rmax = std::max(rmax, std::abs(e));
+        }
+        const double sNoise = std::sqrt(rss / (static_cast<double>(pts.size()) - 3));
+        // стандартная ошибка наклона b: σ·√((XᵀX)⁻¹)₁₁, (XᵀX)⁻¹₁₁ = (S0·S4 − S2²)/D
+        const double seB = sNoise * std::sqrt((S[0] * S[4] - S[2] * S[2]) / D);
+        const double elasFit = fb * m0 / fa, seFit = seB * m0 / fa;
+        std::printf("   trim по массе (21 точка): шум σ %.2f Вт, max %.2f Вт; dlnP/dln m = %.3f ± %.3f\n", sNoise, rmax, elasFit, seFit);
+        T::truth("шум балансировки σ ≤ kTrimPowerNoiseW 3 Вт (константа uncertainty)", sNoise <= 3.0);
+        // разложение против прямой эластичности: 3σ МНК + 0,5 % (допущение T_i ∝ m и Σ P_эл по винтам −0,01 %)
+        T::near("dlnP/dln m: BEMT+electric по винтам = МНК по 21 trim (3σ наклона + 0,5 %)", kExpected, elasFit,
+                3 * seFit + 0.005 * elasFit);
+        // uncertainty, висение по умолчанию (hoverSlipstream=constant): trim без обдува поверхностей, гладко
+        // (шум 0,01 Вт), обдув — множитель f = P(обдув)/P(без) из номинала. Постоянный множитель теряет рост доли
+        // download с массой: ошибка эластичности k_f·(f − 1), k_f — эластичность доли по массе. По МНК с обдувом
+        // (1,440) и без него (1,421) k_f ≈ 1,5; допуск берёт k_f ≤ 2 плюс 95 % МНК.
+        const double re = scalar(r, "relerr(d(power_hover_W)/d(mass))"), fSlip = scalar(r, "hover_slipstream_ratio");
+        std::printf("   uncertainty (constant): dlnP/dln m %.3f, погрешность производной ±%.2f %%, f %.4f\n", elas, 100 * re, fSlip);
+        T::within("constant: download в висении 0…3 % мощности", fSlip, 1.0, 1.03);
+        T::within("constant: relerr = 2·(f − 1) + шум (0,01 Вт, ≤ 0,5 %)", re - 2 * (fSlip - 1), 0.0, 0.005);
+        T::near("dlnP/dln m: uncertainty (constant) = МНК по 21 trim с обдувом (relerr + 2σ МНК)", elas, elasFit,
+                re * elasFit + 2 * seFit);
+        // hoverSlipstream=full: обдув в каждом расчёте, шаг растёт автоматически (≥ 60 σ шума 3 Вт)
+        PointResult rf = run("uncertainty", ac, cruise(20, 2),
+                             {{"base", "vlm"}, {"inputs", "mass:0.3"}, {"methodErrors", "0"}, {"hoverSlipstream", "full"}});
+        const double elasF = scalar(rf, "d(power_hover_W)/d(mass)") * m0 / scalar(rf, "power_hover_W_nominal");
+        const double reF = scalar(rf, "relerr(d(power_hover_W)/d(mass))");
+        std::printf("   uncertainty (full): dlnP/dln m %.3f, погрешность производной ±%.1f %%\n", elasF, 100 * reF);
+        T::truth("full: шаг увеличен, погрешность производной ≤ 5 %", reF <= 0.05);
+        // допуск 95 %: relerr (95 %) и 2σ МНК
+        T::near("dlnP/dln m: uncertainty (full) = МНК по 21 trim (95 %: relerr и 2σ МНК)", elasF, elasFit,
+                std::hypot(reF * elasFit, 2 * seFit));
         T::within("dlnP_вал/dln m < 1.5: FM растёт с нагрузкой", kShaftAll, 1.0, 1.5);
     }
 }
@@ -516,6 +610,7 @@ void testTiltTriFull() {
 int main() {
     try {
         testLinearExact();
+        testNoiseStep();
         testMonteCarlo();
         testPaths();
         testPolarScaling();

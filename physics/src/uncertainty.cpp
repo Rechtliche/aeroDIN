@@ -25,6 +25,14 @@ namespace vtol::physics {
 
 namespace {
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+std::string fmt(double v) {
+    std::ostringstream os;
+    os.precision(4);
+    os << v;
+    return os.str();
+}
 constexpr double kZ95 = 1.6448536269514722;  // квантиль 0.95 нормального распределения
 }  // namespace
 
@@ -135,12 +143,59 @@ PropagationResult propagate(const UncertaintyModel& model, const std::vector<Unc
             }
     int failed = 0;
     std::string err;
-    const auto ys = evaluateAll(model, xs, opt, failed, 0.0, mc ? 0.2 : 1.0, err);
+    auto ys = evaluateAll(model, xs, opt, failed, 0.0, mc ? 0.2 : 1.0, err);
     res.evaluations += static_cast<int>(xs.size());
     if (failed > 0 && ys[0].empty()) {
         res.failedEvaluations = failed;
         res.notes.push_back("номинальный расчёт не выполнен" + (err.empty() ? std::string() : ": " + err));
         return res;
+    }
+    // Шумные величины: шаг по входу увеличивается, пока разность не станет ≥ minDeltaOverNoise шумов.
+    // Для каждого такого входа — расчёты в x0 ± H и x0 ± H/2 (проверка линейности).
+    struct Wide { double H = 0; std::size_t idx = 0; };  // idx: xs[idx]=+H, +1=−H, +2=+H/2, +3=−H/2
+    std::vector<Wide> wide(n);
+    if (wantD && !opt.noise.empty() && !ys[0].empty()) {
+        std::vector<std::vector<double>> xw;
+        // вклад входа в σ величины по первой разности: |ΔQ|·σ/(2h); вход, у которого даже с поправкой на шум
+        // (|ΔQ| + 2·шум)·σ/(2h) < 0,1 наибольшего вклада (доля дисперсии < 1 %), шаг не увеличивает
+        std::map<std::string, double> maxPart;
+        for (const auto& [k, nz] : opt.noise)
+            for (std::size_t i = 0; i < n; ++i) {
+                const double yp = valueOf(ys[1 + 2 * i], k), ym = valueOf(ys[2 + 2 * i], k);
+                if (std::isfinite(yp) && std::isfinite(ym))
+                    maxPart[k] = std::max(maxPart[k], std::abs(yp - ym) * inputs[i].distSd() / (2 * inputs[i].halfStep()));
+            }
+        for (std::size_t i = 0; i < n; ++i) {
+            const double h = inputs[i].halfStep();
+            double factor = 1;
+            for (const auto& [k, nz] : opt.noise) {
+                if (!(nz > 0)) continue;
+                const double yp = valueOf(ys[1 + 2 * i], k), ym = valueOf(ys[2 + 2 * i], k);
+                if (!std::isfinite(yp) || !std::isfinite(ym)) continue;
+                const double d = std::abs(yp - ym);
+                if ((d + 2 * nz) * inputs[i].distSd() / (2 * h) < 0.1 * maxPart[k]) continue;
+                factor = std::max(factor, d > 0 ? opt.minDeltaOverNoise * nz / d : 1e9);
+            }
+            if (factor <= 1) continue;
+            double H = h * factor * 1.1;  // запас 10 % на кривизну и сам шум
+            const double sd = inputs[i].distSd();
+            if (sd > 0) H = std::min(H, std::max(h, opt.maxStepSd * sd));
+            if (!(H > h)) continue;
+            wide[i].H = H;
+            wide[i].idx = xs.size() + xw.size();
+            for (double s : {H, -H, 0.5 * H, -0.5 * H}) {
+                auto x = x0;
+                x[i] += s;
+                xw.push_back(x);
+            }
+        }
+        if (!xw.empty()) {
+            int fw = 0;
+            auto yw = evaluateAll(model, xw, opt, fw, mc ? 0.2 : 1.0, mc ? 0.2 : 1.0, err);
+            failed += fw;
+            res.evaluations += static_cast<int>(xw.size());
+            ys.insert(ys.end(), std::make_move_iterator(yw.begin()), std::make_move_iterator(yw.end()));
+        }
     }
     for (const auto& [k, v] : ys[0]) {
         if (!std::isfinite(v)) continue;
@@ -149,9 +204,14 @@ PropagationResult propagate(const UncertaintyModel& model, const std::vector<Unc
         s.dQdx.assign(n, kNaN);
         s.deltaQ.assign(n, kNaN);
         s.varShare.assign(n, 0);
+        s.halfStep.assign(n, kNaN);
+        s.dQdxRelErr.assign(n, kNaN);
+        const auto nzIt = opt.noise.find(k);
+        const double nz = nzIt != opt.noise.end() && nzIt->second > 0 ? nzIt->second : 0.0;
         if (wantD)
             for (std::size_t i = 0; i < n; ++i) {
                 const double yp = valueOf(ys[1 + 2 * i], k), ym = valueOf(ys[2 + 2 * i], k), h = inputs[i].halfStep();
+                s.halfStep[i] = h;
                 if (std::isfinite(yp) && std::isfinite(ym)) {
                     s.dQdx[i] = (yp - ym) / (2 * h);
                     s.deltaQ[i] = yp - ym;
@@ -159,6 +219,47 @@ PropagationResult propagate(const UncertaintyModel& model, const std::vector<Unc
                     s.dQdx[i] = std::isfinite(yp) ? (yp - v) / h : (v - ym) / h;
                     res.notes.push_back(k + " по " + inputs[i].name + ": односторонняя разность (вторая сторона не посчиталась)");
                 }
+                bool errDone = false;
+                if (nz > 0 && wide[i].H > 0) {
+                    const double H = wide[i].H;
+                    const double a = valueOf(ys[wide[i].idx], k), b = valueOf(ys[wide[i].idx + 1], k);
+                    const double c = valueOf(ys[wide[i].idx + 2], k), d = valueOf(ys[wide[i].idx + 3], k);
+                    if (std::isfinite(a) && std::isfinite(b)) {
+                        s.dQdx[i] = (a - b) / (2 * H);
+                        s.deltaQ[i] = a - b;
+                        s.halfStep[i] = H;
+                        if (std::isfinite(c) && std::isfinite(d)) {
+                            // МНК-прямая по 5 точкам (0, ±H/2, ±H): наклон (квадратичный член на него не влияет —
+                            // точки симметричны), шум — по остаткам (3 степени свободы), а не только заданная константа
+                            const double sx2 = 2.5 * H * H;
+                            const double ym = (v + a + b + c + d) / 5;
+                            const double slope = (H * (a - b) + 0.5 * H * (c - d)) / sx2;
+                            double rss = 0;
+                            for (const auto& [xx, yy] : {std::pair{0.0, v}, {H, a}, {-H, b}, {0.5 * H, c}, {-0.5 * H, d}})
+                                rss += std::pow(yy - ym - slope * xx, 2);
+                            const double sRes = std::sqrt(rss / 3);
+                            s.dQdx[i] = slope;
+                            s.deltaQ[i] = 2 * H * slope;
+                            // 95 %: заданный шум — 2σ; измеренный по 3 степеням свободы — t(0,975; 3) = 3,18
+                            const double e95 = std::max(2 * nz, 3.18 * sRes) / std::sqrt(sx2);
+                            s.dQdxRelErr[i] = std::abs(slope) > 0 ? e95 / std::abs(slope) : kInf;
+                            errDone = true;
+                            if (sRes > 2 * nz)
+                                res.notes.push_back(k + " по " + inputs[i].name + ": разброс расчётов на шаге ±" + fmt(H) +
+                                                    " (σ ≈ " + fmt(sRes) + ") больше заданного шума " + fmt(nz) +
+                                                    " — погрешность производной оценена по нему");
+                            // линейность: d(H) против d(H/2) (кубический член или скачок решения), допуск 3σ
+                            // заданного шума + 5 % (остатки МНК сами содержат кубический член, поэтому не по ним)
+                            const double dH = (a - b) / (2 * H), dH2 = (c - d) / H;
+                            const double sig = std::sqrt(5.0) * std::sqrt(2.0) * nz / (2 * H);
+                            if (std::abs(dH - dH2) > 3 * sig + 0.05 * std::abs(dH))
+                                res.notes.push_back(k + " по " + inputs[i].name + ": производная при шаге ±" + fmt(H) +
+                                                    " и вдвое меньшем различается больше шума — величина нелинейна на шаге");
+                        }
+                    }
+                }
+                if (!errDone && nz > 0 && std::isfinite(s.deltaQ[i]))
+                    s.dQdxRelErr[i] = std::abs(s.deltaQ[i]) > 0 ? 2 * std::sqrt(2.0) * nz / std::abs(s.deltaQ[i]) : kInf;
             }
         // линейная оценка (и доли дисперсии — для Монте-Карло тоже)
         double mean = v, var = 0;
@@ -464,8 +565,11 @@ void scalePolarRows(std::vector<std::array<double, 4>>& rows, double kClMax, dou
 // Решатель
 namespace {
 
-const char* kVersion = "0.1.1";
-constexpr double kTrimPowerNoiseW = 3.0;  // шум мощности балансировки tilt-tri в висении (тред физики, 2026-12-15)
+const char* kVersion = "0.1.4";
+// σ шума мощности балансировки: с обдувом поверхностей полосы за срывом в струе дают σ 1,9–2,6 Вт, max 5 Вт
+// (замер МНК по 21 trim, тред физики и test_uncertainty, 2026-12-16); без обдува σ 0,001 Вт
+constexpr double kTrimPowerNoiseW = 3.0;
+constexpr double kNoSlipPowerNoiseW = 0.01;
 
 class LocalRegistry final : public SolverRegistry {
 public:
@@ -518,7 +622,7 @@ double scalarOr(const PointResult& pr, const std::string& k) {
 
 // ключи опций самого решателя uncertainty (не передаются базовому)
 bool ownKey(const std::string& k) {
-    static const char* own[] = {"base", "inputs", "method", "samples", "seed", "threads", "methodErrors", "hover", "step", "quantities"};
+    static const char* own[] = {"base", "inputs", "method", "samples", "seed", "threads", "methodErrors", "hover", "hoverSlipstream", "step", "noiseRatio", "quantities"};
     for (const char* o : own)
         if (k == o) return true;
     return k.rfind("err.", 0) == 0;
@@ -539,15 +643,8 @@ std::vector<std::string> splitList(const std::string& s) {
     return v;
 }
 
-std::string fmt(double v) {
-    std::ostringstream os;
-    os.precision(4);
-    os << v;
-    return os.str();
-}
-
 // Что меняет вход
-enum class Kind { Path, Mass, CgX, DragArea, Airspeed, Alpha, ErrClMax, ErrCd, ErrBody, ErrCt, ErrClb };
+enum class Kind { Path, Mass, CgX, DragArea, Airspeed, Alpha, ErrClMax, ErrCd, ErrBody, ErrCt, ErrCp, ErrClb };
 
 struct InputDef {
     Kind kind = Kind::Path;
@@ -566,6 +663,9 @@ struct Context {
     std::map<std::string, std::vector<MeasuredPolar>> polars;
     std::map<std::string, double> bodyDelta;  // Q(тела 100 %) − Q(без тел) в номинале
     bool useBodyDelta = false;
+    // висение: trim без обдува поверхностей (гладко), обдув — постоянный множитель из номинала
+    bool hoverNoSlip = false;
+    double hoverSlipRatio = 1;    // P_эл(обдув) / P_эл(без обдува) в номинале: download ∝ тяге, доля постоянна
 };
 
 bool hasMasses(const Aircraft& ac) { return !ac.masses.empty(); }
@@ -656,9 +756,11 @@ UncertaintyOutputs quantities(const Context& c, const Aircraft& ac, const Flight
     }
     if (c.hover && !ac.rotors.empty()) {
         FlightCondition fh = hoverCondition(ac, fc);
-        PointResult t = runSolver("trim", ac, fh, o);
+        auto oh = o;
+        if (c.hoverNoSlip) oh["slipstream"] = "0";
+        PointResult t = runSolver("trim", ac, fh, oh);
         if (scalarOr(t, "trim_converged") == 1 && scalarOr(t, "trim_feasible") == 1) {
-            put("power_hover_W", scalarOr(t, "power_electric_W"));
+            put("power_hover_W", scalarOr(t, "power_electric_W") * (c.hoverNoSlip ? c.hoverSlipRatio : 1.0));
             PointResult b = runSolver("bemt", ac, t.condition, o);
             put("hover_T_over_W_max", scalarOr(b, "hover_T_over_W_max"));
         }
@@ -670,7 +772,7 @@ UncertaintyOutputs evalModel(const Context& c, const std::vector<double>& x) {
     Aircraft ac = c.ac;
     FlightCondition fc = c.fc;
     auto o = c.fwd;
-    double kCl = 1, kCd = 1, kBody = 1, kCt = 1, kClb = 1;
+    double kCl = 1, kCd = 1, kBody = 1, kCt = 1, kCp = 1, kClb = 1;
     for (std::size_t i = 0; i < c.defs.size(); ++i) {
         const double v = x[i];
         switch (c.defs[i].kind) {
@@ -694,6 +796,7 @@ UncertaintyOutputs evalModel(const Context& c, const std::vector<double>& x) {
             case Kind::ErrCd: kCd = v; break;
             case Kind::ErrBody: kBody = v; break;
             case Kind::ErrCt: kCt = v; break;
+            case Kind::ErrCp: kCp = v; break;
             case Kind::ErrClb: kClb = v; break;
         }
     }
@@ -710,6 +813,12 @@ UncertaintyOutputs evalModel(const Context& c, const std::vector<double>& x) {
         os.precision(17);
         os << kCt * optNum(c.fwd, "bladeChordScale", 1.0);
         o["bladeChordScale"] = os.str();
+    }
+    if (kCp != 1) {
+        std::ostringstream os;
+        os.precision(17);
+        os << kCp * optNum(c.fwd, "bladeCdScale", 1.0);
+        o["bladeCdScale"] = os.str();
     }
     UncertaintyOutputs y = quantities(c, ac, fc, o);
     if (c.useBodyDelta)
@@ -744,9 +853,21 @@ public:
                 makeOption("err.bodyHi", "Тела: доля тонкого тела до", "1.00", ""),
                 makeOption("err.ct", "CT лопасти, ±доля (2σ)", "0.20",
                            "явные станции лопасти; сверка BEMT (test_bemt, Beaver/DJI 9443): висение +5 %, слабая нагрузка +20…35 %"),
+                makeOption("err.cp", "Мощность винта в висении при той же тяге, ±доля (2σ)", "0.032",
+                           "через bladeCdScale (Cd лопасти, σ — по доле профильной мощности в висении, взвешенно по роторам); "
+                           "нижняя оценка — невязка подгонки на стенде Hobbywing V6215 по моменту −3,2…+1,2 %, перенос на "
+                           "другие винты не установлен. В крейсере доля профильной мощности больше — разброс мощности "
+                           "крейсера от того же множителя больше err.cp"),
                 makeOption("err.clb", "Clβ, ±доля (2σ)", "0.15", "сверка с AVL"),
                 makeOption("hover", "Висение", "auto", "auto — если есть роторы: мощность висения и запас тяги"),
+                makeOption("hoverSlipstream", "Обдув в висении", "constant",
+                           "constant — trim без обдува поверхностей (гладко, шум 0,01 Вт), обдув (download оперения) — "
+                           "постоянный множитель P(обдув)/P(без) из номинала; full — с обдувом в каждом расчёте (полосы за срывом в струе "
+                           "дают шум ≈3 Вт, производные грубее)"),
                 makeOption("step", "Шаг разности, доля σ", "0.5", ""),
+                makeOption("noiseRatio", "Разность мощности ≥ шумов trim", "60",
+                           "для мощностей шаг по входу растёт (до 2σ), пока разность не станет ≥ стольких σ шума балансировки "
+                           "(3 Вт); погрешность производной (95 %) 2√2/noiseRatio, при 60 — 4,7 %; линейность сверяется с половинным шагом"),
                 makeOption("threads", "Потоков", "0", "0 — по числу ядер (до 8)"),
                 makeOption("check.static_margin_p05_min", "Порог запаса при p05", "0", "доля САХ")});
         return i;
@@ -813,7 +934,7 @@ public:
             const bool viscous = optNum(o, "viscous", 1) != 0;
             const bool aero = fc.airspeed > 0.5 && !acIn.surfaces.empty();
             bool bodiesOn = optNum(o, "bodies", 1) != 0 && !acIn.bodies.empty() && aero;
-            bool ctOn = false;
+            bool ctOn = false, cpOn = false;
             if (methods) {
                 if (viscous && !acIn.surfaces.empty()) {
                     UncertainInput u;
@@ -875,6 +996,41 @@ public:
                     pr.messages.push_back(makeMessage(Message::Level::Info,
                         "CT лопасти: bladeChordScale; dlnCT/dln(хорда) = " + fmt(g) + ", σ множителя хорды " + fmt(u.sd)));
                 }
+                if (rotorsUsed && optNum(o, "err.cp", 0.032) > 0) {
+                    // множитель Cd лопасти BemtOptions::bladeCdScale (один на все роторы); σ множителя — та, при которой
+                    // σ(P при той же тяге) = err.cp/2: g = Σ g_i·P_i / Σ P_i, g_i = dlnP_i/dln(Cd) по BEMT в висении
+                    // при постоянной тяге (доля профильной мощности), P_i — мощность ротора в той же точке
+                    double sumGP = 0, sumP = 0;
+                    for (const auto& r : acIn.rotors) {
+                        if (r.diameter <= 0) continue;
+                        BemtOptions bo;
+                        bo.rho = fc.atm.rho; bo.mu = fc.atm.mu; bo.a = fc.atm.a;
+                        BemtOptions b2 = bo;
+                        b2.bladeCdScale = 1.05;
+                        const double wMax = rotorOmegaMax(acIn, r, fc.atm.a);
+                        const BladeGeom bg1 = makeBlade(r, bo), bg2 = makeBlade(r, b2);
+                        const BemtResult s1 = solveBemt(bg1, 0.6 * wMax, DiskInflow{}, r.spin, bo);
+                        const double w2 = omegaForThrust(bg2, s1.T, DiskInflow{}, r.spin, b2, 2 * wMax);
+                        if (s1.T > 0 && s1.P > 0 && w2 > 0) {
+                            const BemtResult s2 = solveBemt(bg2, w2, DiskInflow{}, r.spin, b2);
+                            // поправка на невязку тяги бисекции: P ∝ T^1.5
+                            const double p2 = s2.P * std::pow(s1.T / s2.T, 1.5);
+                            if (p2 > s1.P) { sumGP += s1.P * std::log(p2 / s1.P) / std::log(1.05); sumP += s1.P; }
+                        }
+                    }
+                    const double g = sumP > 0 ? sumGP / sumP : 0;
+                    if (g > 0.02) {
+                        UncertainInput u;
+                        u.name = "err:cp";
+                        u.nominal = u.mean = 1;
+                        u.sd = optNum(o, "err.cp", 0.032) / 2 / g;
+                        addIn({Kind::ErrCp, ""}, u);
+                        cpOn = true;
+                        pr.messages.push_back(makeMessage(Message::Level::Info,
+                            "мощность винта: bladeCdScale; dlnP/dln(Cd) при той же тяге = " + fmt(g) + ", σ множителя Cd " +
+                                fmt(u.sd)));
+                    }
+                }
                 if (aero) {
                     UncertainInput u;
                     u.name = "err:clb";
@@ -901,6 +1057,31 @@ public:
                 c.useBodyDelta = true;
             }
 
+            // висение: обдув — постоянным множителем (полосы в струе за срывом шумят ±2–5 Вт, решение неединственно)
+            const std::string hs = optStr(o, "hoverSlipstream", "constant");
+            if (hs != "constant" && hs != "full") throw std::runtime_error("hoverSlipstream: constant или full");
+            if (c.hover && !acIn.rotors.empty() && hs == "constant" && optNum(c.fwd, "slipstream", 1) != 0) {
+                Context c1 = c;
+                std::vector<double> x0;
+                for (const auto& u : ins) x0.push_back(u.nominal);
+                c1.useBodyDelta = false;
+                const UncertaintyOutputs ySlip = evalModel(c1, x0);
+                c1.hoverNoSlip = true;
+                c1.hoverSlipRatio = 1;
+                const UncertaintyOutputs yNo = evalModel(c1, x0);
+                auto a = ySlip.find("power_hover_W"), b = yNo.find("power_hover_W");
+                if (a != ySlip.end() && b != yNo.end() && b->second > 0) {
+                    c.hoverNoSlip = true;
+                    c.hoverSlipRatio = a->second / b->second;
+                    pr.scalars["hover_slipstream_ratio"] = c.hoverSlipRatio;
+                    pr.messages.push_back(makeMessage(Message::Level::Info,
+                        "висение: производные — trim без обдува поверхностей (slipstream=0, шум " + fmt(kNoSlipPowerNoiseW) +
+                            " Вт); обдув (download оперения ∝ тяге) — множитель " + fmt(c.hoverSlipRatio) + " (" +
+                            fmt(100 * (c.hoverSlipRatio - 1)) + " %) из номинала; рост доли download по входу в производные не входит — граница 2·(f − 1) включена в "
+                            "relerr (tilt-tri по массе: −1,3 % к dlnP/dln m против МНК с обдувом); hoverSlipstream=full — с обдувом"));
+                }
+            }
+
             PropagationOptions po;
             po.method = optStr(o, "method", "linear");
             po.samples = static_cast<int>(optNum(o, "samples", 200));
@@ -908,8 +1089,18 @@ public:
             po.threads = static_cast<int>(optNum(o, "threads", 0));
             po.cancelled = [&sink] { return sink.isCancelled(); };
             po.progress = [&sink](double f) { sink.report(0.05 + 0.95 * f, "uncertainty"); };
+            // шум балансировки: шаг по входу для мощностей подбирается автоматически (≥ 60 шумов в разности)
+            po.noise["power_cruise_W"] = kTrimPowerNoiseW;
+            po.noise["power_hover_W"] = c.hoverNoSlip ? kNoSlipPowerNoiseW : kTrimPowerNoiseW;
+            po.minDeltaOverNoise = optNum(o, "noiseRatio", 60);
             const Context& cc = c;
             PropagationResult r = propagate([&cc](const std::vector<double>& x) { return evalModel(cc, x); }, ins, po);
+            // constant: постоянный множитель обдува теряет рост доли download по входу — граница k_f·(f − 1), k_f ≤ 2
+            // (tilt-tri по массе k_f ≈ 1,5: МНК с обдувом 1,440 против 1,421 без); добавляется к погрешности производной
+            if (c.hoverNoSlip)
+                if (auto it = r.q.find("power_hover_W"); it != r.q.end())
+                    for (double& e : it->second.dQdxRelErr)
+                        if (std::isfinite(e)) e += 2 * std::abs(c.hoverSlipRatio - 1);
             if (sink.isCancelled()) { pr.status = Status::Cancelled; return pr; }
             if (r.q.empty()) throw std::runtime_error("номинальный расчёт не дал величин");
 
@@ -922,6 +1113,7 @@ public:
                 for (std::size_t i = 0; i < ins.size(); ++i) {
                     if (std::isfinite(s.dQdx[i])) pr.scalars["d(" + k + ")/d(" + ins[i].name + ")"] = s.dQdx[i];
                     if (s.varShare[i] > 0) pr.scalars["share(" + k + "," + ins[i].name + ")"] = s.varShare[i];
+                    if (std::isfinite(s.dQdxRelErr[i])) pr.scalars["relerr(d(" + k + ")/d(" + ins[i].name + "))"] = s.dQdxRelErr[i];
                 }
             }
             pr.scalars["uncertainty_evaluations"] = r.evaluations;
@@ -947,19 +1139,25 @@ public:
                     "(20000), если есть равномерные входы, иначе нормальные квантили"));
             if (r.q.count("power_hover_W") || r.q.count("power_cruise_W"))
                 pr.messages.push_back(makeMessage(Message::Level::Warning,
-                    "uncertainty: разброс мощности занижен — нет погрешности винта по мощности (err:cp ждёт опцию bladeCdScale). "
-                    "Нижняя оценка: невязка стенда Hobbywing V6215 по моменту −3.2…+1.2 %; перенос на другие винты не установлен"));
-            // шум балансировки (trim) ±1–3 Вт: разность меньше 10 шумов — производная ненадёжна
+                    cpOn ? std::string("uncertainty: err:cp — нижняя оценка погрешности винта по мощности (невязка стенда Hobbywing "
+                                       "V6215 по моменту −3,2…+1,2 %); перенос на другие винты не установлен — разброс мощности "
+                                       "может быть занижен")
+                         : std::string("uncertainty: разброс мощности занижен — погрешность винта по мощности (err:cp) не учтена")));
+            // шум балансировки (trim): оценка погрешности производной √2·шум/|ΔQ| при выбранном шаге
             for (const char* q : {"power_hover_W", "power_cruise_W"}) {
                 auto it = r.q.find(q);
                 if (it == r.q.end()) continue;
                 for (std::size_t i = 0; i < ins.size(); ++i) {
-                    const double d = it->second.deltaQ[i];
-                    if (std::isfinite(d) && std::abs(d) < 10 * kTrimPowerNoiseW && it->second.varShare[i] > 0.01)
+                    const double e = it->second.dQdxRelErr[i];
+                    if (std::isfinite(e) ? e > 3.0 / po.minDeltaOverNoise && it->second.varShare[i] > 0.01 : false)
                         pr.messages.push_back(makeMessage(Message::Level::Warning,
-                            std::string("uncertainty: ") + q + " по " + ins[i].name + ": разность " + fmt(d) +
-                                " Вт меньше 10 шумов балансировки (≈" + fmt(kTrimPowerNoiseW) +
-                                " Вт), производная ненадёжна — увеличить σ или step"));
+                            std::string("uncertainty: ") + q + " по " + ins[i].name + ": погрешность производной от шума балансировки (≈" +
+                                fmt(po.noise[q]) + " Вт) ±" + fmt(100 * e) + " % (95 %) при шаге ±" + fmt(it->second.halfStep[i]) +
+                                " (предел шага " + fmt(po.maxStepSd) + "σ) — увеличить σ входа или уточнить trim"));
+                    else if (std::isfinite(e) && e <= 3.0 / po.minDeltaOverNoise && it->second.halfStep[i] > ins[i].halfStep() * 1.0000001)
+                        pr.messages.push_back(makeMessage(Message::Level::Info,
+                            std::string("uncertainty: ") + q + " по " + ins[i].name + ": шаг увеличен до ±" + fmt(it->second.halfStep[i]) +
+                                " из-за шума балансировки, погрешность производной ±" + fmt(100 * e) + " % (95 %)"));
                 }
             }
             if (r.failedEvaluations > 0)

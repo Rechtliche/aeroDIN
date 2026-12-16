@@ -293,6 +293,19 @@ TEST(project_real_tilt_tri) {
     fs::remove(copy);
 }
 
+TEST(rotor_inertia_units_v07) {
+    // В файле в мм момент инерции — в кг·мм² (как inertiaOwn и как его даёт Inventor)
+    fs::path p = tmp() / "rotor_mm.vtol.json";
+    std::ofstream(p, std::ios::binary) << R"({"format":"vtol-project","formatVersion":"0.2","units":{"length":"mm"},
+      "aircraft":{"name":"t","refArea":950000,"refChord":322,"refSpan":3000,"refPoint":[0,0,0],
+        "rotors":[{"id":"r","hub":[100,0,0],"diameter":560,"inertiaKgM2":1600}]}})";
+    auto d = loadProjectDocument(p.string());
+    CHECK_NEAR(d.project.aircraft.rotors[0].inertiaKgM2, 1.6e-3, 1e-15);
+    saveProjectDocument(d.project, p.string(), d.doc);
+    Json s = Json::loadFile(p.string());
+    CHECK_NEAR(s.at("aircraft").at("rotors")[0].at("inertiaKgM2").asNumber(), 1.6e-3, 1e-15);
+}
+
 TEST(project_units_bom_errors_v01) {
     fs::path p = tmp() / "mm.vtol.json";
     std::ofstream(p, std::ios::binary) << "\xEF\xBB\xBF" << R"({"format":"vtol-project","formatVersion":"0.1","units":{"length":"mm"},
@@ -340,6 +353,7 @@ TEST(project_v03_fields_roundtrip) {
     p.aircraft.rotors[2].coaxialWith = "p3";
     p.aircraft.rotors[0].mountedOn = p.aircraft.surfaces[0].id;  // v0.6
     p.aircraft.rotors[0].mountedSide = -1;
+    p.aircraft.rotors[1].inertiaKgM2 = 1.6e-3;  // v0.7
     p.aircraft.bodies[0].shape = SectionShape::SuperEllipse;
     p.aircraft.bodies[0].superEllipseExponent = 3.5;
     p.aircraft.masses[0].inertiaOwn = Mat3{{{1e-4, 0, 0}, {0, 2e-4, 0}, {0, 0, 3e-4}}};
@@ -361,6 +375,8 @@ TEST(project_v03_fields_roundtrip) {
     CHECK(d.project.aircraft.rotors[0].role == RotorRole::LiftAndCruise);
     CHECK(d.project.aircraft.rotors[0].mountedOn == p.aircraft.surfaces[0].id);
     CHECK(d.project.aircraft.rotors[0].mountedSide == -1);
+    CHECK_NEAR(d.project.aircraft.rotors[1].inertiaKgM2, 1.6e-3, 0);
+    CHECK_NEAR(d.project.aircraft.rotors[0].inertiaKgM2, 0, 0);  // не задан — 0 и не пишется
     CHECK(d.project.aircraft.bodies[0].shape == SectionShape::SuperEllipse);
     CHECK_NEAR(d.project.cases[0].base.rotors.at("p1").collectiveDeg, 2.5, 0);
     CHECK(!d.project.cases[0].base.rotors.at("p1").enabled);
@@ -1195,6 +1211,7 @@ TEST(validate_messages) {
     a.rotors[2].coaxialWith = "нет";
     a.rotors[0].mountedOn = "нет-крыла";
     a.rotors[1].mountedSide = 2;
+    a.rotors[2].inertiaKgM2 = -1e-3;
     a.rotors[3].ducted = true;                    // без ductChord
     a.bodies[0].tiltWithRotor = "нет";
     a.masses[1].attachedTo = "surface:нет";
@@ -1205,6 +1222,7 @@ TEST(validate_messages) {
     CHECK(has("coaxialWith"));
     CHECK(has("mountedOn"));
     CHECK(has("mountedSide"));
+    CHECK(has("inertiaKgM2"));
     CHECK(has("ductChord"));
     CHECK(has("tiltWithRotor"));
     CHECK(has("нет такой поверхности"));
