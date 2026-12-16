@@ -119,6 +119,9 @@ BemtResult solveBemt(const BladeGeom& b, double omega, const DiskInflow& in, int
     }
     const int nPsi = in.Vp > 1e-3 ? std::max(4, o.nPsi) : 1;
     auto& db = PolarDB::instance();
+    std::vector<PolarDB::Lookup> polar;
+    polar.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) polar.emplace_back(b.airfoil[i]);
     std::vector<double> vi(n, 0.0), vt(n, 0.0), dT(n), dFt(n), dMx(n), dMy(n), dH(n), dY(n), phi(n), alf(n), Re(n);
     const double A = kPi * b.R * b.R;
     // начальная оценка средней индуктивной скорости для перекоса
@@ -141,7 +144,7 @@ BemtResult solveBemt(const BladeGeom& b, double omega, const DiskInflow& in, int
                     const double al = b.beta[i] - ph;
                     const double re = o.rho * W * c / o.mu;
                     double cl, cd, cm;
-                    db.eval(b.airfoil[i], re, W / o.a, al, cl, cd, cm);
+                    db.eval(polar[i], re, W / o.a, al, cl, cd, cm);
                     cd *= b.cdScale;
                     const double q = 0.5 * o.rho * W2;
                     const double cn = cl * std::cos(ph) - cd * std::sin(ph);
