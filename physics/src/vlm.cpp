@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <mutex>
 #include <sstream>
 
@@ -107,6 +108,46 @@ Vec3 OnsetField::at(const Vec3& p) const {
 // --------------------------------------------------------------------------------------------
 
 namespace {
+// Точка P на четырёхугольной панели (углы corners по кругу) с допуском tol: расстояние до плоскости и
+// попадание в один из двух треугольников с запасом tol по краям.
+bool pointOnPanel(const VlmPanel& p, const Vec3& P, double tol) {
+    auto inTri = [&](const Vec3& a, const Vec3& b, const Vec3& c) {
+        const Vec3 n = (b - a).cross(c - a);
+        const double A2 = n.norm();
+        if (A2 < 1e-30) return false;
+        const Vec3 u = n * (1.0 / A2);
+        if (std::abs((P - a).dot(u)) > tol) return false;
+        // расстояние со знаком до каждого ребра в плоскости треугольника
+        for (const auto& [e0, e1] : {std::pair{a, b}, std::pair{b, c}, std::pair{c, a}}) {
+            const Vec3 e = e1 - e0;
+            const double L = e.norm();
+            if (L < 1e-30) return false;
+            if (u.cross(e).dot(P - e0) / L < -tol) return false;
+        }
+        return true;
+    };
+    return inTri(p.corners[0], p.corners[1], p.corners[2]) || inTri(p.corners[0], p.corners[2], p.corners[3]);
+}
+
+// Корень зеркальной поверхности на плоскости симметрии, а на корневой хорде стоит другая поверхность
+// (киль на ГО): у корня тогда не плоскость симметрии, а стык — разбиение по размаху сгущается и к корню.
+bool rootJunction(const Aircraft& ac, std::size_t si) {
+    const LiftingSurface& S = ac.surfaces[si];
+    if (!S.mirrorY || S.sections.empty()) return false;
+    const WingSection& r = S.sections.front();
+    const double tol = 1e-3 * r.chord;
+    const double x0 = r.leadingEdge.x, x1 = r.leadingEdge.x + r.chord, z = r.leadingEdge.z;
+    for (std::size_t k = 0; k < ac.surfaces.size(); ++k) {
+        if (k == si) continue;
+        for (const WingSection* t : {&ac.surfaces[k].sections.front(), &ac.surfaces[k].sections.back()}) {
+            if (ac.surfaces[k].sections.empty()) break;
+            const Vec3& le = t->leadingEdge;
+            if (std::abs(le.y) > tol || std::abs(le.z - z) > tol) continue;
+            if (le.x < x1 - tol && le.x + t->chord > x0 + tol) return true;  // хорды перекрываются
+        }
+    }
+    return false;
+}
 // Разрезы параметра t ∈ [0, 1] (возрастают, без 0 и 1) → число панелей на участке: пропорционально длине по t,
 // не меньше одной; каждая следующая — участку с наибольшим недобором. Разрезов больше, чем панелей, — без них.
 std::vector<int> splitCounts(std::vector<double>& t, int n) {
@@ -203,7 +244,7 @@ VlmModel::VlmModel(const Aircraft& ac, const VlmOptions& opt)
         // разбиение по размаху: сгущение к концу (и к корню, если корень не на оси симметрии)
         // Корень на плоскости симметрии — сгущение только к концу. Если между половинами есть зазор
         // (корень не на y = 0), корень работает как свободная кромка — сгущение к обоим концам.
-        const bool rootOnPlane = S.mirrorY && std::abs(S.sections.front().leadingEdge.y) < 1e-4 * std::max(L, 1e-9);
+        const bool rootOnPlane = S.mirrorY && std::abs(S.sections.front().leadingEdge.y) < 1e-4 * std::max(L, 1e-9) && !rootJunction(ac, si);
         auto spacing = [&](double t) { return rootOnPlane ? L * std::sin(0.5 * kPi * t) : L * 0.5 * (1 - std::cos(kPi * t)); };
         // узлы по размаху точно на краях рулей (opt.hingeBreak): иначе полоса входит в руль целиком или нет
         const std::vector<double> tN = vlmSpanParams(S.controls, ns0, rootOnPlane, opt.hingeBreak);
@@ -326,12 +367,53 @@ VlmModel::VlmModel(const Aircraft& ac, const VlmOptions& opt)
     }
     n_ = panels_.size();
     farLength_ = 200 * spanMax;
+    // Стыки поверхностей (корень киля на ГО, Т-оперение, винглет, крыло на пилоне): начало свободной ноги
+    // одной поверхности лежит на панели другой. Ноги стыка проходят у контрольных точек соседней поверхности,
+    // и с ядром у одной и без ядра у другой ответ зависит от радиуса ядра (киль с ГО у корня: CYβ −0.128 при
+    // ядре 0.05 хорды, −0.155 без ядра, торцевой эффект ГО пропадает). Состыкованные поверхности влияют друг
+    // на друга без ядра, как одна поверхность.
+    {
+        const std::size_t nsurf = surfIds_.size();
+        joined_.assign(nsurf * nsurf, 0);
+        // габариты поверхностей: пары без пересечения габаритов не проверяются (иначе O(n²) на каждую сборку)
+        std::vector<Vec3> lo(nsurf, Vec3{1e300, 1e300, 1e300}), hi(nsurf, Vec3{-1e300, -1e300, -1e300});
+        double cmax = 0;
+        for (const auto& p : panels_) {
+            const int sf = strips_[p.strip].surface;
+            cmax = std::max(cmax, p.chordLocal);
+            for (const Vec3& c : p.corners) {
+                lo[sf] = {std::min(lo[sf].x, c.x), std::min(lo[sf].y, c.y), std::min(lo[sf].z, c.z)};
+                hi[sf] = {std::max(hi[sf].x, c.x), std::max(hi[sf].y, c.y), std::max(hi[sf].z, c.z)};
+            }
+        }
+        const double gap = 1e-3 * cmax;
+        auto overlap = [&](int a2, int b2) {
+            return lo[a2].x <= hi[b2].x + gap && lo[b2].x <= hi[a2].x + gap && lo[a2].y <= hi[b2].y + gap &&
+                   lo[b2].y <= hi[a2].y + gap && lo[a2].z <= hi[b2].z + gap && lo[b2].z <= hi[a2].z + gap;
+        };
+        std::vector<char> near(nsurf * nsurf, 0);
+        bool any = false;
+        for (std::size_t a2 = 0; a2 < nsurf; ++a2)
+            for (std::size_t b2 = a2 + 1; b2 < nsurf; ++b2)
+                if (overlap(int(a2), int(b2))) { near[a2 * nsurf + b2] = near[b2 * nsurf + a2] = 1; any = true; }
+        for (std::size_t i = 0; i < n_ && any; ++i) {
+            const int si = strips_[panels_[i].strip].surface;
+            for (const Vec3& P : {panels_[i].A, panels_[i].B})
+                for (std::size_t j = 0; j < n_; ++j) {
+                    const int sj = strips_[panels_[j].strip].surface;
+                    if (si == sj || !near[si * nsurf + sj] || joined_[si * nsurf + sj]) continue;
+                    if (pointOnPanel(panels_[j], P, 1e-3 * std::min(panels_[i].chordLocal, panels_[j].chordLocal)))
+                        joined_[si * nsurf + sj] = joined_[sj * nsurf + si] = 1;
+                }
+        }
+    }
     // матрица влияния
     Matrix A(n_, n_);
     wMid_.assign(n_ * n_, Vec3{});
     for (std::size_t i = 0; i < n_; ++i)
         for (std::size_t j = 0; j < n_; ++j) {
-            const bool same = strips_[panels_[i].strip].surface == strips_[panels_[j].strip].surface;
+            const int si = strips_[panels_[i].strip].surface, sj = strips_[panels_[j].strip].surface;
+            const bool same = si == sj || joined_[si * surfIds_.size() + sj];
             A(i, j) = hsVelocity(panels_[j], panels_[i].C, same).dot(panels_[i].nBase);
             wMid_[i * n_ + j] = hsVelocity(panels_[j], panels_[i].mid, same);
         }
@@ -383,7 +465,7 @@ VlmModel::VlmModel(const Aircraft& ac, const VlmOptions& opt)
 
 Vec3 VlmModel::hsVelocity(const VlmPanel& p, const Vec3& x, bool sameSurface) const {
     const Vec3 far{farLength_, 0, 0};
-    // ядро только для влияния на другие поверхности и тела (след крыла проходит у корня оперения)
+    // ядро только для влияния на другие, не состыкованные поверхности и тела (след крыла проходит у корня оперения)
     const double rc = sameSurface ? 0.0 : coreFrac_ * p.chordLocal;
     Vec3 v = segment(p.A + far, p.A, x, rc) + segment(p.A, p.B, x, rc) + segment(p.B, p.B + far, x, rc);
     if (hasGround_) {  // зеркальное отражение относительно земли z = groundZ, циркуляция −Γ

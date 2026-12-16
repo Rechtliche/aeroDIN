@@ -31,7 +31,7 @@ struct VlmOptions {
     int nChord = 8;          // панелей по хорде (1 = метод Вайсингера / несущая линия)
     bool hingeBreak = true;  // узлы точно на оси каждого руля (по хорде) и на его краях (по размаху)
     bool bodies = true;      // тела по теории тонкого тела
-    double coreFraction = 0.05; // радиус ядра вихрей в долях хорды (только влияние на другие поверхности и тела)
+    double coreFraction = 0.05; // радиус ядра вихрей в долях хорды (только влияние на другие, не состыкованные поверхности и тела)
     // углы поворотных узлов тел: controlName → град, "rotor:<id>" → наклон ротора (для tiltWithRotor)
     std::map<std::string, double> jointDeg;
     std::optional<double> groundZ;  // плоскость земли z (оси геометрии) — метод зеркальных вихрей
@@ -163,6 +163,7 @@ private:
     std::vector<VlmStrip> strips_;
     std::vector<BodyLine> bodies_;
     std::vector<std::string> surfIds_;
+    std::vector<char> joined_;  // [a·n + b] = 1: поверхности a и b состыкованы (общие начала свободных ног)
     std::vector<std::vector<ControlSurface>> controls_;
     LU lu_;
     std::vector<Vec3> wMid_;     // N×N: скорость в середине вихря i от подковы j (единичная Γ)
