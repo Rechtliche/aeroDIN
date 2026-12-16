@@ -10,6 +10,7 @@
 #include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/polardb.hpp"
+#include "vtol/physics/sim6dof.hpp"
 #include "vtol/physics/stability.hpp"
 #include "vtol/physics/trim.hpp"
 #include "vtol/physics/wing_geometry.hpp"
@@ -439,6 +440,7 @@ void registerSolvers(SolverRegistry& reg) {
     reg.add(TrimSolver().info(), [] { return std::make_unique<TrimSolver>(); });
     registerLoads(reg);  // модуль loads (PR 17, тред ядра)
     registerNoise(reg);  // модуль noise (тред GUI)
+    registerSim6dof(reg);  // движение по времени (для GUI)
 }
 
 }  // namespace vtol::physics

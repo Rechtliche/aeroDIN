@@ -5,11 +5,19 @@
 //  3) Обычный самолёт: балансировка держится; фугоида и короткопериодика по времени и по линеаризации
 //     против линейной модели computeModes (Этkin) и формулы Ланчестера.
 //  4) Tilt-tri ред. 7.4: крейсер по балансировке держится.
+//  5) Решатель "sim6dof" (ISolver): разбор программы входов, тот же результат, что simulate6dof напрямую;
+//     крейсер tilt-tri из start=trim держится.
 #include <cmath>
 #include <vector>
 
 #include "support/check.hpp"
 #include "support/project_json.hpp"
+#include <atomic>
+#include <map>
+#include <memory>
+#include <stdexcept>
+
+#include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/sim6dof.hpp"
 #include "vtol/physics/stability.hpp"
 
@@ -19,6 +27,25 @@ namespace T = vtol::test;
 
 namespace {
 constexpr double g0 = 9.80665;
+
+class Reg final : public SolverRegistry {
+public:
+    void add(const SolverInfo& info, SolverFactory f) override { items_[info.id] = {info, std::move(f)}; }
+    void setAirfoilAnalyzer(std::shared_ptr<IAirfoilAnalyzer>) override {}
+    std::shared_ptr<IAirfoilAnalyzer> airfoilAnalyzer() const override { return nullptr; }
+    std::vector<SolverInfo> list() const override {
+        std::vector<SolverInfo> v;
+        for (const auto& [k, it] : items_) v.push_back(it.first);
+        return v;
+    }
+    std::unique_ptr<ISolver> create(const std::string& id) const override {
+        auto it = items_.find(id);
+        return it == items_.end() ? nullptr : it->second.second();
+    }
+
+private:
+    std::map<std::string, std::pair<SolverInfo, SolverFactory>> items_;
+};
 
 Mat3 diag(double a, double b, double c) { return Mat3{{{a, 0, 0}, {0, b, 0}, {0, 0, c}}}; }
 
@@ -442,6 +469,120 @@ int main() {
             }
         }
 
+        VT_SECTION("Программа входов строкой (опция inputs решателя sim6dof)");
+        {
+            const InputSchedule sc = parseInputSchedule(" ctl:elevator_sym = 0:0, 0.5:-3 ,1:0 ; rpm:rear=0:4000;fx=0:1.5;on:front_r=0:1,2:0;");
+            T::truth("4 канала", sc.channels.size() == 4);
+            T::truth("ctl:elevator_sym — 3 точки", sc.channels.count("ctl:elevator_sym") && sc.channels.at("ctl:elevator_sym").size() == 3);
+            T::near("ctl:elevator_sym в t 0.25 с, град", sc.at(0.25, SimInputs{}).controlsDeg["elevator_sym"], -1.5, 1e-12);
+            T::near("fx, Н", sc.at(3, SimInputs{}).extraForceBody.x, 1.5, 1e-12);
+            T::truth("пустая строка — нет каналов", parseInputSchedule("").channels.empty());
+            int bad = 0;
+            for (const char* t : {"ctl:e", "ctl:e=0:1,0:2", "ctl:e=1:0,0.5:1", "foo:x=0:1", "rpm=0:1", "fx:a=0:1", "ctl:e=0:1x",
+                                  "ctl:e=0", "ctl:e=0:1;ctl:e=1:2", "ctl:e=-1:0", "ctl:e="}) {
+                try {
+                    parseInputSchedule(t);
+                } catch (const std::invalid_argument&) {
+                    ++bad;
+                }
+            }
+            T::near("11 неверных строк — 11 ошибок формата", bad, 11, 0);
+        }
+
+        VT_SECTION("Решатель sim6dof: обычный самолёт — то же, что simulate6dof напрямую");
+        {
+            const Aircraft ac = conventional();
+            std::map<std::string, std::string> o{{"viscous", "0"}, {"nChord", "4"}, {"nSpanWing", "12"}, {"nSpanOther", "6"},
+                                                 {"fields", "0"}};
+            SimOptions so;
+            so.eval = evalOptionsFrom(o, "trim");
+            so.stopAtGround = false;
+            so.altitude0 = 100;
+            FlightCondition base;
+            base.airspeed = 15;
+            const Trim3 tr = trimLevel(ac, base, so);
+            T::truth("балансировка (α, руль, тяга) сошлась", tr.ok);
+            FlightCondition fc = base;
+            fc.alphaDeg = tr.alphaDeg;
+            fc.controlsDeg["elevator"] = tr.elevDeg;
+            const std::string thrust = std::to_string(tr.thrust);
+            o["start"] = "state";
+            o["height"] = "100";
+            o["stopAtGround"] = "0";
+            o["dt"] = "0.01";
+            o["tEnd"] = "3";
+            // ступенька руля −1° на 0.5 с (приращение к балансировочному) и тяга как в балансировке
+            o["inputs"] = "ctl:elevator=0:0,0.2:0,0.2001:-1,0.7:-1,0.7001:0;fx=0:" + thrust;
+            Reg reg;
+            registerSolvers(reg);
+            auto solver = reg.create("sim6dof");
+            T::truth("решатель sim6dof зарегистрирован", solver != nullptr);
+            if (solver) {
+                std::atomic<bool> cancel{false};
+                ProgressSink sink;
+                sink.cancelled = &cancel;
+                int reports = 0;
+                sink.progress = [&](double, const std::string&) { ++reports; };
+                const PointResult pr = solver->solvePoint(ac, fc, o, sink);
+                T::truth("статус Ok", pr.status == Status::Ok);
+                // прямой расчёт той же программой (абсолютные значения)
+                InputSchedule sch;
+                sch.channels["ctl:elevator"] = {{0, tr.elevDeg}, {0.2, tr.elevDeg}, {0.2001, tr.elevDeg - 1},
+                                                {0.7, tr.elevDeg - 1}, {0.7001, tr.elevDeg}};
+                sch.channels["fx"] = {{0, std::stod(thrust)}};
+                SimInputs in;
+                in.controlsDeg["elevator"] = tr.elevDeg;
+                so.dt = 0.01;
+                so.tEnd = 3;
+                const SimResult r = simulate6dof(ac, fc, stateFromTrim(fc, tr.alphaDeg), in, &sch, nullptr, so);
+                const Polyline* th = nullptr;
+                const Polyline* tj = nullptr;
+                int nts = 0;
+                for (const auto& l : pr.lines) {
+                    if (l.name.rfind("ts:", 0) == 0) ++nts;
+                    if (l.name == "ts:theta_deg") th = &l;
+                    if (l.name == "sim_trajectory") tj = &l;
+                }
+                T::truth("линии ts: не меньше 11", nts >= 11);
+                T::truth("есть ts:theta_deg и sim_trajectory", th && tj);
+                if (th && tj && !r.samples.empty()) {
+                    T::near("точек ts:theta_deg = выборок simulate6dof", static_cast<double>(th->points.size()),
+                            static_cast<double>(r.samples.size()), 0);
+                    double dmax = 0, dmaxN = 0;
+                    for (std::size_t i = 0; i < r.samples.size() && i < th->points.size(); ++i) {
+                        dmax = std::max(dmax, std::abs(th->points[i].y - r.samples[i].thetaDeg));
+                        dmaxN = std::max(dmaxN, std::abs(tj->points[i].x - r.samples[i].s.posNED.x));
+                    }
+                    T::near("θ(t): решатель − simulate6dof, макс., град", dmax, 0, 1e-12);
+                    T::near("траектория: север, макс., м", dmaxN, 0, 1e-12);
+                    T::near("траектория: scalar = t в конце, с", tj->scalar.back(), 3, 1e-9);
+                    // знак руля: плюс — задняя кромка вниз (CONTRACT), −1° — кабрирующий момент: q > 0 и θ растёт
+                    const Polyline* ql = nullptr;
+                    for (const auto& l : pr.lines) if (l.name == "ts:q_dps") ql = &l;
+                    double qMax = -1e9, thMax = -1e9, tThMax = 0;
+                    for (std::size_t i = 0; i < th->points.size(); ++i) {
+                        if (th->points[i].y > thMax) { thMax = th->points[i].y; tThMax = th->points[i].x; }
+                        if (ql && ql->points[i].x <= 0.7) qMax = std::max(qMax, ql->points[i].y);
+                    }
+                    std::printf("     ступенька руля −1° на 0.2…0.7 с: q макс. %.2f °/с, θ макс. %.3f° при %.2f с (начало %.3f°), в конце %.3f°\n",
+                                qMax, thMax, tThMax, tr.alphaDeg, th->points.back().y);
+                    T::truth("руль −1° (задняя кромка вверх): q > 1 °/с за время ступеньки", qMax > 1);
+                    T::truth("руль −1°: θ выше начального на 0.1° и больше", thMax > tr.alphaDeg + 0.1);
+                }
+                T::truth("прогресс сообщался", reports > 10);
+                // отмена
+                cancel = true;
+                const PointResult pc = solver->solvePoint(ac, fc, o, sink);
+                T::truth("отмена: статус Cancelled", pc.status == Status::Cancelled);
+                // ошибка формата — сообщение, не исключение
+                cancel = false;
+                auto ob = o;
+                ob["inputs"] = "ctl:elevator=1:0,0:1";
+                const PointResult pb = solver->solvePoint(ac, fc, ob, sink);
+                T::truth("неверная программа: статус Error и сообщение", pb.status == Status::Error && !pb.messages.empty());
+            }
+        }
+
         VT_SECTION("Округление углов поворотных гондол в VLM (jointQuantDeg)");
         {
             const Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
@@ -493,6 +634,31 @@ int main() {
             T::near("2 с: Δθ, град", e.thetaDeg - tr.alphaDeg, 0, 0.01);
             T::near("2 с: Δh, м", e.height - 100, 0, 0.01);
             T::near("2 с: φ, град", e.phiDeg, 0, 0.01);
+        }
+
+        VT_SECTION("Решатель sim6dof: tilt-tri ред. 7.4, крейсер 20 м/с из start=trim держится");
+        {
+            const Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
+            FlightCondition fc;
+            fc.airspeed = 20;
+            Reg reg;
+            registerSolvers(reg);
+            auto solver = reg.create("sim6dof");
+            const std::map<std::string, std::string> o{{"dt", "0.02"}, {"tEnd", "1"}, {"height", "100"}, {"stopAtGround", "0"}};
+            const PointResult pr = solver->solvePoint(ac, fc, o, ProgressSink{});
+            auto sc = [&](const std::string& k) { auto it = pr.scalars.find(k); return it == pr.scalars.end() ? std::nan("") : it->second; };
+            T::truth("статус Ok", pr.status == Status::Ok);
+            T::truth("балансировка сошлась (допуск 0.01 Н / 0.001 Н·м)", sc("trim_converged") == 1);
+            std::printf("     1 с: V %.4f м/с, θ %.4f° (α_trim %.4f°), h %.4f м, φ %.4f°, P %.0f Вт, расчётов сил %g\n",
+                        sc("sim_airspeed_end_mps"), sc("sim_theta_end_deg"), sc("trim_alpha_deg"), sc("sim_height_end_m"),
+                        sc("sim_phi_end_deg"), sc("sim_power_end_W"), sc("sim_evaluations"));
+            T::near("1 с: ΔV, м/с", sc("sim_airspeed_end_mps") - 20, 0, 0.005);
+            T::near("1 с: Δθ, град", sc("sim_theta_end_deg") - sc("trim_alpha_deg"), 0, 0.01);
+            T::near("1 с: Δh, м", sc("sim_height_end_m") - 100, 0, 0.01);
+            T::near("1 с: φ, град", sc("sim_phi_end_deg"), 0, 0.01);
+            bool rpmLine = false;
+            for (const auto& l : pr.lines) rpmLine = rpmLine || l.name.rfind("ts:rpm_", 0) == 0;
+            T::truth("есть линии оборотов ts:rpm_<ротор>", rpmLine);
         }
     } catch (const std::exception& ex) {
         std::printf("FAIL | исключение: %s\n", ex.what());
