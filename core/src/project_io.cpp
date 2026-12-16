@@ -297,6 +297,7 @@ Json toJson(const Aircraft& ac, const std::string& baseDir) {
         o["coaxialWith"] = r.coaxialWith;
         if (!r.mountedOn.empty()) o["mountedOn"] = r.mountedOn;
         if (r.mountedSide != 0) o["mountedSide"] = r.mountedSide;
+        if (r.inertiaKgM2 != 0) o["inertiaKgM2"] = r.inertiaKgM2;
         o["hub"] = toJson(r.hub);
         o["thrustAxisCruise"] = toJson(r.thrustAxisCruise);
         o["tiltPivot"] = toJson(r.tiltPivot);
@@ -431,6 +432,7 @@ Aircraft aircraftFromJson(const Json& j, const std::string& baseDir, double L) {
             r.coaxialWith = str(o, "coaxialWith");
             r.mountedOn = str(o, "mountedOn");
             r.mountedSide = o.value("mountedSide", 0);
+            r.inertiaKgM2 = num(o, "inertiaKgM2") * L * L;  // кг·(ед. длины)² → кг·м², как inertiaOwn
             r.hub = vec(o, "hub") * L;
             r.thrustAxisCruise = vec(o, "thrustAxisCruise", {-1, 0, 0});
             r.tiltPivot = vec(o, "tiltPivot", r.hub * (1.0 / L)) * L;
