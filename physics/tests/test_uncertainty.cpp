@@ -485,6 +485,16 @@ void testTiltTriFull() {
         if (p != std::string::npos) sigK = std::stod(m.text.substr(p + std::string("σ множителя хорды ").size()));
     }
     T::rel("err:ct: σ(T_max)/T_max = err.ct/2 = 2 % (калибровка σ хорды по BEMT)", sdCt * sigK, 0.02, 0.15);
+    // err:cp через BemtOptions::bladeCdScale: σ(P_висения)/P = err.cp/2 = 1,6 % (тяга в висении задана весом)
+    double sigCd = 0;
+    for (const auto& m : r.messages) {
+        const auto p = m.text.find("σ множителя Cd ");
+        if (p != std::string::npos) sigCd = std::stod(m.text.substr(p + std::string("σ множителя Cd ").size()));
+    }
+    T::truth("err:cp учтена (bladeCdScale)", sigCd > 0);
+    const double sdCp = scalar(r, "d(power_hover_W)/d(err:cp)") * sigCd / scalar(r, "power_hover_W_nominal");
+    std::printf("   err:cp: σ множителя Cd %.4f, σ(P_висения)/P %.4f\n", sigCd, sdCp);
+    T::rel("err:cp: σ(P_висения)/P = err.cp/2 = 1,6 % (калибровка σ Cd по BEMT при той же тяге)", sdCp, 0.016, 0.15);
     PointResult t = run("trim", ac, [&] {
         FlightCondition f;
         for (const auto& ro : ac.rotors) f.rotors[ro.id].tiltDeg = ro.tiltMaxDeg;
