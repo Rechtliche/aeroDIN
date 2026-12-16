@@ -853,14 +853,14 @@ public:
                 makeOption("err.bodyHi", "Тела: доля тонкого тела до", "1.00", ""),
                 makeOption("err.ct", "CT лопасти, ±доля (2σ)", "0.20",
                            "разброс CT лопасти (bladeChordScale); сверка BEMT (test_bemt, Beaver/DJI 9443): висение +5 %, слабая "
-                           "нагрузка +20…35 %. Явная лопасть без калибровки (NACA TR-640): CT ×1,23…1,62 — это систематика, "
-                           "err.ct её не покрывает (Warning)"),
+                           "нагрузка +20…35 %. Явная лопасть без калибровки (NACA TR-640): CT ×1,23…1,40 при CT ≥ 0,02, до ×1,62 "
+                           "у нулевой тяги — это систематика, err.ct её не покрывает (Warning)"),
                 makeOption("err.cp", "Мощность винта в висении при той же тяге, ±доля (2σ)", "0.032",
                            "через bladeCdScale (Cd лопасти, σ — по доле профильной мощности в висении, взвешенно по роторам); "
                            "нижняя оценка — невязка подгонки на стенде Hobbywing V6215 по моменту −3,2…+1,2 %, перенос на "
-                           "другие винты: NACA TR-640 (Clark Y, 7 углов) с той же калибровкой Cd×2 — η max +0,011 "
-                           "(≈1,3 % мощности крейсера), в пределах err.cp. В крейсере доля профильной мощности больше — "
-                           "разброс мощности крейсера от того же множителя больше err.cp"),
+                           "другие винты не установлен: одна точка NACA TR-640 (β 25°, η max) с Cd×2 даёт η +0,011, но CT "
+                           "при этом ×1,22. В крейсере доля профильной мощности больше — разброс мощности крейсера от "
+                           "того же множителя больше err.cp"),
                 makeOption("err.clb", "Clβ, ±доля (2σ)", "0.15", "сверка с AVL"),
                 makeOption("hover", "Висение", "auto", "auto — если есть роторы: мощность висения и запас тяги"),
                 makeOption("hoverSlipstream", "Обдув в висении", "constant",
@@ -1142,15 +1142,27 @@ public:
                     "(20000), если есть равномерные входы, иначе нормальные квантили"));
             // явная лопасть (Rotor::blade) идёт в BEMT без калибровки стенда (+0,8°, Cd×2): по сверкам test_bemt
             // (NACA TR-640, Beaver) смещение CT и η много больше err.ct/err.cp — разброс его не покрывает
+            // сгенерированная лопасть калибрована по одному винту (22.1×7.4, 2 лопасти): для винта другого D, P/D
+            // или числа лопастей перенос калибровки не установлен
             if (!acIn.rotors.empty() && (c.hover || c.base == "coupled" || c.base == "trim")) {
-                std::string ids;
-                for (const auto& ro : acIn.rotors)
-                    if (!ro.blade.empty()) ids += (ids.empty() ? "" : ", ") + ro.id;
+                std::string ids, far;
+                for (const auto& ro : acIn.rotors) {
+                    if (!ro.blade.empty()) { ids += (ids.empty() ? "" : ", ") + ro.id; continue; }
+                    const double pd = ro.diameter > 0 ? ro.pitchInch * 0.0254 / ro.diameter : 0;
+                    if (std::abs(ro.diameter / kGeneratedBladeCalDiameterM - 1) > 0.10 ||
+                        std::abs(pd / kGeneratedBladeCalPitchOverD - 1) > 0.10 || ro.blades != kGeneratedBladeCalBlades)
+                        far += (far.empty() ? "" : ", ") + ro.id;
+                }
                 if (!ids.empty())
                     pr.messages.push_back(makeMessage(Message::Level::Warning,
                         "uncertainty: лопасть задана явно (" + ids + ") и идёт в BEMT без калибровки стенда — по сверке "
-                        "NACA TR-640 и Beaver CT завышен на 23…35 % (до ×1,6 у нулевой тяги), КПД крейсера завышен на "
-                        "0,02…0,07 (мощность занижена на 5…8 %); это систематика, err:ct и err:cp её не покрывают"));
+                        "NACA TR-640 и Beaver CT завышен на 23…40 % (до ×1,6 у нулевой тяги), КПД крейсера завышен на "
+                        "0,02…0,07 (мощность занижена на 2…9 %); это систематика, err:ct и err:cp её не покрывают"));
+                if (!far.empty())
+                    pr.messages.push_back(makeMessage(Message::Level::Warning,
+                        "uncertainty: винт (" + far + ") отличается от калибровочного 22.1×7.4, 2 лопасти, по D, P/D или числу "
+                        "лопастей больше чем на 10 % — перенос калибровки лопасти (+0,8°, Cd×2) не установлен; err:ct и "
+                        "err:cp могут занижать погрешность (без калибровки — до +23…40 % CT, −2…9 % мощности)"));
             }
             if (r.q.count("power_hover_W") || r.q.count("power_cruise_W"))
                 pr.messages.push_back(makeMessage(Message::Level::Warning,

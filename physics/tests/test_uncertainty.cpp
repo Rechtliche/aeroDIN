@@ -454,7 +454,7 @@ bool hasMessage(const PointResult& pr, const std::string& part) {
 }
 
 void testExplicitBlade() {
-    VT_SECTION("явная лопасть без калибровки: Warning о систематике BEMT (NACA TR-640, Beaver)");
+    VT_SECTION("лопасть вне калибровки (явная или другой винт): Warning о систематике BEMT (NACA TR-640, Beaver)");
     Aircraft ac = tiltTri();
     const std::map<std::string, std::string> o{{"base", "vlm"}, {"inputs", "mass:0.3"}, {"methodErrors", "0"}, {"bodies", "0"}};
     PointResult r0 = run("uncertainty", ac, cruise(20, 2), o);
@@ -464,6 +464,12 @@ void testExplicitBlade() {
     printMessages(r);
     T::truth("статус Ok", r.status == Status::Ok);
     T::truth("явная лопасть: Warning с id ротора", hasMessage(r, "лопасть задана явно (" + ac.rotors.back().id + ")"));
+    T::truth("tilt-tri 22.1×7.4: Warning о переносе калибровки нет", !hasMessage(r0, "отличается от калибровочного"));
+    Aircraft big = tiltTri();
+    big.rotors.front().diameter *= 1.15;  // другой винт: D +15 %, P/D −13 %
+    PointResult rb = run("uncertainty", big, cruise(20, 2), o);
+    T::truth("сгенерированная лопасть D +15 %: Warning о переносе калибровки с id ротора",
+             hasMessage(rb, "винт (" + big.rotors.front().id + ") отличается от калибровочного"));
 }
 
 void testTiltTriFull() {
