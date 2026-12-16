@@ -90,6 +90,7 @@ BladeGeom makeBlade(const Rotor& rotor, int nStations) {
 BladeGeom makeBlade(const Rotor& rotor, const BemtOptions& o, int nStations) {
     BladeGeom b = makeBlade(rotor, nStations);
     for (double& c : b.chord) c *= o.bladeChordScale;
+    b.cdScale *= o.bladeCdScale;
     return b;
 }
 

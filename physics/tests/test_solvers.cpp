@@ -440,13 +440,22 @@ void testTiltTriCruiseRotorSet() {
         const Rotor* fr = nullptr;
         for (const auto& r : ac.rotors) if (r.id == "front_r") fr = &r;
         const physics::BladeGeom bg = physics::makeBlade(*fr, 400);
-        double S = 0;
-        for (std::size_t k = 0; k + 1 < bg.r.size(); ++k) S += 0.5 * (bg.chord[k] + bg.chord[k + 1]) * (bg.r[k + 1] - bg.r[k]);
+        double S = 0, Sax = 0;
+        for (std::size_t k = 0; k + 1 < bg.r.size(); ++k) {
+            const double dS = 0.5 * (bg.chord[k] + bg.chord[k + 1]) * (bg.r[k + 1] - bg.r[k]);
+            S += dS;
+            Sax += dS * std::pow(std::cos(0.5 * (bg.beta[k] + bg.beta[k + 1])), 2);
+        }
         S = (S + bg.chord.front() * (bg.r.front() - bg.Rhub) + bg.chord.back() * (bg.R - bg.r.back())) * bg.B;
+        Sax *= bg.B * S / (S - (bg.chord.front() * (bg.r.front() - bg.Rhub) + bg.chord.back() * (bg.R - bg.r.back())) * bg.B);
         const double qd = 0.5 * rear.condition.atm.rho * 400;
         const double al = vtol::kPi / 180 * scalar(rear, "trim_alpha_deg");
         // ось винта при наклоне 0 — вдоль x; поток под углом α к оси: |cos θ| = cos α
-        const double Dref = qd * S * (1.0 * std::cos(al) + 0.05 * (1 - std::cos(al)));
+        const double Dref = qd * (1.0 * Sax * std::cos(al) + 0.05 * S * (1 - std::cos(al)));
+        // T_c = D/(ρV²D²) для сравнения с NACA TR-464 (зафиксированный винт: 0,0227 при β 22°, больше при меньшем β)
+        const double Tc = scalar(rear, "rotor_front_r_stopped_drag_N") / (rear.condition.atm.rho * 400 * fr->diameter * fr->diameter);
+        std::printf("   T_c остановленного 22″ (β₀.₇₅ ≈ 9°) = %.4f; NACA TR-464: 0,0227 при β 22°\n", Tc);
+        T::within("остановленный винт: T_c порядка NACA TR-464 (0,0227 при 22°; при β 9° больше)", Tc, 0.015, 0.045);
         std::printf("   остановленный 22″: S лопастей %.4f м², D %.2f Н (ручной %.2f Н)\n", S,
                     scalar(rear, "rotor_front_r_stopped_drag_N"), Dref);
         T::rel("остановленный винт: D = q·S_лоп·Cd (ручной расчёт)", scalar(rear, "rotor_front_r_stopped_drag_N"), Dref, 0.01);
