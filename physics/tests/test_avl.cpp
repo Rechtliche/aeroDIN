@@ -163,13 +163,15 @@ int main() {
                         fc.airspeed = 20;
                         fc.alphaDeg = 1.99;
                         fc.betaDeg = k ? 1.0 : -1.0;
-                        cl[k] = evaluateAircraft(ac, fc, eo).pr.coeffs.Cl;
+                        // эталон AVL — в осях устойчивости: Cl' = Cl·cos α + Cn·sin α
+                        const Coefficients c = evaluateAircraft(ac, fc, eo).pr.coeffs;
+                        cl[k] = c.Cl * std::cos(deg2rad(fc.alphaDeg)) + c.Cn * std::sin(deg2rad(fc.alphaDeg));
                     }
                     const double clb = (cl[1] - cl[0]) / deg2rad(2.0);
                     if (nm == VlmOptions::NormalModel::SweptAxis)
-                        T::near(f + ": Clβ, нормаль как в AVL (SweptAxis)", clb, ref, std::max(0.03 * std::abs(ref), 3e-5));
+                        T::near(f + ": Cl'β, нормаль как в AVL (SweptAxis)", clb, ref, std::max(0.03 * std::abs(ref), 3e-5));
                     else
-                        T::report(true, f + ": Clβ, нормаль поверхности (Surface), справочно", clb, ref, "", "—");
+                        T::report(true, f + ": Cl'β, нормаль поверхности (Surface), справочно", clb, ref, "", "—");
                 }
             }
         }
