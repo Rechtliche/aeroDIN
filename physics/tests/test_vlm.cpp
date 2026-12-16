@@ -3,6 +3,7 @@
 //  2) Прямоугольное крыло: несущая линия Глауэрта (ряд Фурье, решается здесь же) при больших λ.
 //  3) Сходимость по сетке, симметрия, знак элерона, влияние земли (Визельсбергер).
 //  4) Стык поверхностей: киль на плите → предел отражения, крыло из двух поверхностей = одна.
+//  5) Эффективность щитка CLδ/CLα против τ тонкого профиля (Глауэрт); узел панели на оси руля.
 #include <tuple>
 #include <vector>
 
@@ -359,6 +360,87 @@ int main() {
         const Res r1 = run(one, 4, o1), r2 = run(two, 4, o);
         T::rel("крыло из двух поверхностей: CL(4°) / одна поверхность", r2.c.CL, r1.c.CL, 0.003);
         T::rel("крыло из двух поверхностей: CDi(4°) / одна поверхность", r2.CDi, r1.CDi, 0.01);
+    }
+
+    VT_SECTION("Эффективность руля против тонкого профиля (узел панели на оси руля)");
+    {
+        // Щиток на весь размах сдвигает угол нулевой подъёмной силы на τ·δ во всех сечениях, поэтому
+        // в теории несущей линии CLδ/CLα = τ ровно; тонкий профиль (Глауэрт):
+        // τ = 1 − (θ_h − sin θ_h)/π, cos θ_h = 1 − 2 x_h. У прямоугольного крыла λ = 20 несущая поверхность
+        // отличается от несущей линии на доли процента (сетка 32 панели: h 0.7 +0.27 %, h 0.8 +0.20 %).
+        // Без узла на оси (до исправления) панель отклонялась целиком или нет: при 4 панелях −39 % (h 0.7),
+        // при 8 панелях −21 % (h 0.8), и ошибка не убывала с сеткой.
+        for (double h : {0.7, 0.75, 0.8}) {
+            Aircraft af = wing(20.0, 1.0, false);
+            af.surfaces[0].controls.push_back(makeControl("flap", h, 0.0, 1.0, 1, 0));
+            const double th = std::acos(1 - 2 * h), tau = 1 - (th - std::sin(th)) / kPi;
+            double prevDev = 1e9;
+            bool mono = true;
+            for (int nc : {4, 8, 16}) {
+                VlmOptions o = vo;
+                o.nSpanWing = 20;
+                o.nChord = nc;
+                const double CLa = (run(af, 1, o).c.CL - run(af, -1, o).c.CL) / deg2rad(2);
+                const double CLd = (run(af, 0, o, 0, {{"flap", 1.0}}).c.CL - run(af, 0, o, 0, {{"flap", -1.0}}).c.CL) / deg2rad(2);
+                char nm[96];
+                std::snprintf(nm, sizeof nm, "λ 20, ось %.2f, %2d панелей: (CLδ/CLα) / τ", h, nc);
+                T::rel(nm, CLd / CLa, tau, nc == 4 ? 0.12 : (nc == 8 ? 0.06 : 0.02));
+                const double dev = std::abs(CLd / CLa / tau - 1);
+                mono = mono && dev < prevDev;
+                prevDev = dev;
+            }
+            char nm[96];
+            std::snprintf(nm, sizeof nm, "ось %.2f: ошибка CLδ убывает с сеткой 4 → 8 → 16", h);
+            T::truth(nm, mono);
+        }
+        // Элерон на части размаха (η 0.62…0.93): полоса входила в руль целиком или нет — Clδ скакал с сеткой
+        // (λ 8, 8×N: N = 8 +18 %, 16 −6 %, 20 −11 % к N = 90). С узлами на краях руля — сходится.
+        {
+            Aircraft aa = wing(8.0, 1.0, false);
+            aa.surfaces[0].controls.push_back(makeControl("ail", 0.75, 0.62, 0.93, 0, 1));
+            auto cld = [&](int nsp, int nc) {
+                VlmOptions o = vo;
+                o.nSpanWing = nsp;
+                o.nChord = nc;
+                return (run(aa, 0, o, 0, {{"ail", 1.0}}).c.Cl - run(aa, 0, o, 0, {{"ail", -1.0}}).c.Cl) / deg2rad(2);
+            };
+            const double ref = cld(90, 8);
+            for (int nsp : {8, 12, 16, 20, 30}) {
+                char nm[96];
+                std::snprintf(nm, sizeof nm, "элерон λ 8, %2d полос: Clδ / (90 полос)", nsp);
+                T::rel(nm, cld(nsp, 8), ref, 0.03);
+            }
+            // Несущая линия (ряд Фурье по всему размаху, ступенька угла τ·δ на элеронах; сошлась ±0.5 %):
+            // λ 20, η 0.62…0.93: Cl/α_элерона = −0.598 1/рад. Несущая поверхность ниже: −2 % по CLα у
+            // прямоугольного крыла λ 20 и потери у краёв руля (хорда 1 при размахе руля 3.1).
+            Aircraft a20 = wing(20.0, 1.0, false);
+            a20.surfaces[0].controls.push_back(makeControl("ail", 0.75, 0.62, 0.93, 0, 1));
+            VlmOptions o = vo;
+            o.nSpanWing = 40;
+            o.nChord = 16;
+            const double c20 = (run(a20, 0, o, 0, {{"ail", 1.0}}).c.Cl - run(a20, 0, o, 0, {{"ail", -1.0}}).c.Cl) / deg2rad(2);
+            const double th = std::acos(1 - 2 * 0.75), tau = 1 - (th - std::sin(th)) / kPi;
+            T::within("элерон λ 20: Clδ / несущая линия (−0.598·τ)", c20 / (-0.598 * tau), 0.92, 1.0);
+        }
+        // узлы по хорде: число панелей, узел точно на оси, без рулей — прежнее косинусное разбиение
+        std::vector<ControlSurface> cs{makeControl("a", 0.8, 0, 1, 1, 0), makeControl("b", 0.65, 0, 1, 1, 0)};
+        const auto u = vlmChordNodes(cs, 8, true);
+        T::near("узлы с двумя осями: число панелей", double(u.size()) - 1, 8, 0);
+        double d65 = 1, d80 = 1, mono = 1;
+        for (std::size_t i = 0; i < u.size(); ++i) {
+            d65 = std::min(d65, std::abs(u[i] - 0.65));
+            d80 = std::min(d80, std::abs(u[i] - 0.8));
+            if (i > 0 && !(u[i] > u[i - 1])) mono = 0;
+        }
+        T::near("узел на оси 0.65", d65, 0, 1e-15);
+        T::near("узел на оси 0.80", d80, 0, 1e-15);
+        T::truth("узлы возрастают, 0 и 1 на концах", mono == 1 && u.front() == 0 && u.back() == 1);
+        const auto u0 = vlmChordNodes({}, 8, true);
+        double e0 = 0;
+        for (int j = 0; j <= 8; ++j) e0 = std::max(e0, std::abs(u0[j] - 0.5 * (1 - std::cos(kPi * j / 8))));
+        T::near("без рулей: косинусное разбиение", e0, 0, 1e-15);
+        const auto u1 = vlmChordNodes(cs, 1, true);
+        T::truth("1 панель (Вайсингер): без узлов на осях", u1.size() == 2);
     }
 
     VT_SECTION("Влияние земли (метод зеркальных вихрей) против Визельсбергера");
