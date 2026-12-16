@@ -50,7 +50,19 @@ public:
     static PolarDB& instance();
     // Поляра для профиля при ближайших расчётных Re (с интерполяцией по log Re).
     void eval(const Airfoil& af, double Re, double Mach, double alphaRad, double& cl, double& cd, double& cm);
+    // То же для внутренних циклов (BEMT): поляры узлов сетки Re запоминаются в Lookup, без строк и блокировок.
+    struct Lookup {
+        explicit Lookup(const Airfoil& a);
+        const Airfoil* af;
+        std::string key;
+        std::vector<std::shared_ptr<const Polar360>> t;  // по узлам reGrid()
+    };
+    void eval(Lookup& lk, double Re, double Mach, double alphaRad, double& cl, double& cd, double& cm);
     std::shared_ptr<const Polar360> table(const Airfoil& af, double Re);  // на узле сетки Re
+    std::shared_ptr<const Polar360> table(const std::string& afKey, const Airfoil& af, double Re);
+    // Cl max при произвольном Re: интерполяция по log Re между узлами сетки, как в eval
+    // (table() с Re вне сетки строит и кэширует новую поляру — дорого).
+    double clMaxAt(const Airfoil& af, double Re);
     static const std::vector<double>& reGrid();
     void setOptions(const PolarDBOptions& o);
     PolarDBOptions options() const;
