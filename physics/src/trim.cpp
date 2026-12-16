@@ -260,29 +260,29 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
         double alpha = 0.05;
         for (int it = 0; strict && it < to.allocIter; ++it) {
             std::vector<std::vector<double>> J;
-            std::vector<double> g;
-            jacobian(x, r, f, J, &g);
+            std::vector<double> gr;
+            jacobian(x, r, f, J, &gr);
             // переменные на упоре, куда тянет градиент, — вне шага
             std::vector<char> fixedVar(nv, 0);
             for (std::size_t j = 0; j < nv; ++j) {
                 const double span = vars[j].hi - vars[j].lo;
-                if ((x[j] <= vars[j].lo + 1e-6 * span && g[j] > 0) || (x[j] >= vars[j].hi - 1e-6 * span && g[j] < 0)) fixedVar[j] = 1;
+                if ((x[j] <= vars[j].lo + 1e-6 * span && gr[j] > 0) || (x[j] >= vars[j].hi - 1e-6 * span && gr[j] < 0)) fixedVar[j] = 1;
             }
             for (std::size_t i = 0; i < ne; ++i)
                 for (std::size_t j = 0; j < nv; ++j) if (fixedVar[j]) J[i][j] = 0;
-            for (std::size_t j = 0; j < nv; ++j) if (fixedVar[j]) g[j] = 0;
+            for (std::size_t j = 0; j < nv; ++j) if (fixedVar[j]) gr[j] = 0;
             for (const auto& [i1, i2] : mirrorPairs) {  // общий градиент пары
-                const double gm = 0.5 * (g[i1] + g[i2]);
-                g[i1] = g[i2] = gm;
+                const double gm = 0.5 * (gr[i1] + gr[i2]);
+                gr[i1] = gr[i2] = gm;
             }
             std::vector<double> y(ne, 0.0);
             for (std::size_t i = 0; i < ne; ++i)
-                for (std::size_t j = 0; j < nv; ++j) y[i] += J[i][j] * g[j];
+                for (std::size_t j = 0; j < nv; ++j) y[i] += J[i][j] * gr[j];
             if (!solveJJt(J, y)) break;
             std::vector<double> d(nv, 0.0);
             double dmax = 0;
             for (std::size_t j = 0; j < nv; ++j) {
-                double pj = g[j];
+                double pj = gr[j];
                 for (std::size_t i = 0; i < ne; ++i) pj -= J[i][j] * y[i];
                 d[j] = fixedVar[j] ? 0.0 : -pj;
             }
