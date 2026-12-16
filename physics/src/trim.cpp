@@ -60,7 +60,25 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
         if (!st.enabled || st.rpm > 0) continue;
         const double wm = rotorOmegaMax(ac, r, fc0.atm.a);
         omegaMax[r.id] = wm;
-        vars.push_back({Var::Rotor, r.id, 0.5 * wm, 0.0, wm});
+        double wlo = 0.0;
+        // MinPower: обороты не ниже тех, при которых тяга ≈ 0 в набегающем потоке — ветвь авторотации
+        // (тормозящий винт) исключена границей, иначе спуск застревает в ней: по оборотам |T| там сначала растёт
+        // (16 м/с: задний винт −3.9 Н, локальный минимум 597 Вт при глобальном 578 Вт)
+        if (to.allocation == TrimOptions::Allocation::MinPower) {
+            const Vec3 a = rotorPose(r, rotorTilt(r, fc0)).axis;
+            const Vec3 va = airVelocity(fc0);
+            DiskInflow in;
+            in.Va = -va.dot(a);
+            in.Vp = (va - a * va.dot(a)).norm();
+            if (in.Va > 1.0) {
+                BladeGeom b = makeBlade(r, eo.bemt);
+                BemtOptions bo = eo.bemt;
+                bo.rho = fc0.atm.rho; bo.mu = fc0.atm.mu; bo.a = fc0.atm.a;
+                const double w0 = omegaForThrust(b, 1e-3 * W, in, r.spin, bo, wm);
+                if (w0 > 0 && w0 < 0.95 * wm) wlo = w0;
+            }
+        }
+        vars.push_back({Var::Rotor, r.id, 0.5 * wm, wlo, wm});
     }
     const std::size_t nv = vars.size();
     const std::size_t ne = to.full6 ? 6 : 3;
@@ -101,7 +119,7 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
                 in.Va = -va.dot(a);
                 in.Vp = (va - a * va.dot(a)).norm();
                 double w = omegaForThrust(b, T, in, r.spin, bo, vars[i].hi);
-                x[i] = w > 0 ? w : 0.6 * vars[i].hi;
+                x[i] = std::max(w > 0 ? w : 0.6 * vars[i].hi, vars[i].lo);
             }
         }
     }
@@ -128,7 +146,7 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
         double pen = 0;
         for (const auto& re : e.rotors)
             if (re.active && re.result.thrust < 0) pen += (re.result.thrust / W) * (re.result.thrust / W);
-        return P / W + 1e3 * pen;
+        return P / W + 1e5 * pen;
     };
     auto residual = [&](const std::vector<double>& xv, AircraftEval* keep) {
         FlightCondition f;
@@ -218,11 +236,11 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
     if (tr.converged && to.allocation == TrimOptions::Allocation::MinPower && nv > ne) {
         // точки сравниваются на одном и том же балансе: невязка ≤ 5 % допуска (Fx 0.3 Н ≈ 5 Вт при 16 м/с)
         tolScale = 0.05;
-        {
-            std::vector<double> xt = x, rt = r;
-            if (newton(xt, rt, 8, nullptr)) { x = xt; r = rt; }
-        }
-        residual(x, nullptr);
+        std::vector<double> xt = x, rt = r;
+        const bool strict = newton(xt, rt, 8, nullptr);
+        if (strict) { x = xt; r = rt; }
+        else tr.note = "распределение по мощности пропущено: строгий баланс (5 % допуска) не достигнут";
+        if (strict) residual(x, nullptr);
         double f = lastObjective;
         const double fTol = std::max(1e-3 * f, 0.5 / W);  // шум мощности балансировки ~ 1–3 Вт (струя)
         // В продольной задаче боковые уравнения не решаются: зеркальные роторы (ступицы симметричны по y)
@@ -240,7 +258,7 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
                         mirrorPairs.push_back({i, j});
                 }
         double alpha = 0.05;
-        for (int it = 0; it < to.allocIter; ++it) {
+        for (int it = 0; strict && it < to.allocIter; ++it) {
             std::vector<std::vector<double>> J;
             std::vector<double> g;
             jacobian(x, r, f, J, &g);
