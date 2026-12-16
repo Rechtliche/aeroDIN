@@ -183,7 +183,7 @@ void Viewer3D::addPolyline(const QString& group, const Polyline& l, const QColor
 
 QStringList Viewer3D::layerNames() const {
     QStringList out;
-    for (auto& L : layers_) out << L->name;
+    for (auto& L : layers_) if (!out.contains(L->name)) out << L->name;   // одно имя — один слой (следы и т. п.)
     return out;
 }
 void Viewer3D::setLayerVisible(const QString& n, bool on) {

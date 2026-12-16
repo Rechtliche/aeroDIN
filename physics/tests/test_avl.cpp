@@ -112,9 +112,9 @@ int main() {
         }
         const std::string avl = T::dataDir() + "/avl/";
         // допуски — согласие двух реализаций VLM на одном входе; расхождения разобраны в README physics
-        // Clb: у нас на 11 % больше по модулю (разбор в README; ноги подковы на поверхности не нагружаем, как AVL)
+        // Clb: до исправления нормали в граничном условии было +11 % (разбор — README physics, раздел Clβ)
         const std::vector<std::pair<std::string, double>> tolWings{
-            {"CLtot", 0.03}, {"CLa", 0.02}, {"Cma", 0.03}, {"Xnp", 0.003}, {"CYb", 0.03}, {"Clb", 0.15}, {"Cnb", 0.03},
+            {"CLtot", 0.03}, {"CLa", 0.02}, {"Cma", 0.03}, {"Xnp", 0.003}, {"CYb", 0.03}, {"Clb", 0.05}, {"Cnb", 0.03},
             {"CLq", 0.02}, {"Cmq", 0.02}, {"Clp", 0.02}, {"Clr", 0.03}, {"Cnr", 0.05}};
         {
             core::AvlImport im = core::readAvl(avl + "vtol.avl");
@@ -126,7 +126,7 @@ int main() {
             // тела: в AVL — источники/диполи с подъёмной силой; у нас — теория тонкого тела (подъёмной силы
             // на цилиндрической части нет). Поэтому CLα и Xnp расходятся сильнее.
             const std::vector<std::pair<std::string, double>> tolBody{
-                {"CLtot", 0.05}, {"CLa", 0.08}, {"Cma", 0.08}, {"Xnp", 0.006}, {"CYb", 0.05}, {"Clb", 0.15}, {"Cnb", 0.08}};
+                {"CLtot", 0.05}, {"CLa", 0.08}, {"Cma", 0.08}, {"Xnp", 0.006}, {"CYb", 0.05}, {"Clb", 0.08}, {"Cnb", 0.08}};
             compare("AVL vtol_full.avl (с телами), st_full_20", "тела AVL", im.aircraft, readSt(avl + "results/st_full_20.txt"), true,
                     tolBody);
         }
@@ -134,9 +134,46 @@ int main() {
             Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
             ac.refPoint = {0.79414, 0, 0.12238};  // как в st_full_20
             const std::vector<std::pair<std::string, double>> tolProj{
-                {"CLa", 0.08}, {"Cma", 0.10}, {"Xnp", 0.008}, {"Clb", 0.15}, {"Cnb", 0.08}};
+                {"CLa", 0.08}, {"Cma", 0.10}, {"Xnp", 0.008}, {"Clb", 0.08}, {"Cnb", 0.08}};
             compare("Проект ред. 7.4 (реальные тела) против st_full_20", "проект 7.4", ac, readSt(avl + "results/st_full_20.txt"), true,
                     tolProj);
+        }
+        {
+            // Clβ крыла отдельно, 4 варианта (ref/avl_clb/README.md). Это вклад кривизны и установки — то, что
+            // создаётся наклоном нормалей. В режиме SweptAxis нормаль строится как в AVL (EC×EB, amake.f) —
+            // обязаны повторить AVL. Режим Surface (по умолчанию) — нормаль настоящей средней поверхности
+            // (сечения повёрнуты вокруг носка, как в geom::buildLattice) — отличается от AVL физически, печатаем.
+            VT_SECTION("Clβ крыла отдельно: 4 варианта против AVL (optvl 2.6)");
+            const std::string dir = std::string(VTOL_PHYSICS_REF_DIR) + "/avl_clb/";
+            const std::vector<std::pair<std::string, double>> var{
+                {"wing_flat", -0.00003}, {"wing_flat_angle", 0.00126}, {"wing_camb_noangle", 0.00622}, {"wing", 0.00753}};
+            for (const auto& [f, ref] : var) {
+                const Aircraft ac = core::readAvl(dir + f + ".avl").aircraft;
+                for (auto nm : {VlmOptions::NormalModel::SweptAxis, VlmOptions::NormalModel::Surface}) {
+                    EvalOptions eo;
+                    eo.viscous = false;
+                    eo.rotors = false;
+                    eo.vlm.bodies = false;
+                    eo.vlm.nChord = 12;
+                    eo.vlm.nSpanWing = 30;
+                    eo.vlm.normalModel = nm;
+                    double cl[2];
+                    for (int k = 0; k < 2; ++k) {
+                        FlightCondition fc;
+                        fc.airspeed = 20;
+                        fc.alphaDeg = 1.99;
+                        fc.betaDeg = k ? 1.0 : -1.0;
+                        // эталон AVL — в осях устойчивости: Cl' = Cl·cos α + Cn·sin α
+                        const Coefficients c = evaluateAircraft(ac, fc, eo).pr.coeffs;
+                        cl[k] = c.Cl * std::cos(deg2rad(fc.alphaDeg)) + c.Cn * std::sin(deg2rad(fc.alphaDeg));
+                    }
+                    const double clb = (cl[1] - cl[0]) / deg2rad(2.0);
+                    if (nm == VlmOptions::NormalModel::SweptAxis)
+                        T::near(f + ": Cl'β, нормаль как в AVL (SweptAxis)", clb, ref, std::max(0.03 * std::abs(ref), 3e-5));
+                    else
+                        T::report(true, f + ": Cl'β, нормаль поверхности (Surface), справочно", clb, ref, "", "—");
+                }
+            }
         }
     } catch (const std::exception& e) {
         std::printf("FAIL | исключение: %s\n", e.what());

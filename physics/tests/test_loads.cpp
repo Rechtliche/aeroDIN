@@ -440,6 +440,39 @@ void testSolver() {
         bool hint = false;
         for (const auto& m : pa1.messages) hint = hint || m.text.find("lift:wing") != std::string::npos;
         T::truth("auto: сообщение, какие роторы закреплены", hint);
+        // Rotor.mountedOn (контракт v0.6) имеет приоритет над геометрией
+        {
+            Aircraft af = ar;
+            af.rotors[0].hub = af.rotors[0].tiltPivot = {-1.0, 0.6, 0.05};  // 6,4 хорды перед осью: по геометрии не крепится
+            FlightCondition ff = fr;
+            PointResult g0 = s->solvePoint(af, ff, o0, sink);  // auto, mountedOn пусто
+            T::near("mountedOn пусто, ротор далеко: auto не крепит", sc(g0, "loads_rotors_mounted"), 0, 0);
+            af.rotors[0].mountedOn = "wing";
+            PointResult g1 = s->solvePoint(af, ff, o0, sink);
+            T::near("mountedOn = wing: ротор закреплён без геометрии", sc(g1, "loads_rotors_mounted"), 1, 0);
+            std::map<std::string, std::string> oe = o0;
+            oe["rotorMounts"] = "lift:wing";
+            PointResult g2 = s->solvePoint(af, ff, oe, sink);
+            T::rel("mountedOn = wing равно явному lift:wing (изгиб)", sc(g1, "loads_root_bending_Nm_wing"),
+                   sc(g2, "loads_root_bending_Nm_wing"), 1e-12);
+            bool fieldMsg = false;
+            for (const auto& m : g1.messages) fieldMsg = fieldMsg || m.text.find("mountedOn: lift:wing") != std::string::npos;
+            T::truth("auto: сообщение о креплении по mountedOn", fieldMsg);
+            // mountedSide = −1 при втулке справа: нагрузка идёт на левую половину
+            af.rotors[0].mountedSide = -1;
+            PointResult g3 = s->solvePoint(af, ff, o0, sink);
+            T::rel("mountedSide −1: левая половина получает то, что правая при +1",
+                   sc(g3, "loads_root_shear_N_wing_left") - sc(g0, "loads_root_shear_N_wing_left"),
+                   sc(g1, "loads_root_shear_N_wing") - sc(g0, "loads_root_shear_N_wing"), 1e-9);
+            T::truth("mountedSide −1: нагрузка левой изменилась (ротор есть)",
+                     std::fabs(sc(g3, "loads_root_shear_N_wing_left") - sc(g0, "loads_root_shear_N_wing_left")) > 1);
+            T::rel("mountedSide −1: правая без ротора", sc(g3, "loads_root_shear_N_wing"), sc(g0, "loads_root_shear_N_wing"), 1e-12);
+            // mountedOn на несуществующую поверхность: ошибка, а не молчаливый откат к геометрии
+            Aircraft ag = ar;
+            ag.rotors[0].mountedOn = "нет_такой";
+            PointResult g4 = s->solvePoint(ag, fr, o0, sink);
+            T::truth("mountedOn на несуществующую поверхность — Error", g4.status == Status::Error);
+        }
         // масса на штанге (между втулкой и крылом) и мотор rotor:lift относятся к правой половине
         Aircraft ab = ar;
         MassItem mot = pointMass("мотор", 0.2, r.hub);

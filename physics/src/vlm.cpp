@@ -199,12 +199,46 @@ VlmModel::VlmModel(const Aircraft& ac, const VlmOptions& opt)
                     const Vec3 d1 = p.corners[2] - p.corners[0], d2 = p.corners[1] - p.corners[3];
                     p.area = 0.5 * d1.cross(d2).norm();
                     const Vec3 sH = (p.B - p.A).normalized();
-                    const Vec3 n0 = ex.cross(sH).normalized();
+                    // проекция размаха полосы на плоскость y–z (поперечное V), правая половина
+                    const Vec3 sR = (Bo - Ai).normalized();
+                    Vec3 sYZr{0, sR.y, sR.z};
+                    sYZr = sYZr.norm() > 1e-12 ? sYZr.normalized() : sR;
+                    const Vec3 sYZ = side > 0 ? sYZr : Vec3{0, sYZr.y, -sYZr.z};  // как mir(B−A) у левой половины
                     const double xcp = x0 + 0.75 * (x1 - x0);
                     p.baseAngle = im - std::atan(cl.slopeAt(xcp));
-                    p.nBase = rotate(n0, sH, p.baseAngle);
+                    Vec3 n0, axis;
+                    if (opt.normalModel == VlmOptions::NormalModel::SweptAxis) {
+                        n0 = ex.cross(sH).normalized();
+                        axis = sH;
+                        p.nBase = rotate(n0, sH, p.baseAngle);
+                    } else {
+                        n0 = ex.cross(sYZ).normalized();
+                        axis = sYZ;
+                        if (opt.normalModel == VlmOptions::NormalModel::SpanYZ) {
+                            p.nBase = rotate(n0, sYZ, p.baseAngle);
+                        } else {
+                            // точная нормаль средней поверхности правой половины в контрольной точке
+                            const Vec3 n0r = ex.cross(sYZr).normalized();
+                            const double sc = sNodes[k] + fc * (sNodes[k + 1] - sNodes[k]);
+                            const double hs = 1e-4 * std::max(sNodes[k + 1] - sNodes[k], 1e-9);
+                            auto surf = [&](double s, double xi) {
+                                Vec3 le_; double c_, i_; std::size_t g_;
+                                sectionAt(s, le_, c_, i_, g_);
+                                const Vec3 e1 = rotate(ex, sYZr, i_), e3 = rotate(n0r, sYZr, i_);
+                                return le_ + (e1 * xi + e3 * interp1(cl.x, cl.z, xi)) * c_;
+                            };
+                            const Vec3 dS = (surf(std::min(sc + hs, L), xcp) - surf(std::max(sc - hs, 0.0), xcp));
+                            // ∂M/∂ξ = c·(e1 + z_c'·e3): наклон — тот же, что у других режимов (slopeAt)
+                            Vec3 leC; double cC, iC; std::size_t gC;
+                            sectionAt(sc, leC, cC, iC, gC);
+                            const Vec3 dX = rotate(ex, sYZr, iC) + rotate(n0r, sYZr, iC) * cl.slopeAt(xcp);
+                            Vec3 nr = dS.cross(dX).normalized();
+                            if (nr.dot(rotate(n0r, sYZr, p.baseAngle)) < 0) nr = nr * -1.0;
+                            p.nBase = side > 0 ? nr : Vec3{nr.x, -nr.y, nr.z};
+                        }
+                    }
                     p.strip = static_cast<int>(strips_.size());
-                    if (j == 0) { st.sHat = sH; st.n0 = n0; st.width = (p.B - p.A).norm(); }
+                    if (j == 0) { st.sHat = sH; st.sAxis = axis; st.n0 = n0; st.width = (p.B - p.A).norm(); }
                     st.panels.push_back(static_cast<int>(panels_.size()));
                     panels_.push_back(p);
                 }
@@ -348,8 +382,8 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
         for (std::size_t i = 0; i < n_; ++i) {
             const VlmPanel& p = panels_[i];
             const VlmStrip& st = strips_[p.strip];
-            const Vec3 n0 = st.n0;
-            const Vec3 n = rotate(n0, st.sHat, p.baseAngle + extra[i] + vt[p.strip]);
+            const double dA = extra[i] + vt[p.strip];
+            const Vec3 n = dA == 0 ? p.nBase : rotate(p.nBase, st.sAxis, dA);
             rhs[i] = -vC[i].dot(n);
         }
         sol.gamma = lu_.solve(rhs);
@@ -580,7 +614,7 @@ Coefficients coefficientsFrom(const Wrench& w, double a, double b, double q, dou
 std::shared_ptr<const VlmModel> vlmModelFor(const Aircraft& ac, const VlmOptions& opt) {
     std::ostringstream key;
     key.precision(10);
-    key << opt.nSpanWing << ',' << opt.nSpanOther << ',' << opt.nChord << ',' << opt.bodies << ',' << opt.coreFraction << ';';
+    key << opt.nSpanWing << ',' << opt.nSpanOther << ',' << opt.nChord << ',' << opt.bodies << ',' << opt.coreFraction << ';' << int(opt.normalModel) << ';';
     for (const auto& [k, v] : opt.jointDeg) key << k << '=' << v << ';';
     if (opt.groundZ) key << "g" << *opt.groundZ << ';';
     for (const auto& s : ac.surfaces) {

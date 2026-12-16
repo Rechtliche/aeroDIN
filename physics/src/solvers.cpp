@@ -6,6 +6,7 @@
 
 #include "vtol/mass.hpp"
 #include "vtol/physics/loads.hpp"
+#include "vtol/physics/noise.hpp"
 #include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/polardb.hpp"
@@ -119,6 +120,7 @@ static const std::vector<SolverInfo::Option>& driveOptions() {
         makeOption("batteryMaxCurrent", "Предельный ток батареи, А", "0", "0 — не проверять"),
         makeOption("extraCurrent_A", "Прочие потребители, А", "0", "авионика на той же батарее"),
         makeOption("bladeChordScale", "Множитель хорды лопасти", "1", "чувствительность; калибровка сохраняется"),
+        makeOption("bladeCdScale", "Множитель Cd лопасти", "1", "чувствительность мощности винта; поверх калибровки"),
         makeOption("stoppedRotorCd", "Cd остановленного винта", "1.0",
                    "по площади лопастей при потоке вдоль оси (флюгер ≈ 0.05); поток поперёк оси — 0.05")};
     return v;
@@ -142,7 +144,9 @@ public:
             makeOption("dragAreaExtra_m2", "Доп. сопротивление D/q", "0", "м²: шасси, антенны"),
             makeOption("groundEffect", "Влияние земли", "1", "если задана высота над землёй"),
             makeOption("fields", "Поля для 3D", "1", "0 — без сеток Cp и следа (быстрее)"),
-            makeOption("vortexCore", "Ядро вихря", "0.05", "радиус ядра в долях хорды: влияние на другие поверхности и тела")};
+            makeOption("vortexCore", "Ядро вихря", "0.05", "радиус ядра в долях хорды: влияние на другие поверхности и тела"),
+            makeOption("vlmNormal", "Нормаль панели", "surface",
+                       "surface — к средней поверхности (сечения повёрнуты вокруг носка); avl — как в AVL (поворот вокруг присоединённого вихря); spanyz")};
         static const SolverInfo vlm = makeInfo("vlm", "Вихревая решётка (VLM)",
                                     "подковы, Треффц, тела — тонкое тело, вязкая поправка α-коррекцией по полярам",
                                     CapSurface3D | CapBody | CapViscous | CapDerivatives | CapGroundEffect | CapFieldOutput | CapLoads,
@@ -336,7 +340,7 @@ public:
             if (!off.empty())
                 pr.messages.push_back(makeMessage(Message::Level::Info, "балансировка: выключены роторы " + off +
                                                   " (набор с наименьшей мощностью из " + std::to_string(rs.tried) + ")"));
-            if (rs.powerAll > 0 && rs.powerChosen > 0 && rs.powerChosen < 0.85 * rs.powerAll && !off.empty())
+            if (rs.powerAll > 0 && rs.powerChosen > 0 && rs.powerAll > 1.15 * rs.powerChosen && !off.empty())
                 pr.findings.push_back(makeFinding(DesignFinding::Severity::Info, "cruise_rotor_set_suboptimal", "performance",
                                        "Со всеми роторами мощность на " +
                                            std::to_string(static_cast<int>(std::lround(100 * (rs.powerAll / rs.powerChosen - 1)))) +
@@ -434,6 +438,7 @@ void registerSolvers(SolverRegistry& reg) {
     }
     reg.add(TrimSolver().info(), [] { return std::make_unique<TrimSolver>(); });
     registerLoads(reg);  // модуль loads (PR 17, тред ядра)
+    registerNoise(reg);  // модуль noise (тред GUI)
 }
 
 }  // namespace vtol::physics
