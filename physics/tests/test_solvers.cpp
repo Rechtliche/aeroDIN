@@ -254,6 +254,7 @@ void testConventional() {
     T::rel("CL балансировки = W/(qS)", t.coeffs.CL, clReq, 0.04);
     T::within("α балансировки, град", scalar(t, "trim_alpha_deg"), -4, 6);
     T::within("руль высоты, град", scalar(t, "trim_elevator_sym_deg"), -15, 15);
+    T::near("крейсер: несошедшихся полос VLM нет", scalar(t, "vlm_unconverged_strips"), 0, 0);
     const double rpm = scalar(t, "trim_rpm_pusher");
     T::within("обороты толкающего винта, об/мин", rpm, 1000, 13000);
     if (!t.rotors.empty()) {
@@ -397,6 +398,14 @@ void testTiltTriHover() {
         T::within("висение: download V-оперения < 2 % веса", -vt->second.force.z / (16.68 * kgf), 0, 0.02);
     }
     T::truth("висение: статус Ok (решение за срывом сошлось по мягкому критерию)", t.status == Status::Ok);
+    {
+        // полосы за срывом в струе не сходятся к цели: число в скаляре и предупреждение в результате
+        bool warn = false;
+        for (const auto& m : t.messages)
+            warn = warn || (m.level == Message::Level::Warning && m.text.find("полос не сошлись") != std::string::npos);
+        std::printf("   висение: несошедшихся полос VLM %g\n", scalar(t, "vlm_unconverged_strips"));
+        T::truth("висение: несошедшиеся полосы в струе отмечены (скаляр > 0 и Warning)", scalar(t, "vlm_unconverged_strips") > 0 && warn);
+    }
     // привод по модели electric: паспорт V6215-210KV (R0 0.0482 Ом, I0 2.6 А — по треду справки, PR 15)
     Aircraft ae = ac;
     for (auto& m : ae.motors) { m.r0 = 0.0482; m.i0 = 2.6; m.maxCurrent = 81; }

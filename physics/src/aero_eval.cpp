@@ -294,6 +294,8 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
     if (opt.surfaces && !ac.surfaces.empty() && (ev.V > 0.05 || !on.slips.empty())) {
         VlmOptions vo = opt.vlm;
         vo.jointDeg = jointAngles(acIn, fc);
+        if (opt.jointQuantDeg > 0)
+            for (auto& [k, v] : vo.jointDeg) v = opt.jointQuantDeg * std::round(v / opt.jointQuantDeg);
         if (opt.groundEffect && fc.heightAboveGround >= 0) vo.groundZ = ev.ref.z - fc.heightAboveGround;
         auto mdl = vlmModelFor(ac, vo);
         const VlmControls ctl = mdl->controlsFrom(fc.controlsDeg);
@@ -307,6 +309,15 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                 Message::Level::Info, "VLM: " + std::to_string(ev.vlm.stalledStrips) +
                                           " полос за срывом (|α| > 25°): нагрузка по поляре ±180°, точность ±0.2 по Cl; невязка " +
                                           std::to_string(ev.vlm.maxResidualClStalled)));
+        ev.pr.scalars["vlm_unconverged_strips"] = ev.vlm.unconvergedStrips;
+        if (ev.vlm.converged && ev.vlm.unconvergedStrips > 0)
+            ev.pr.messages.push_back(makeMessage(
+                Message::Level::Warning,
+                "VLM: " + std::to_string(ev.vlm.unconvergedStrips) +
+                    " полос не сошлись (невязка Cl, взвешенная долей наибольшего скоростного напора q/q_max: до срыва " + std::to_string(ev.vlm.maxResidualCl) + " при цели 0.002, за срывом " +
+                    std::to_string(ev.vlm.maxResidualClStalled) +
+                    " при цели 0.02): решение там неединственно, силы поверхностей могут меняться скачком при малом "
+                    "изменении входа (висение и переход в струе; производные и чувствительности по таким точкам шумят)"));
         for (const auto& [id, w] : ev.vlm.byComponent) ev.pr.byComponent[id] = w;
         total.force += ev.vlm.total.force;
         total.moment += ev.vlm.total.moment;
@@ -365,8 +376,8 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
             double worst = 0;
             std::string where;
             for (std::size_t i = 0; i < strips.size(); ++i) {
-                auto t = PolarDB::instance().table(strips[i].airfoil, std::clamp(ev.vlm.stripRe[i], 2.5e4, 6.4e6));
-                const double r = t->clMax > 0 ? ev.vlm.stripCl[i] / t->clMax : 0;
+                const double clMax = PolarDB::instance().clMaxAt(strips[i].airfoil, ev.vlm.stripRe[i]);
+                const double r = clMax > 0 ? ev.vlm.stripCl[i] / clMax : 0;
                 if (r > worst) { worst = r; where = "surface:" + strips[i].surfaceId; }
             }
             ev.pr.scalars["strip_cl_over_clmax_max"] = worst;

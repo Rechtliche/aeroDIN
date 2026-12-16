@@ -37,6 +37,9 @@ struct EvalOptions {
     // Порядок величины по NACA TR-464 (Hartman 1933, зафиксированный винт): T_c = D/(ρV²D²) 0,0227 при β 22°,
     // 0,0014 при 80°. Допущение, не эталон.
     double stoppedRotorCd = 1.0;
+    // Шаг округления углов поворотных узлов тел для VLM, град (0 — без округления). Нужен расчёту по времени:
+    // каждый новый угол — новая матрица влияния; наклон струи и тяги ротора не округляется.
+    double jointQuantDeg = 0;
 };
 
 EvalOptions evalOptionsFrom(const std::map<std::string, std::string>& o, const std::string& solverId);

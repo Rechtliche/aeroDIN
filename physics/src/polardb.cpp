@@ -251,8 +251,10 @@ std::shared_ptr<const Polar360> PolarDB::build(const Airfoil& af, double Re) con
     return t;
 }
 
-std::shared_ptr<const Polar360> PolarDB::table(const Airfoil& af, double Re) {
-    const std::string key = airfoilKey(af) + "@" + std::to_string(static_cast<long long>(Re));
+std::shared_ptr<const Polar360> PolarDB::table(const Airfoil& af, double Re) { return table(airfoilKey(af), af, Re); }
+
+std::shared_ptr<const Polar360> PolarDB::table(const std::string& afKey, const Airfoil& af, double Re) {
+    const std::string key = afKey + "@" + std::to_string(static_cast<long long>(Re));
     std::promise<std::shared_ptr<const Polar360>> mine;
     std::shared_future<std::shared_ptr<const Polar360>> f;
     bool owner = false;
@@ -280,14 +282,33 @@ std::shared_ptr<const Polar360> PolarDB::table(const Airfoil& af, double Re) {
     return f.get();
 }
 
+double PolarDB::clMaxAt(const Airfoil& af, double Re) {
+    const auto& g = reGrid();
+    Re = clampd(Re, g.front(), g.back());
+    std::size_t i = 1;
+    while (i + 1 < g.size() && g[i] < Re) ++i;
+    const double t = (std::log(Re) - std::log(g[i - 1])) / (std::log(g[i]) - std::log(g[i - 1]));
+    return (1 - t) * table(af, g[i - 1])->clMax + t * table(af, g[i])->clMax;
+}
+
 void PolarDB::eval(const Airfoil& af, double Re, double Mach, double a, double& cl, double& cd, double& cm) {
+    Lookup lk(af);
+    eval(lk, Re, Mach, a, cl, cd, cm);
+}
+
+PolarDB::Lookup::Lookup(const Airfoil& a) : af(&a), key(airfoilKey(a)), t(reGrid().size()) {}
+
+void PolarDB::eval(Lookup& lk, double Re, double Mach, double a, double& cl, double& cd, double& cm) {
     const auto& g = reGrid();
     Re = clampd(Re, g.front(), g.back());
     std::size_t i = 1;
     while (i + 1 < g.size() && g[i] < Re) ++i;
     const double t = (std::log(Re) - std::log(g[i - 1])) / (std::log(g[i]) - std::log(g[i - 1]));
     double l0, d0, m0, l1, d1, m1;
-    const auto t0 = table(af, g[i - 1]), t1 = table(af, g[i]);
+    if (!lk.t[i - 1]) lk.t[i - 1] = table(lk.key, *lk.af, g[i - 1]);
+    if (!lk.t[i]) lk.t[i] = table(lk.key, *lk.af, g[i]);
+    const auto& t0 = lk.t[i - 1];
+    const auto& t1 = lk.t[i];
     t0->eval(a, l0, d0, m0);
     t1->eval(a, l1, d1, m1);
     cl = l0 + t * (l1 - l0);
