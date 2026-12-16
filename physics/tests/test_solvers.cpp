@@ -178,7 +178,13 @@ void testRegistry() {
         {"bemt", {"nPsi", "driveEfficiency"}},
         {"coupled", {"nSpanWing", "nSpanOther", "nChord", "bodies", "viscous", "derivatives", "modes", "ref",
                      "dragAreaExtra_m2", "groundEffect", "slipstream"}},
-        {"trim", {"full6", "oei", "corridor", "mass", "freeControls"}}};
+        {"trim", {"full6", "oei", "corridor", "mass", "freeControls"}},
+        // performance и uncertainty до 2026-12-16 не были в registerSolvers — ядро и GUI их не видели
+        {"performance", {"vMin", "vMax", "vStep", "alphaMaxDeg", "reserve", "mass", "motorPowerMaxW", "driveEfficiency",
+                         "nSpanWing", "nChord", "nPsi"}},
+        {"uncertainty", {}},
+        {"loads", {}},
+        {"noise", {}}};
     for (const auto& [id, ks] : table) {
         T::truth("решатель " + id + " зарегистрирован", r.create(id) != nullptr);
         for (const auto& k : ks) T::truth(id + ": опция " + k + " объявлена", keys[id].count(k) == 1);
