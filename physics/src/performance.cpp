@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -323,6 +324,9 @@ public:
             const double vMax = optNum(o, "vMax", 35);
             const double vStep = std::max(optNum(o, "vStep", 1), 0.1);
             std::vector<PerfSample> samples;
+            struct PropEta { std::string id; double eta, J, V; };
+            std::vector<PropEta> propEtaAtV;  // КПД работающих винтов в ближайшей к fc.airspeed точке сетки
+            double bestDV = 1e30;
             Polar polar;
             polar.airfoil = "aircraft (trimmed)";
             Polyline pLine, rocLine;
@@ -408,6 +412,12 @@ public:
                     const Vec3 dir = -airVelocity(ft).normalized();
                     sp.excessN = (full.aero.force - tr.eval.aero.force).dot(dir);
                     sp.excessValid = true;
+                }
+                if (sp.feasible && std::abs(V - fc.airspeed) < bestDV) {
+                    bestDV = std::abs(V - fc.airspeed);
+                    propEtaAtV.clear();
+                    for (const auto& re : tr.eval.rotors)
+                        if (re.active && re.result.thrust > 0) propEtaAtV.push_back({re.id, re.result.efficiency, re.result.advanceRatio, V});
                 }
                 samples.push_back(sp);
                 if (sp.feasible) {
@@ -508,6 +518,19 @@ public:
             }
             if (lstall)
                 pr.messages.push_back(makeMessage(Message::Level::Info, "performance: на развёртке CLmax есть местный срыв (local_stall)"));
+            // замечание: винт работает в крейсере далеко от своего режима (у нулевой тяги) — η_винта < 0,4
+            for (const auto& pe : propEtaAtV) {
+                sc["perf_prop_eta_" + pe.id] = pe.eta;
+                sc["perf_prop_J_" + pe.id] = pe.J;
+                if (pe.eta < 0.4) {
+                    char t[200];
+                    std::snprintf(t, sizeof t, "Винт %s на %.0f м/с: КПД %.2f при J %.2f — работает у нулевой тяги", pe.id.c_str(),
+                                  pe.V, pe.eta, pe.J);
+                    pr.findings.push_back(makeFinding(DesignFinding::Severity::Warning, "cruise_propeller_efficiency_low",
+                                                      "performance", t, "rotor:" + pe.id, pe.eta, 0.4, "",
+                                                      "винт с большим шагом для крейсера, изменяемый шаг или выключение в крейсере"));
+                }
+            }
         } catch (const std::exception& e) {
             pr.status = Status::Error;
             pr.messages.push_back(makeMessage(Message::Level::Error, std::string("performance: ") + e.what()));

@@ -12,6 +12,8 @@
 #include "support/check.hpp"
 #include "support/project_json.hpp"
 #include "vtol/physics/performance.hpp"
+#include "vtol/physics/aero_eval.hpp"
+#include "vtol/physics/trim.hpp"
 #include "vtol/solver.hpp"
 #include "vtol/types.hpp"
 
@@ -298,14 +300,53 @@ void testTiltTri(Reg& reg) {
     // Лист 17 (450–560 Вт) — оценка проекта, не эталон: остановленные передние 22″ без флюгирования дают
     // сопротивление (stoppedRotorCd 1,0), и с паспортным мотором модель выше листа при любом наборе
     // винтов. Это печатается и выносится в описание PR. Проверяется физика: P_эл·1 ≥ D_планера·V (КПД ≤ 1).
-    bool okDV = false;
-    if (!prR.lines.empty() && !prR.polars.empty())
-        for (std::size_t i = 0; i < prR.lines[0].points.size() && i < prR.polars[0].points.size(); ++i)
-            if (std::abs(prR.lines[0].points[i].x - 20) < 1e-9) {
-                const double D = 0.5 * fc.atm.rho * 400 * ac.refArea * prR.polars[0].points[i].cd;
-                okDV = prR.lines[0].scalar[i] >= D * 20;
-            }
-    T::truth("P(20 м/с), только задний винт: P_эл ≥ D_планера·V (КПД ≤ 1)", okDV);
+    // Общий КПД η = D_планера·V/P_эл: винт 0,55–0,85 × привод 0,75–0,85 → коридор 0,40–0,75. Сопротивление
+    // остановленных винтов в D_планера не входит, поэтому для «только задний» η ниже на их долю.
+    // η на V = 20 м/с: cd и P интерполируются линейно по сетке скоростей
+    auto etaAt = [&](const PointResult& q, double V) {
+        if (q.lines.empty() || q.polars.empty()) return std::nan("");
+        const auto& L = q.lines[0];
+        const auto& pol = q.polars[0].points;
+        for (std::size_t i = 1; i < L.points.size() && i < pol.size(); ++i) {
+            const double v0 = L.points[i - 1].x, v1 = L.points[i].x;
+            if (V < v0 - 1e-9 || V > v1 + 1e-9) continue;
+            const double t = (V - v0) / (v1 - v0);
+            const double cd = pol[i - 1].cd + t * (pol[i].cd - pol[i - 1].cd);
+            const double P = L.scalar[i - 1] + t * (L.scalar[i] - L.scalar[i - 1]);
+            return 0.5 * fc.atm.rho * V * V * ac.refArea * cd * V / P;
+        }
+        return std::nan("");
+    };
+    const double etaAll = etaAt(pr, 20), etaTot = etaAt(prR, 20);
+    // Проверки, которые выполняются всегда (винт висения в крейсере может работать у нулевой тяги, так что
+    // нижней границы КПД нет): по каждому ротору η_винта ≤ η_Фруда = 2/(1 + √(1 + T/(q·A))), η_мот ≤ 1,
+    // и D_планера·V ≤ P_вала.
+    {
+        std::map<std::string, std::string> oo{{"nSpanWing", "16"}, {"nSpanOther", "8"}, {"nChord", "4"}, {"nPsi", "12"}, {"fields", "0"}};
+        physics::EvalOptions eo = physics::evalOptionsFrom(oo, "trim");
+        eo.rotors = true;
+        FlightCondition f20 = fc;
+        physics::TrimResult tr = physics::trimAircraft(ac, f20, eo, physics::TrimOptions{});
+        const double q = 0.5 * fc.atm.rho * 400;
+        bool okF = tr.converged, okM = true;
+        for (const auto& re : tr.eval.rotors) {
+            if (!re.active || !(re.result.thrust > 0)) continue;
+            double D = 0;
+            for (const auto& r : ac.rotors) if (r.id == re.id) D = r.diameter;
+            const double A = kPi * D * D / 4, etaF = 2 / (1 + std::sqrt(1 + re.result.thrust / (q * A)));
+            okF = okF && re.result.efficiency <= etaF;
+            if (re.electricModel) okM = okM && re.electric.efficiencyMotor <= 1;
+            std::printf("  %s: T %.2f Н, η_винта %.3f ≤ η_Фруда %.3f, J %.3f\n", re.id.c_str(), re.result.thrust,
+                        re.result.efficiency, etaF, re.result.advanceRatio);
+        }
+        T::truth("20 м/с, все винты: η_винта ≤ η_Фруда у каждого ротора", okF);
+        T::truth("20 м/с, все винты: η_мотора ≤ 1", okM);
+        T::truth("20 м/с, все винты: D_планера·V ≤ P_вала", etaAll > 0 && etaAll * tr.eval.electricPower <= tr.eval.shaftPower);
+    }
+    bool lowEta = false;
+    for (const auto& f : pr.findings) lowEta = lowEta || f.code == "cruise_propeller_efficiency_low";
+    T::truth("находка cruise_propeller_efficiency_low (винты висения у нулевой тяги на 20 м/с)", lowEta);
+    std::printf("tilt-tri η = D·V/P_эл на 20 м/с: три винта %.3f, только задний %.3f\n", etaAll, etaTot);
     T::truth("три винта в крейсере требуют не меньше мощности, чем один задний", pAll >= pRear);
     std::printf("tilt-tri P(20): три винта %.0f Вт, только задний %.0f Вт (лист 17: 450–560)\n", pAll, pRear);
     T::within("Kmax против ред. 6 16,8 (ориентир 10–20)", sc(pr, "perf_Kmax"), 10, 20);
