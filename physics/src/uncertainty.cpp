@@ -853,9 +853,11 @@ public:
                 makeOption("err.bodyHi", "Тела: доля тонкого тела до", "1.00", ""),
                 makeOption("err.ct", "CT лопасти, ±доля (2σ)", "0.20",
                            "явные станции лопасти; сверка BEMT (test_bemt, Beaver/DJI 9443): висение +5 %, слабая нагрузка +20…35 %"),
-                makeOption("err.cp", "Мощность винта при той же тяге, ±доля (2σ)", "0.032",
-                           "через bladeCdScale (Cd лопасти); нижняя оценка — невязка стенда Hobbywing V6215 по моменту "
-                           "−3,2…+1,2 %; перенос на другие винты не установлен"),
+                makeOption("err.cp", "Мощность винта в висении при той же тяге, ±доля (2σ)", "0.032",
+                           "через bladeCdScale (Cd лопасти, σ — по доле профильной мощности в висении, взвешенно по роторам); "
+                           "нижняя оценка — невязка подгонки на стенде Hobbywing V6215 по моменту −3,2…+1,2 %, перенос на "
+                           "другие винты не установлен. В крейсере доля профильной мощности больше — разброс мощности "
+                           "крейсера от того же множителя больше err.cp"),
                 makeOption("err.clb", "Clβ, ±доля (2σ)", "0.15", "сверка с AVL"),
                 makeOption("hover", "Висение", "auto", "auto — если есть роторы: мощность висения и запас тяги"),
                 makeOption("hoverSlipstream", "Обдув в висении", "constant",
@@ -995,9 +997,10 @@ public:
                         "CT лопасти: bladeChordScale; dlnCT/dln(хорда) = " + fmt(g) + ", σ множителя хорды " + fmt(u.sd)));
                 }
                 if (rotorsUsed && optNum(o, "err.cp", 0.032) > 0) {
-                    // множитель Cd лопасти BemtOptions::bladeCdScale; σ множителя — та, при которой σ(P при той же
-                    // тяге) = err.cp/2: dlnP/dln(Cd) по BEMT в висении при постоянной тяге (доля профильной мощности)
-                    double g = 0;
+                    // множитель Cd лопасти BemtOptions::bladeCdScale (один на все роторы); σ множителя — та, при которой
+                    // σ(P при той же тяге) = err.cp/2: g = Σ g_i·P_i / Σ P_i, g_i = dlnP_i/dln(Cd) по BEMT в висении
+                    // при постоянной тяге (доля профильной мощности), P_i — мощность ротора в той же точке
+                    double sumGP = 0, sumP = 0;
                     for (const auto& r : acIn.rotors) {
                         if (r.diameter <= 0) continue;
                         BemtOptions bo;
@@ -1012,10 +1015,10 @@ public:
                             const BemtResult s2 = solveBemt(bg2, w2, DiskInflow{}, r.spin, b2);
                             // поправка на невязку тяги бисекции: P ∝ T^1.5
                             const double p2 = s2.P * std::pow(s1.T / s2.T, 1.5);
-                            if (p2 > s1.P) g = std::log(p2 / s1.P) / std::log(1.05);
+                            if (p2 > s1.P) { sumGP += s1.P * std::log(p2 / s1.P) / std::log(1.05); sumP += s1.P; }
                         }
-                        break;
                     }
+                    const double g = sumP > 0 ? sumGP / sumP : 0;
                     if (g > 0.02) {
                         UncertainInput u;
                         u.name = "err:cp";
