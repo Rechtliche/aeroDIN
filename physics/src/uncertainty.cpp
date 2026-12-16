@@ -26,6 +26,13 @@ namespace vtol::physics {
 namespace {
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kInf = std::numeric_limits<double>::infinity();
+
+std::string fmt(double v) {
+    std::ostringstream os;
+    os.precision(4);
+    os << v;
+    return os.str();
+}
 constexpr double kZ95 = 1.6448536269514722;  // квантиль 0.95 нормального распределения
 }  // namespace
 
@@ -212,6 +219,7 @@ PropagationResult propagate(const UncertaintyModel& model, const std::vector<Unc
                     s.dQdx[i] = std::isfinite(yp) ? (yp - v) / h : (v - ym) / h;
                     res.notes.push_back(k + " по " + inputs[i].name + ": односторонняя разность (вторая сторона не посчиталась)");
                 }
+                bool errDone = false;
                 if (nz > 0 && wide[i].H > 0) {
                     const double H = wide[i].H;
                     const double a = valueOf(ys[wide[i].idx], k), b = valueOf(ys[wide[i].idx + 1], k);
@@ -221,16 +229,36 @@ PropagationResult propagate(const UncertaintyModel& model, const std::vector<Unc
                         s.deltaQ[i] = a - b;
                         s.halfStep[i] = H;
                         if (std::isfinite(c) && std::isfinite(d)) {
-                            // линейность: d(H) против d(H/2); шум разности оценок √5·√2·шум/(2H), допуск 3σ + 5 %
+                            // МНК-прямая по 5 точкам (0, ±H/2, ±H): наклон (квадратичный член на него не влияет —
+                            // точки симметричны), шум — по остаткам (3 степени свободы), а не только заданная константа
+                            const double sx2 = 2.5 * H * H;
+                            const double ym = (v + a + b + c + d) / 5;
+                            const double slope = (H * (a - b) + 0.5 * H * (c - d)) / sx2;
+                            double rss = 0;
+                            for (const auto& [xx, yy] : {std::pair{0.0, v}, {H, a}, {-H, b}, {0.5 * H, c}, {-0.5 * H, d}})
+                                rss += std::pow(yy - ym - slope * xx, 2);
+                            const double sRes = std::sqrt(rss / 3);
+                            s.dQdx[i] = slope;
+                            s.deltaQ[i] = 2 * H * slope;
+                            // 95 %: заданный шум — 2σ; измеренный по 3 степеням свободы — t(0,975; 3) = 3,18
+                            const double e95 = std::max(2 * nz, 3.18 * sRes) / std::sqrt(sx2);
+                            s.dQdxRelErr[i] = std::abs(slope) > 0 ? e95 / std::abs(slope) : kInf;
+                            errDone = true;
+                            if (sRes > 2 * nz)
+                                res.notes.push_back(k + " по " + inputs[i].name + ": разброс расчётов на шаге ±" + fmt(H) +
+                                                    " (σ ≈ " + fmt(sRes) + ") больше заданного шума " + fmt(nz) +
+                                                    " — погрешность производной оценена по нему");
+                            // линейность: d(H) против d(H/2) (кубический член или скачок решения), допуск 3σ
+                            // заданного шума + 5 % (остатки МНК сами содержат кубический член, поэтому не по ним)
                             const double dH = (a - b) / (2 * H), dH2 = (c - d) / H;
                             const double sig = std::sqrt(5.0) * std::sqrt(2.0) * nz / (2 * H);
                             if (std::abs(dH - dH2) > 3 * sig + 0.05 * std::abs(dH))
-                                res.notes.push_back(k + " по " + inputs[i].name + ": производная при шаге ±" + std::to_string(H) +
+                                res.notes.push_back(k + " по " + inputs[i].name + ": производная при шаге ±" + fmt(H) +
                                                     " и вдвое меньшем различается больше шума — величина нелинейна на шаге");
                         }
                     }
                 }
-                if (nz > 0 && std::isfinite(s.deltaQ[i]))
+                if (!errDone && nz > 0 && std::isfinite(s.deltaQ[i]))
                     s.dQdxRelErr[i] = std::abs(s.deltaQ[i]) > 0 ? 2 * std::sqrt(2.0) * nz / std::abs(s.deltaQ[i]) : kInf;
             }
         // линейная оценка (и доли дисперсии — для Монте-Карло тоже)
@@ -613,13 +641,6 @@ std::vector<std::string> splitList(const std::string& s) {
     }
     if (!cur.empty()) v.push_back(cur);
     return v;
-}
-
-std::string fmt(double v) {
-    std::ostringstream os;
-    os.precision(4);
-    os << v;
-    return os.str();
 }
 
 // Что меняет вход
@@ -1005,10 +1026,12 @@ public:
                 if (a != ySlip.end() && b != yNo.end() && b->second > 0) {
                     c.hoverNoSlip = true;
                     c.hoverSlipRatio = a->second / b->second;
+                    pr.scalars["hover_slipstream_ratio"] = c.hoverSlipRatio;
                     pr.messages.push_back(makeMessage(Message::Level::Info,
                         "висение: производные — trim без обдува поверхностей (slipstream=0, шум " + fmt(kNoSlipPowerNoiseW) +
                             " Вт); обдув (download оперения ∝ тяге) — множитель " + fmt(c.hoverSlipRatio) + " (" +
-                            fmt(100 * (c.hoverSlipRatio - 1)) + " %) из номинала; hoverSlipstream=full — с обдувом"));
+                            fmt(100 * (c.hoverSlipRatio - 1)) + " %) из номинала; изменение доли download по входам в производные не входит (tilt-tri по массе: −1,3 % "
+                            "к dlnP/dln m против МНК с обдувом); hoverSlipstream=full — с обдувом"));
                 }
             }
 
