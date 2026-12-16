@@ -312,7 +312,7 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
             ev.pr.messages.push_back(makeMessage(
                 Message::Level::Warning,
                 "VLM: " + std::to_string(ev.vlm.unconvergedStrips) +
-                    " полос не сошлись (невязка Cl до срыва " + std::to_string(ev.vlm.maxResidualCl) + " при цели 0.002, за срывом " +
+                    " полос не сошлись (невязка Cl, взвешенная долей наибольшего скоростного напора q/q_max: до срыва " + std::to_string(ev.vlm.maxResidualCl) + " при цели 0.002, за срывом " +
                     std::to_string(ev.vlm.maxResidualClStalled) +
                     " при цели 0.02): решение там неединственно, силы поверхностей могут меняться скачком при малом "
                     "изменении входа (висение и переход в струе; производные и чувствительности по таким точкам шумят)"));
