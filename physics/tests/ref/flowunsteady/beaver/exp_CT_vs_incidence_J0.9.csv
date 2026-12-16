@@ -1,0 +1,26 @@
+# Beaver (TU Delft), изолированный винт, J = 0.9, V = 40 м/с: CT = T/(ρ n² D⁴) от угла атаки оси винта.
+# Источник: Sinnige T. et al. (2019) "Wingtip-Mounted Propellers: Aerodynamic Analysis of Interaction Effects
+# and Comparison with Conventional Layout", J. Aircraft 56(1), Fig. 10 — оцифровка из FLOWUnsteady
+# (examples/propeller/propeller_incidence.jl, MIT).
+AOA_deg,CT
+-0.2,0.0541
+0.8,0.0543
+1.8,0.0546
+2.8,0.0551
+3.79,0.0559
+4.8,0.0569
+5.8,0.0579
+6.79,0.0587
+7.8,0.0595
+8.79,0.0602
+9.81,0.061
+10.79,0.0615
+11.8,0.062
+12.8,0.0624
+13.8,0.0634
+14.8,0.0647
+15.8,0.0661
+16.8,0.0672
+17.8,0.0674
+18.8,0.0694
+19.8,0.0731

@@ -19,6 +19,13 @@ EvalOptions evalOptionsFrom(const std::map<std::string, std::string>& o, const s
     if (solverId == "llt") e.vlm.nChord = 1;
     e.vlm.bodies = optNum(o, "bodies", 1) != 0;
     e.vlm.coreFraction = optNum(o, "vortexCore", e.vlm.coreFraction);
+    {
+        // нормаль панели: surface (по умолчанию) | avl (как EC×EB в AVL, для сверки) | spanyz
+        const std::string nm = optStr(o, "vlmNormal", "surface");
+        e.vlm.normalModel = nm == "avl"      ? VlmOptions::NormalModel::SweptAxis
+                            : nm == "spanyz" ? VlmOptions::NormalModel::SpanYZ
+                                             : VlmOptions::NormalModel::Surface;
+    }
     e.viscous = optNum(o, "viscous", 1) != 0;
     e.fields = optNum(o, "fields", 1) != 0;
     e.groundEffect = optNum(o, "groundEffect", 1) != 0;
@@ -27,6 +34,7 @@ EvalOptions evalOptionsFrom(const std::map<std::string, std::string>& o, const s
     e.bemt.nPsi = static_cast<int>(optNum(o, "nPsi", e.bemt.nPsi));
     e.bemt.driveEfficiency = optNum(o, "driveEfficiency", e.bemt.driveEfficiency);
     e.bemt.bladeChordScale = optNum(o, "bladeChordScale", e.bemt.bladeChordScale);
+    e.bemt.bladeCdScale = optNum(o, "bladeCdScale", e.bemt.bladeCdScale);
     e.drive = optStr(o, "drive", "auto");
     e.stoppedRotorCd = optNum(o, "stoppedRotorCd", e.stoppedRotorCd);
     e.electric.escEfficiency = optNum(o, "escEfficiency", e.electric.escEfficiency);
@@ -245,15 +253,20 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                 if (re.active) continue;
                 const Rotor& r = ac.rotors[i];
                 const BladeGeom bg = makeBlade(r, opt.bemt, 24);
-                double S = 0;
+                // площадь лопастей и её «осевая» часть: нормаль к лопасти отклонена от оси на угол установки β,
+                // нормальная сила плоской пластины ≈ Cd·sin(90° − β) → осевая составляющая ∝ Cd·cos²β
+                double S = 0, Sax = 0;
                 for (std::size_t k = 0; k < bg.r.size(); ++k) {
                     const double lo = k == 0 ? bg.Rhub : 0.5 * (bg.r[k - 1] + bg.r[k]);
                     const double hi = k + 1 == bg.r.size() ? bg.R : 0.5 * (bg.r[k] + bg.r[k + 1]);
-                    S += bg.chord[k] * (hi - lo);
+                    const double dS = bg.chord[k] * (hi - lo);
+                    S += dS;
+                    Sax += dS * std::pow(std::cos(bg.beta[k]), 2);
                 }
                 S *= bg.B;
+                Sax *= bg.B;
                 const double c = std::abs(re.pose.axis.normalized().dot(vAir / ev.V));
-                const double D = ev.q * S * (opt.stoppedRotorCd * c + 0.05 * (1 - c));
+                const double D = ev.q * (opt.stoppedRotorCd * Sax * c + 0.05 * S * (1 - c));
                 Wrench w;
                 w.ref = ev.ref;
                 w.force = vAir / ev.V * D;  // по потоку
