@@ -249,6 +249,103 @@ int main() {
             T::near("несимметричное: max |ΔH_NED|/|H| (кинематика кватерниона), 10 с", dH, 0, 1e-7);
         }
 
+        VT_SECTION("Гироскопика ротора (Rotor::inertiaKgM2)");
+        {
+            // тело без аэродинамики с одним ротором (силы ротора не считаются: eval.rotors = false)
+            Aircraft ac = emptyAircraft();
+            Rotor r;
+            r.id = "r";
+            r.hub = {0, 0, 0};
+            r.tiltPivot = {0, 0, 0};
+            r.thrustAxisCruise = {-1, 0, 0};
+            r.tiltMinDeg = 0;
+            r.tiltMaxDeg = 90;
+            r.diameter = 0.5;
+            r.spin = 1;
+            r.inertiaKgM2 = 0.002;
+            ac.rotors.push_back(r);
+            SimOptions so;
+            so.dt = 0.002;
+            so.tEnd = 4;
+            so.massOverride = 1;
+            so.stopAtGround = false;
+            so.eval.rotors = false;
+            so.eval.surfaces = false;
+            const double Om = 500, I = 0.2;
+            SimInputs in;
+            in.rotors["r"].rpm = Om * 60 / (2 * kPi);
+            // осесимметричное тело Iy = Iz = I, ось ротора по X: нутация q = a·cos(h_x t/I), r = a·sin(h_x t/I)
+            so.inertiaOverride = diag(0.5, I, I);
+            SimState s0;
+            s0.omegaBody = {0, 0.1, 0};
+            const SimResult res = simulate6dof(ac, FlightCondition{}, s0, in, nullptr, nullptr, so);
+            const double hx = res.samples.front().rotorMomentumBody.x;
+            T::near("|h| = I_r·Ω, Н·м·с", std::abs(hx), 0.002 * Om, 1e-12);
+            // spin +1 — вращение вокруг −n; n = (−1,0,0) геом. = (+1,0,0) связ. → ω_ротора по −X
+            T::near("направление h: spin +1 → вокруг −n (связ. X: −1)", hx / std::abs(hx), -1, 0);
+            double err = 0;
+            for (const auto& smp : res.samples) {
+                const double lt = hx * smp.t / I;
+                err = std::max(err, std::hypot(smp.s.omegaBody.y - 0.1 * std::cos(lt), smp.s.omegaBody.z - 0.1 * std::sin(lt)));
+            }
+            T::near("нутация: max |(q, r) − 0.1(cos, sin)(h_x t/I)|, 4 с", err, 0, 1e-8);
+            // несимметричное тело, произвольное вращение: L_NED = R·(I·ω + h) сохраняется
+            so.inertiaOverride = diag(0.3, 0.5, 0.7);
+            s0.omegaBody = {0.4, -0.3, 0.6};
+            s0.quat = quatFromEuler(0.2, 0.3, -0.5);
+            const SimResult r2 = simulate6dof(ac, FlightCondition{}, s0, in, nullptr, nullptr, so);
+            auto Lned = [](const SimSample& smp) {
+                const Vec3 w = smp.s.omegaBody;
+                const Vec3 lb = Vec3{0.3 * w.x, 0.5 * w.y, 0.7 * w.z} + smp.rotorMomentumBody;
+                const auto& q = smp.s.quat;
+                const double qw = q[0], x = q[1], y = q[2], z = q[3];
+                return Vec3{(1 - 2 * (y * y + z * z)) * lb.x + 2 * (x * y - qw * z) * lb.y + 2 * (x * z + qw * y) * lb.z,
+                            2 * (x * y + qw * z) * lb.x + (1 - 2 * (x * x + z * z)) * lb.y + 2 * (y * z - qw * x) * lb.z,
+                            2 * (x * z - qw * y) * lb.x + 2 * (y * z + qw * x) * lb.y + (1 - 2 * (x * x + y * y)) * lb.z};
+            };
+            const Vec3 L0 = Lned(r2.samples.front());
+            double dL = 0;
+            for (const auto& smp : r2.samples) dL = std::max(dL, (Lned(smp) - L0).norm() / L0.norm());
+            T::near("несимметричное тело + ротор: max |ΔL_NED|/|L|, 4 с", dL, 0, 1e-8);
+            // ḣ от наклона гондолы и от разгона: I·ω̇ = −ḣ при ω = 0
+            {
+                SimInputs it = in;
+                it.rotors["r"].tiltDeg = 45;
+                it.tiltRateDegS["r"] = 30;
+                SimState sz;
+                const auto d = stateDerivative(ac, sz, it, FlightCondition{}, so);
+                const Vec3 Iwd{0.3 * d[3], 0.5 * d[4], 0.7 * d[5]};
+                T::near("наклон 30°/с: |I·ω̇| = I_r·Ω·dθ/dt, Н·м", Iwd.norm(), 0.002 * Om * deg2rad(30), 1e-6);
+                SimSample smp;
+                stateDerivative(ac, sz, it, FlightCondition{}, so, &smp);
+                T::near("наклон: момент ⊥ h", Iwd.dot(smp.rotorMomentumBody) / (Iwd.norm() * smp.rotorMomentumBody.norm()), 0, 1e-6);
+                SimInputs iu = in;
+                iu.rpmRate["r"] = 600;  // об/мин/с
+                const auto d2 = stateDerivative(ac, sz, iu, FlightCondition{}, so);
+                // разгон: ḣ = I_r·Ω̇·(−X) → реакция на корпус I_x·ṗ = +I_r·Ω̇
+                T::near("разгон 600 об/мин/с: I_x·ṗ = I_r·Ω̇, Н·м", 0.3 * d2[3], 0.002 * 600 * 2 * kPi / 60, 1e-9);
+            }
+            // на упоре (90°) скорость наклона не даёт момента: гондола стоит
+            {
+                SimInputs it = in;
+                it.rotors["r"].tiltDeg = 95;
+                it.tiltRateDegS["r"] = 30;
+                SimState sz;
+                const auto d = stateDerivative(ac, sz, it, FlightCondition{}, so);
+                T::near("упор 90°, команда 95° и 30°/с: момент от наклона, Н·м", std::hypot(d[3], std::hypot(d[4], d[5])), 0, 0);
+                it.rotors["r"].tiltDeg = 90;
+                const auto d2 = stateDerivative(ac, sz, it, FlightCondition{}, so);
+                T::near("на упоре 90° и +30°/с (дальше упора): момент, Н·м", std::hypot(d2[3], std::hypot(d2[4], d2[5])), 0, 0);
+                it.tiltRateDegS["r"] = -30;
+                const auto d3 = stateDerivative(ac, sz, it, FlightCondition{}, so);
+                T::truth("на упоре 90° и −30°/с (от упора): момент есть", std::hypot(d3[3], std::hypot(d3[4], d3[5])) > 1e-6);
+            }
+            // программа входов заполняет скорость наклона
+            InputSchedule sch;
+            sch.channels["tilt:r"] = {{0, 0}, {3, 90}};
+            T::near("InputSchedule: скорость наклона на отрезке, град/с", sch.at(1.0, in).tiltRateDegS["r"], 30, 1e-12);
+        }
+
         VT_SECTION("Обычный самолёт: балансировка, фугоида, короткопериодика");
         {
             const Aircraft ac = conventional();

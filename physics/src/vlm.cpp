@@ -548,7 +548,7 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
         sol.gamma = lu_.solve(rhs);
         if (!viscous) break;
         double maxRes = 0, maxResSt = 0;
-        int nSt = 0;
+        int nSt = 0, nUnc = 0;
         for (std::size_t si = 0; si < ns; ++si) {
             const VlmStrip& st = strips_[si];
             if (stripV[si] < vDead) {  // полоса вне потока (висение, вне струи): нагрузки нет, Cl/Γ не определены
@@ -567,8 +567,14 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
             // невязка в долях наибольшего скоростного напора: в висении и переходе полосы вне струи
             // и в слабом подсосе несут малую нагрузку и не должны держать итерации
             const double wq = (stripV[si] / vMaxStrip) * (stripV[si] / vMaxStrip);
-            if (std::abs(aEff) <= kAttached) maxRes = std::max(maxRes, std::abs(res) * wq);
-            else { maxResSt = std::max(maxResSt, std::abs(res) * wq); ++nSt; }
+            if (std::abs(aEff) <= kAttached) {
+                maxRes = std::max(maxRes, std::abs(res) * wq);
+                if (std::abs(res) * wq >= 2e-3) ++nUnc;
+            } else {
+                maxResSt = std::max(maxResSt, std::abs(res) * wq);
+                ++nSt;
+                if (std::abs(res) * wq >= 2e-2) ++nUnc;
+            }
             // шаг виртуальной крутки: простая итерация (Cl_VLM ≈ 2π·vt), с секущей по истории полосы,
             // когда она есть — за срывом наклон cl(α) мал или отрицателен, и простая итерация еле идёт
             double step = 0.5 * res / (2 * kPi);
@@ -588,6 +594,7 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
         sol.maxResidualCl = maxRes;
         sol.maxResidualClStalled = maxResSt;
         sol.stalledStrips = nSt;
+        sol.unconvergedStrips = nUnc;
         if (maxRes < 2e-3 && maxResSt < 2e-2) break;
     }
     sol.converged = !viscous || (sol.maxResidualCl < 2e-2 && sol.maxResidualClStalled < 0.2);
