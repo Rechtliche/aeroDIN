@@ -365,8 +365,8 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
             double worst = 0;
             std::string where;
             for (std::size_t i = 0; i < strips.size(); ++i) {
-                auto t = PolarDB::instance().table(strips[i].airfoil, std::clamp(ev.vlm.stripRe[i], 2.5e4, 6.4e6));
-                const double r = t->clMax > 0 ? ev.vlm.stripCl[i] / t->clMax : 0;
+                const double clMax = PolarDB::instance().clMaxAt(strips[i].airfoil, ev.vlm.stripRe[i]);
+                const double r = clMax > 0 ? ev.vlm.stripCl[i] / clMax : 0;
                 if (r > worst) { worst = r; where = "surface:" + strips[i].surfaceId; }
             }
             ev.pr.scalars["strip_cl_over_clmax_max"] = worst;
