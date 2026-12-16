@@ -18,7 +18,7 @@
 - `Sweep.param` — строкой: `alpha`, `beta`, `airspeed`, `tilt`, `rpm`, `control`, `heightAboveGround`, `altitude`, `geometry` (с `target` — путь в проекте через `/`, индексы массивов числами: `surfaces/vtail/sections/1/chord`).
 - Перечисления — строками как в C++: `"role": "VTail"`, `"shape": "Revolution"`, `"role": "LiftAndCruise"`.
 - `tilt` у поверхности или тела: `{"pivot": [x,y,z], "axis": [0,1,0], "minDeg": 0, "maxDeg": 90, "controlName": "wing_tilt"}`.
-- Ротор: `ducted`, `ductChord`, `variablePitch`, `coaxialWith` (id), `mountedOn` (id поверхности, v0.6) и `mountedSide` (+1 правая, −1 левая, 0 по знаку y втулки; пишутся только если заданы). `RotorState.collectiveDeg` в кейсах.
+- Ротор: `ducted`, `ductChord`, `variablePitch`, `coaxialWith` (id), `mountedOn` (id поверхности, v0.6) и `mountedSide` (+1 правая, −1 левая, 0 по знаку y втулки; пишутся только если заданы), `inertiaKgM2` (v0.7: момент инерции винта с ротором мотора относительно оси, кг·м² при units "m"; при других единицах длины — кг·(ед.)², как `inertiaOwn`; 0 или нет — не задан). `RotorState.collectiveDeg` в кейсах.
 - `Airfoil.polars`: `[{"file": "polars/naca4412_re4e5.pol", "format": "xfoil", "Re": 4e5, "nCrit": 9, "source": "XFOIL 6.99"}]` или с `rows` прямо в JSON. При записи ядро сохраняет `file`, если он задан, а не `rows`.
 - `aircraft.configuration` — свободный текст для людей, решатели его не читают.
 - Файл v0.1 читается без изменений: отсутствующие поля получают значения по умолчанию.

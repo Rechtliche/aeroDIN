@@ -666,6 +666,7 @@ public:
                 std::none_of(ac.surfaces.begin(), ac.surfaces.end(), [&](const LiftingSurface& q) { return q.id == r.mountedOn; }))
                 e.push_back(w + "mountedOn \"" + r.mountedOn + "\" — нет такой поверхности");
             if (r.mountedSide < -1 || r.mountedSide > 1) e.push_back(w + "mountedSide должен быть −1, 0 или +1");
+            if (!(r.inertiaKgM2 >= 0)) e.push_back(w + "inertiaKgM2 должен быть ≥ 0");
         }
         for (const auto& m : ac.masses) {
             if (m.mass < 0) e.push_back("масса \"" + m.name + "\": отрицательная");

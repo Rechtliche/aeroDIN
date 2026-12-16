@@ -132,6 +132,10 @@ struct Rotor {
     // 0 — по знаку y втулки.
     std::string mountedOn;
     int mountedSide = 0;
+    // Момент инерции вращающейся части (винт + ротор мотора) относительно оси вращения, кг·м²
+    // (v0.7); 0 — не задан (решатель может оценить по массам attachedTo "rotor:<id>").
+    // Для гироскопического момента h = inertiaKgM2·Ω·spin·n.
+    double inertiaKgM2 = 0;
 };
 
 struct Motor {
