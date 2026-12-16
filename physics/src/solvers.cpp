@@ -7,6 +7,8 @@
 #include "vtol/mass.hpp"
 #include "vtol/physics/loads.hpp"
 #include "vtol/physics/noise.hpp"
+#include "vtol/physics/performance.hpp"
+#include "vtol/physics/uncertainty.hpp"
 #include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/polardb.hpp"
@@ -439,6 +441,8 @@ void registerSolvers(SolverRegistry& reg) {
     reg.add(TrimSolver().info(), [] { return std::make_unique<TrimSolver>(); });
     registerLoads(reg);  // модуль loads (PR 17, тред ядра)
     registerNoise(reg);  // модуль noise (тред GUI)
+    registerPerformance(reg);  // модуль performance (PR 18): до сих пор был только в собственном тесте
+    registerUncertainty(reg);  // модуль uncertainty (PR 19): базовые решатели берёт из своего реестра
 }
 
 }  // namespace vtol::physics
