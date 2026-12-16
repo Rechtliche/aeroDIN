@@ -565,7 +565,7 @@ void scalePolarRows(std::vector<std::array<double, 4>>& rows, double kClMax, dou
 // Решатель
 namespace {
 
-const char* kVersion = "0.1.3";
+const char* kVersion = "0.1.4";
 // σ шума мощности балансировки: с обдувом поверхностей полосы за срывом в струе дают σ 1,9–2,6 Вт, max 5 Вт
 // (замер МНК по 21 trim, тред физики и test_uncertainty, 2026-12-16); без обдува σ 0,001 Вт
 constexpr double kTrimPowerNoiseW = 3.0;
@@ -644,7 +644,7 @@ std::vector<std::string> splitList(const std::string& s) {
 }
 
 // Что меняет вход
-enum class Kind { Path, Mass, CgX, DragArea, Airspeed, Alpha, ErrClMax, ErrCd, ErrBody, ErrCt, ErrClb };
+enum class Kind { Path, Mass, CgX, DragArea, Airspeed, Alpha, ErrClMax, ErrCd, ErrBody, ErrCt, ErrCp, ErrClb };
 
 struct InputDef {
     Kind kind = Kind::Path;
@@ -772,7 +772,7 @@ UncertaintyOutputs evalModel(const Context& c, const std::vector<double>& x) {
     Aircraft ac = c.ac;
     FlightCondition fc = c.fc;
     auto o = c.fwd;
-    double kCl = 1, kCd = 1, kBody = 1, kCt = 1, kClb = 1;
+    double kCl = 1, kCd = 1, kBody = 1, kCt = 1, kCp = 1, kClb = 1;
     for (std::size_t i = 0; i < c.defs.size(); ++i) {
         const double v = x[i];
         switch (c.defs[i].kind) {
@@ -796,6 +796,7 @@ UncertaintyOutputs evalModel(const Context& c, const std::vector<double>& x) {
             case Kind::ErrCd: kCd = v; break;
             case Kind::ErrBody: kBody = v; break;
             case Kind::ErrCt: kCt = v; break;
+            case Kind::ErrCp: kCp = v; break;
             case Kind::ErrClb: kClb = v; break;
         }
     }
@@ -812,6 +813,12 @@ UncertaintyOutputs evalModel(const Context& c, const std::vector<double>& x) {
         os.precision(17);
         os << kCt * optNum(c.fwd, "bladeChordScale", 1.0);
         o["bladeChordScale"] = os.str();
+    }
+    if (kCp != 1) {
+        std::ostringstream os;
+        os.precision(17);
+        os << kCp * optNum(c.fwd, "bladeCdScale", 1.0);
+        o["bladeCdScale"] = os.str();
     }
     UncertaintyOutputs y = quantities(c, ac, fc, o);
     if (c.useBodyDelta)
@@ -846,6 +853,11 @@ public:
                 makeOption("err.bodyHi", "Тела: доля тонкого тела до", "1.00", ""),
                 makeOption("err.ct", "CT лопасти, ±доля (2σ)", "0.20",
                            "явные станции лопасти; сверка BEMT (test_bemt, Beaver/DJI 9443): висение +5 %, слабая нагрузка +20…35 %"),
+                makeOption("err.cp", "Мощность винта в висении при той же тяге, ±доля (2σ)", "0.032",
+                           "через bladeCdScale (Cd лопасти, σ — по доле профильной мощности в висении, взвешенно по роторам); "
+                           "нижняя оценка — невязка подгонки на стенде Hobbywing V6215 по моменту −3,2…+1,2 %, перенос на "
+                           "другие винты не установлен. В крейсере доля профильной мощности больше — разброс мощности "
+                           "крейсера от того же множителя больше err.cp"),
                 makeOption("err.clb", "Clβ, ±доля (2σ)", "0.15", "сверка с AVL"),
                 makeOption("hover", "Висение", "auto", "auto — если есть роторы: мощность висения и запас тяги"),
                 makeOption("hoverSlipstream", "Обдув в висении", "constant",
@@ -922,7 +934,7 @@ public:
             const bool viscous = optNum(o, "viscous", 1) != 0;
             const bool aero = fc.airspeed > 0.5 && !acIn.surfaces.empty();
             bool bodiesOn = optNum(o, "bodies", 1) != 0 && !acIn.bodies.empty() && aero;
-            bool ctOn = false;
+            bool ctOn = false, cpOn = false;
             if (methods) {
                 if (viscous && !acIn.surfaces.empty()) {
                     UncertainInput u;
@@ -983,6 +995,41 @@ public:
                     ctOn = true;
                     pr.messages.push_back(makeMessage(Message::Level::Info,
                         "CT лопасти: bladeChordScale; dlnCT/dln(хорда) = " + fmt(g) + ", σ множителя хорды " + fmt(u.sd)));
+                }
+                if (rotorsUsed && optNum(o, "err.cp", 0.032) > 0) {
+                    // множитель Cd лопасти BemtOptions::bladeCdScale (один на все роторы); σ множителя — та, при которой
+                    // σ(P при той же тяге) = err.cp/2: g = Σ g_i·P_i / Σ P_i, g_i = dlnP_i/dln(Cd) по BEMT в висении
+                    // при постоянной тяге (доля профильной мощности), P_i — мощность ротора в той же точке
+                    double sumGP = 0, sumP = 0;
+                    for (const auto& r : acIn.rotors) {
+                        if (r.diameter <= 0) continue;
+                        BemtOptions bo;
+                        bo.rho = fc.atm.rho; bo.mu = fc.atm.mu; bo.a = fc.atm.a;
+                        BemtOptions b2 = bo;
+                        b2.bladeCdScale = 1.05;
+                        const double wMax = rotorOmegaMax(acIn, r, fc.atm.a);
+                        const BladeGeom bg1 = makeBlade(r, bo), bg2 = makeBlade(r, b2);
+                        const BemtResult s1 = solveBemt(bg1, 0.6 * wMax, DiskInflow{}, r.spin, bo);
+                        const double w2 = omegaForThrust(bg2, s1.T, DiskInflow{}, r.spin, b2, 2 * wMax);
+                        if (s1.T > 0 && s1.P > 0 && w2 > 0) {
+                            const BemtResult s2 = solveBemt(bg2, w2, DiskInflow{}, r.spin, b2);
+                            // поправка на невязку тяги бисекции: P ∝ T^1.5
+                            const double p2 = s2.P * std::pow(s1.T / s2.T, 1.5);
+                            if (p2 > s1.P) { sumGP += s1.P * std::log(p2 / s1.P) / std::log(1.05); sumP += s1.P; }
+                        }
+                    }
+                    const double g = sumP > 0 ? sumGP / sumP : 0;
+                    if (g > 0.02) {
+                        UncertainInput u;
+                        u.name = "err:cp";
+                        u.nominal = u.mean = 1;
+                        u.sd = optNum(o, "err.cp", 0.032) / 2 / g;
+                        addIn({Kind::ErrCp, ""}, u);
+                        cpOn = true;
+                        pr.messages.push_back(makeMessage(Message::Level::Info,
+                            "мощность винта: bladeCdScale; dlnP/dln(Cd) при той же тяге = " + fmt(g) + ", σ множителя Cd " +
+                                fmt(u.sd)));
+                    }
                 }
                 if (aero) {
                     UncertainInput u;
@@ -1092,8 +1139,10 @@ public:
                     "(20000), если есть равномерные входы, иначе нормальные квантили"));
             if (r.q.count("power_hover_W") || r.q.count("power_cruise_W"))
                 pr.messages.push_back(makeMessage(Message::Level::Warning,
-                    "uncertainty: разброс мощности занижен — нет погрешности винта по мощности (err:cp ждёт опцию bladeCdScale). "
-                    "Нижняя оценка: невязка стенда Hobbywing V6215 по моменту −3.2…+1.2 %; перенос на другие винты не установлен"));
+                    cpOn ? std::string("uncertainty: err:cp — нижняя оценка погрешности винта по мощности (невязка стенда Hobbywing "
+                                       "V6215 по моменту −3,2…+1,2 %); перенос на другие винты не установлен — разброс мощности "
+                                       "может быть занижен")
+                         : std::string("uncertainty: разброс мощности занижен — погрешность винта по мощности (err:cp) не учтена")));
             // шум балансировки (trim): оценка погрешности производной √2·шум/|ΔQ| при выбранном шаге
             for (const char* q : {"power_hover_W", "power_cruise_W"}) {
                 auto it = r.q.find(q);
