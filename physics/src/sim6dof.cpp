@@ -55,6 +55,13 @@ Vec3 mulT(const Mat3& A, const Vec3& v) {
             A[0][2] * v.x + A[1][2] * v.y + A[2][2] * v.z};
 }
 
+double slopeChannel(const std::vector<std::pair<double, double>>& c, double t) {
+    if (c.size() < 2 || t < c.front().first || t >= c.back().first) return 0;
+    for (std::size_t i = 1; i < c.size(); ++i)
+        if (t < c[i].first) return (c[i].second - c[i - 1].second) / std::max(c[i].first - c[i - 1].first, 1e-12);
+    return 0;
+}
+
 double lerpChannel(const std::vector<std::pair<double, double>>& c, double t, bool step) {
     if (c.empty()) return 0;
     if (t <= c.front().first) return c.front().second;
@@ -116,8 +123,14 @@ SimInputs InputSchedule::at(double t, const SimInputs& base) const {
         const std::string kind = p == std::string::npos ? key : key.substr(0, p);
         const std::string id = p == std::string::npos ? "" : key.substr(p + 1);
         if (kind == "ctl") in.controlsDeg[id] = lerpChannel(c, t, false);
-        else if (kind == "rpm") { in.rotors[id].rpm = lerpChannel(c, t, false); in.rotors[id].thrustN = 0; }
-        else if (kind == "tilt") in.rotors[id].tiltDeg = lerpChannel(c, t, false);
+        else if (kind == "rpm") {
+            in.rotors[id].rpm = lerpChannel(c, t, false);
+            in.rotors[id].thrustN = 0;
+            in.rpmRate[id] = slopeChannel(c, t);
+        } else if (kind == "tilt") {
+            in.rotors[id].tiltDeg = lerpChannel(c, t, false);
+            in.tiltRateDegS[id] = slopeChannel(c, t);
+        }
         else if (kind == "on") in.rotors[id].enabled = lerpChannel(c, t, true) > 0.5;
         else if (kind == "fx") in.extraForceBody.x = lerpChannel(c, t, false);
         else if (kind == "fz") in.extraForceBody.z = lerpChannel(c, t, false);
@@ -179,10 +192,35 @@ std::array<double, 13> stateDerivative(const Aircraft& acIn, const SimState& s, 
         pe = ev.electricPower;
         for (const auto& re : ev.rotors) rpm[re.id] = re.omega * 60 / (2 * kPi);
     }
+    // гироскопика роторов: h и ḣ в связанных осях
+    Vec3 hB, hdB;
+    for (const auto& r : acIn.rotors) {
+        if (r.inertiaKgM2 <= 0) continue;
+        auto it = fc.rotors.find(r.id);
+        const RotorState st = it == fc.rotors.end() ? RotorState{} : it->second;
+        if (!st.enabled) continue;
+        double om = st.rpm * 2 * kPi / 60;
+        if (om <= 0) {
+            auto ir = rpm.find(r.id);
+            om = ir == rpm.end() ? 0.0 : ir->second * 2 * kPi / 60;
+        }
+        if (om <= 0) continue;
+        const double tilt = rotorTilt(r, fc);
+        const Vec3 n = rotorPose(r, tilt).axis;
+        const Vec3 dir = n * (-static_cast<double>(r.spin));  // вектор угловой скорости ротора / Ω
+        hB += geomToBody(dir * (r.inertiaKgM2 * om));
+        auto tr = in.tiltRateDegS.find(r.id);
+        auto rr = in.rpmRate.find(r.id);
+        const double tiltRate = tr == in.tiltRateDegS.end() ? 0.0 : deg2rad(tr->second);
+        const double omRate = rr == in.rpmRate.end() ? 0.0 : rr->second * 2 * kPi / 60;
+        Vec3 dn;
+        if (tiltRate != 0) dn = r.tiltAxis.normalized().cross(n) * (-static_cast<double>(r.spin));  // ∂n/∂θ = k × n
+        hdB += geomToBody((dir * omRate + dn * (om * tiltRate)) * r.inertiaKgM2);
+    }
     const Vec3 v = s.vBody, w = s.omegaBody;
     const Vec3 gB = mulT(R, Vec3{0, 0, kG});
     const Vec3 vd = F / ms.m + gB - w.cross(v);
-    const Vec3 wd = solve3(ms.Ib, M - w.cross(mul(ms.Ib, w)));
+    const Vec3 wd = solve3(ms.Ib, M - w.cross(mul(ms.Ib, w) + hB) - hdB);
     const Vec3 rd = mul(R, v);
     const auto& q = s.quat;
     const double qd0 = 0.5 * (-q[1] * w.x - q[2] * w.y - q[3] * w.z), qd1 = 0.5 * (q[0] * w.x + q[2] * w.z - q[3] * w.y),
@@ -200,6 +238,7 @@ std::array<double, 13> stateDerivative(const Aircraft& acIn, const SimState& s, 
         sample->height = opt.altitude0 - s.posNED.z;
         sample->forceBody = F;
         sample->momentBody = M;
+        sample->rotorMomentumBody = hB;
         sample->electricPower = pe;
         sample->mass = ms.m;
         sample->rpm = rpm;
