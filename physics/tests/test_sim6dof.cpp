@@ -325,6 +325,21 @@ int main() {
                 // разгон: ḣ = I_r·Ω̇·(−X) → реакция на корпус I_x·ṗ = +I_r·Ω̇
                 T::near("разгон 600 об/мин/с: I_x·ṗ = I_r·Ω̇, Н·м", 0.3 * d2[3], 0.002 * 600 * 2 * kPi / 60, 1e-9);
             }
+            // на упоре (90°) скорость наклона не даёт момента: гондола стоит
+            {
+                SimInputs it = in;
+                it.rotors["r"].tiltDeg = 95;
+                it.tiltRateDegS["r"] = 30;
+                SimState sz;
+                const auto d = stateDerivative(ac, sz, it, FlightCondition{}, so);
+                T::near("упор 90°, команда 95° и 30°/с: момент от наклона, Н·м", std::hypot(d[3], std::hypot(d[4], d[5])), 0, 0);
+                it.rotors["r"].tiltDeg = 90;
+                const auto d2 = stateDerivative(ac, sz, it, FlightCondition{}, so);
+                T::near("на упоре 90° и +30°/с (дальше упора): момент, Н·м", std::hypot(d2[3], std::hypot(d2[4], d2[5])), 0, 0);
+                it.tiltRateDegS["r"] = -30;
+                const auto d3 = stateDerivative(ac, sz, it, FlightCondition{}, so);
+                T::truth("на упоре 90° и −30°/с (от упора): момент есть", std::hypot(d3[3], std::hypot(d3[4], d3[5])) > 1e-6);
+            }
             // программа входов заполняет скорость наклона
             InputSchedule sch;
             sch.channels["tilt:r"] = {{0, 0}, {3, 90}};

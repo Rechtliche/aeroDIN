@@ -211,7 +211,13 @@ std::array<double, 13> stateDerivative(const Aircraft& acIn, const SimState& s, 
         hB += geomToBody(dir * (r.inertiaKgM2 * om));
         auto tr = in.tiltRateDegS.find(r.id);
         auto rr = in.rpmRate.find(r.id);
-        const double tiltRate = tr == in.tiltRateDegS.end() ? 0.0 : deg2rad(tr->second);
+        double tiltRate = tr == in.tiltRateDegS.end() ? 0.0 : deg2rad(tr->second);
+        {
+            // на упоре гондола стоит: команда за пределами хода не вращает ось
+            const double lo = std::min(r.tiltMinDeg, r.tiltMaxDeg), hi = std::max(r.tiltMinDeg, r.tiltMaxDeg);
+            const double cmd = st.tiltDeg;
+            if ((cmd <= lo && tiltRate < 0) || (cmd >= hi && tiltRate > 0) || cmd < lo || cmd > hi) tiltRate = 0;
+        }
         const double omRate = rr == in.rpmRate.end() ? 0.0 : rr->second * 2 * kPi / 60;
         Vec3 dn;
         if (tiltRate != 0) dn = r.tiltAxis.normalized().cross(n) * (-static_cast<double>(r.spin));  // ∂n/∂θ = k × n
