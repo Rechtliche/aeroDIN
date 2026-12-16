@@ -309,6 +309,15 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                 Message::Level::Info, "VLM: " + std::to_string(ev.vlm.stalledStrips) +
                                           " полос за срывом (|α| > 25°): нагрузка по поляре ±180°, точность ±0.2 по Cl; невязка " +
                                           std::to_string(ev.vlm.maxResidualClStalled)));
+        ev.pr.scalars["vlm_unconverged_strips"] = ev.vlm.unconvergedStrips;
+        if (ev.vlm.converged && ev.vlm.unconvergedStrips > 0)
+            ev.pr.messages.push_back(makeMessage(
+                Message::Level::Warning,
+                "VLM: " + std::to_string(ev.vlm.unconvergedStrips) +
+                    " полос не сошлись (невязка Cl, взвешенная долей наибольшего скоростного напора q/q_max: до срыва " + std::to_string(ev.vlm.maxResidualCl) + " при цели 0.002, за срывом " +
+                    std::to_string(ev.vlm.maxResidualClStalled) +
+                    " при цели 0.02): решение там неединственно, силы поверхностей могут меняться скачком при малом "
+                    "изменении входа (висение и переход в струе; производные и чувствительности по таким точкам шумят)"));
         for (const auto& [id, w] : ev.vlm.byComponent) ev.pr.byComponent[id] = w;
         total.force += ev.vlm.total.force;
         total.moment += ev.vlm.total.moment;
