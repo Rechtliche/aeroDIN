@@ -119,6 +119,7 @@ static const std::vector<SolverInfo::Option>& driveOptions() {
         makeOption("batteryMaxCurrent", "Предельный ток батареи, А", "0", "0 — не проверять"),
         makeOption("extraCurrent_A", "Прочие потребители, А", "0", "авионика на той же батарее"),
         makeOption("bladeChordScale", "Множитель хорды лопасти", "1", "чувствительность; калибровка сохраняется"),
+        makeOption("bladeCdScale", "Множитель Cd лопасти", "1", "чувствительность мощности винта; поверх калибровки"),
         makeOption("stoppedRotorCd", "Cd остановленного винта", "1.0",
                    "по площади лопастей при потоке вдоль оси (флюгер ≈ 0.05); поток поперёк оси — 0.05")};
     return v;
@@ -336,7 +337,7 @@ public:
             if (!off.empty())
                 pr.messages.push_back(makeMessage(Message::Level::Info, "балансировка: выключены роторы " + off +
                                                   " (набор с наименьшей мощностью из " + std::to_string(rs.tried) + ")"));
-            if (rs.powerAll > 0 && rs.powerChosen > 0 && rs.powerChosen < 0.85 * rs.powerAll && !off.empty())
+            if (rs.powerAll > 0 && rs.powerChosen > 0 && rs.powerAll > 1.15 * rs.powerChosen && !off.empty())
                 pr.findings.push_back(makeFinding(DesignFinding::Severity::Info, "cruise_rotor_set_suboptimal", "performance",
                                        "Со всеми роторами мощность на " +
                                            std::to_string(static_cast<int>(std::lround(100 * (rs.powerAll / rs.powerChosen - 1)))) +
