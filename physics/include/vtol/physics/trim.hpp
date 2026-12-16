@@ -37,4 +37,21 @@ struct TrimResult {
 
 TrimResult trimAircraft(const Aircraft& ac, const FlightCondition& fc, const EvalOptions& eo, const TrimOptions& to);
 
+// Набор работающих роторов. spec: "all" — все включённые без заданных оборотов (как trimAircraft);
+// "auto" — при V ≥ 5 м/с перебрать наборы и взять выполнимый с наименьшей электрической мощностью
+// (зеркальные пары роторов включаются и выключаются вместе, чтобы не нарушать симметрию; при V < 5 м/с — all);
+// "id1,id2,…" — работают только эти, остальные свободные выключены (enabled = false).
+// Выключенный ротор — остановленный, с сопротивлением лопастей (EvalOptions::stoppedRotorCd, см. aero_eval.hpp).
+// По умолчанию решатель trim берёт "all": какие винты работают в крейсере — решение о схеме, не решателя.
+struct RotorSetTrim {
+    TrimResult trim;
+    FlightCondition fc;                 // условие с выключенными роторами, по которому найден trim
+    std::vector<std::string> used;      // работающие свободные роторы
+    double powerAll = -1;               // Вт, мощность при всех роторах (если считалась и выполнима)
+    double powerChosen = -1;            // Вт, у выбранного набора
+    int tried = 0;                      // сколько наборов просчитано
+};
+RotorSetTrim trimWithRotorSet(const Aircraft& ac, const FlightCondition& fc, const EvalOptions& eo, const TrimOptions& to,
+                              const std::string& spec);
+
 }  // namespace vtol::physics

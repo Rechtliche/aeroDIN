@@ -284,7 +284,7 @@ public:
                 makeOption("n", "Перегрузка n", "", "пусто — точка как задана; число — подобрать режим под n; design / design- — по V–n"),
                 makeOption("mode", "Как получить n", "", "trim (балансировка, n > 0), alpha (подбор α при заданных рулях), point"),
                 makeOption("elasticAxis", "Упругая ось, доля хорды", "0.25", "ось кручения и точка моментов сечения"),
-                makeOption("rotorMounts", "Роторы на поверхностях", "auto", "auto — по геометрии; none; или rotorId:surfaceId через запятую"),
+                makeOption("rotorMounts", "Роторы на поверхностях", "auto", "auto — по полю Rotor.mountedOn, для незаданных по геометрии; none; или rotorId:surfaceId через запятую"),
                 makeOption("rootStation", "Станция у борта, м", "", "м от оси вдоль половины (изгиб у борта); body — по полуширине фюзеляжа у корневой хорды"),
                 makeOption("massRelief", "Разгрузка массами", "auto", "auto — массы в плане половины и surface:<id>; none — без разгрузки"),
                 makeOption("safetyFactor", "Коэффициент безопасности", "1.5", "расчётная = эксплуатационная × f (CS-VLA 303)"),
@@ -600,7 +600,7 @@ private:
                                                       " % (струи винтов: направление сопротивления полос взято по набегающему потоку)"));
         }
 
-        // ---- роторы на поверхностях: rotorMounts = auto (по геометрии) | none | rotorId:surfaceId,...
+        // ---- роторы на поверхностях: rotorMounts = auto (mountedOn, затем геометрия) | none | rotorId:surfaceId,...
         const Vec3 Fext = ev.pr.total.force;
         struct Mount { Half* half = nullptr; Vec3 hub, pivot, onSurface; };
         std::map<std::string, Mount> mounts;
@@ -627,8 +627,21 @@ private:
         };
         const std::string mountOpt = optStr(o, "rotorMounts", "auto");
         if (mountOpt == "auto") {
-            std::string list;
-            for (const auto& rot : ac.rotors)
+            // 1) явное крепление из модели (контракт v0.6: Rotor.mountedOn / mountedSide) — первым;
+            // 2) геометрия — только для роторов без mountedOn.
+            std::string listField, list;
+            for (const auto& rot : ac.rotors) {
+                if (rot.mountedOn.empty()) continue;
+                const double ySide = rot.mountedSide != 0 ? double(rot.mountedSide) : rot.hub.y;
+                Half* h = halfFor(rot.mountedOn, ySide);
+                if (!h)
+                    throw std::runtime_error("ротор " + rot.id + ": mountedOn \"" + rot.mountedOn +
+                                             "\" — нет такой несущей поверхности в расчёте нагрузок");
+                addMount(rot, h);
+                listField += (listField.empty() ? "" : ", ") + rot.id + ":" + h->key;
+            }
+            for (const auto& rot : ac.rotors) {
+                if (!rot.mountedOn.empty()) continue;
                 for (auto& [k, h] : halves) {
                     const Vec3& pv = rot.tiltPivot;
                     if ((h.side > 0 && pv.y < 1e-3 && h.rootAx.eSpan.y > 0.3) || (h.side < 0 && pv.y > -1e-3)) continue;
@@ -644,6 +657,9 @@ private:
                         break;
                     }
                 }
+            }
+            if (!listField.empty())
+                msg.push_back(makeMessage(Message::Level::Info, "loads: роторы на поверхностях по полю mountedOn: " + listField));
             if (!list.empty())
                 msg.push_back(makeMessage(Message::Level::Info,
                                           "loads: роторы на поверхностях определены по геометрии (ось поворота в плане половины, "
