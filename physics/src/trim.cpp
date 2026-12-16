@@ -60,7 +60,25 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
         if (!st.enabled || st.rpm > 0) continue;
         const double wm = rotorOmegaMax(ac, r, fc0.atm.a);
         omegaMax[r.id] = wm;
-        vars.push_back({Var::Rotor, r.id, 0.5 * wm, 0.0, wm});
+        double wlo = 0.0;
+        // MinPower: обороты не ниже тех, при которых тяга ≈ 0 в набегающем потоке — ветвь авторотации
+        // (тормозящий винт) исключена границей, иначе спуск застревает в ней: по оборотам |T| там сначала растёт
+        // (16 м/с: задний винт −3.9 Н, локальный минимум 597 Вт при глобальном 578 Вт)
+        if (to.allocation == TrimOptions::Allocation::MinPower) {
+            const Vec3 a = rotorPose(r, rotorTilt(r, fc0)).axis;
+            const Vec3 va = airVelocity(fc0);
+            DiskInflow in;
+            in.Va = -va.dot(a);
+            in.Vp = (va - a * va.dot(a)).norm();
+            if (in.Va > 1.0) {
+                BladeGeom b = makeBlade(r, eo.bemt);
+                BemtOptions bo = eo.bemt;
+                bo.rho = fc0.atm.rho; bo.mu = fc0.atm.mu; bo.a = fc0.atm.a;
+                const double w0 = omegaForThrust(b, 1e-3 * W, in, r.spin, bo, wm);
+                if (w0 > 0 && w0 < 0.95 * wm) wlo = w0;
+            }
+        }
+        vars.push_back({Var::Rotor, r.id, 0.5 * wm, wlo, wm});
     }
     const std::size_t nv = vars.size();
     const std::size_t ne = to.full6 ? 6 : 3;
@@ -101,7 +119,7 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
                 in.Va = -va.dot(a);
                 in.Vp = (va - a * va.dot(a)).norm();
                 double w = omegaForThrust(b, T, in, r.spin, bo, vars[i].hi);
-                x[i] = w > 0 ? w : 0.6 * vars[i].hi;
+                x[i] = std::max(w > 0 ? w : 0.6 * vars[i].hi, vars[i].lo);
             }
         }
     }
@@ -121,11 +139,21 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
             }
         }
     };
+    // цель распределения: P_эл/(W·1 м/с) + штраф за тягу < 0 у работающего ротора (авторотация не режим)
+    double lastObjective = 0;
+    auto objectiveOf = [&](const AircraftEval& e) {
+        double P = e.electricPower > 0 ? e.electricPower : e.shaftPower;
+        double pen = 0;
+        for (const auto& re : e.rotors)
+            if (re.active && re.result.thrust < 0) pen += (re.result.thrust / W) * (re.result.thrust / W);
+        return P / W + 1e5 * pen;
+    };
     auto residual = [&](const std::vector<double>& xv, AircraftEval* keep) {
         FlightCondition f;
         std::map<std::string, double> om;
         build(xv, f, om);
         AircraftEval e = evaluateAircraft(ac, f, eo, &om);
+        lastObjective = objectiveOf(e);
         const Vec3 Wv = weightVector(mp.mass, xv[0], 0.0);
         const Vec3 F = e.aero.force + Wv, M = e.aero.moment;
         std::vector<double> r;
@@ -137,47 +165,148 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
         return r;
     };
     auto norm2 = [](const std::vector<double>& v) { double s = 0; for (double a : v) s += a * a; return std::sqrt(s); };
-    std::vector<double> r = residual(x, nullptr);
-    double rn = norm2(r);
-    for (int it = 0; it < to.maxIter; ++it) {
-        // якобиан в масштабированных переменных
-        std::vector<std::vector<double>> J(ne, std::vector<double>(nv, 0.0));
+    const double tf = std::min(to.tolForce, 2e-3 * W), tm = std::min(to.tolMoment, 2e-3 * W * cref);
+    double tolScale = 1.0;  // при распределении по мощности — строже: иначе спуск «съедает» допуск по Fx
+    auto balanced = [&](const std::vector<double>& rv) {
+        const double f1 = tf * tolScale, m1 = tm * tolScale;
+        bool ok = std::abs(rv[0]) * W < f1 && std::abs(rv[1]) * W < f1 && std::abs(rv[2]) * W * cref < m1;
+        if (to.full6) ok = ok && std::abs(rv[3]) * W < f1 && std::abs(rv[4]) * W * cref < m1 && std::abs(rv[5]) * W * cref < m1;
+        return ok;
+    };
+    // якобиан невязки (и градиент цели) в масштабированных переменных
+    auto jacobian = [&](const std::vector<double>& xv, const std::vector<double>& rv, double f0,
+                        std::vector<std::vector<double>>& J, std::vector<double>* grad) {
+        J.assign(ne, std::vector<double>(nv, 0.0));
+        if (grad) grad->assign(nv, 0.0);
         for (std::size_t j = 0; j < nv; ++j) {
-            std::vector<double> xp = x;
-            double h = vars[j].kind == Var::Rotor ? 0.01 * std::max(x[j], 0.2 * vars[j].scale) : deg2rad(0.3);
+            std::vector<double> xp = xv;
+            double h = vars[j].kind == Var::Rotor ? 0.01 * std::max(xv[j], 0.2 * vars[j].scale) : deg2rad(0.3);
             if (xp[j] + h > vars[j].hi) h = -h;
             xp[j] += h;
             std::vector<double> rp = residual(xp, nullptr);
-            for (std::size_t i = 0; i < ne; ++i) J[i][j] = (rp[i] - r[i]) / h * vars[j].scale;
+            for (std::size_t i = 0; i < ne; ++i) J[i][j] = (rp[i] - rv[i]) / h * vars[j].scale;
+            if (grad) (*grad)[j] = (lastObjective - f0) / h * vars[j].scale;
         }
-        // шаг минимальной нормы: Δz = −Jᵀ (J Jᵀ + λI)⁻¹ r
+    };
+    // (J Jᵀ)⁻¹ J v — для шага минимальной нормы и проекции на касательное к многообразию баланса
+    auto solveJJt = [&](const std::vector<std::vector<double>>& J, std::vector<double>& y) {
         std::vector<std::vector<double>> JJt(ne, std::vector<double>(ne, 0.0));
-        for (std::size_t a = 0; a < ne; ++a)
-            for (std::size_t b = 0; b < ne; ++b)
-                for (std::size_t j = 0; j < nv; ++j) JJt[a][b] += J[a][j] * J[b][j];
-        for (std::size_t a = 0; a < ne; ++a) JJt[a][a] += 1e-8 + 1e-6 * JJt[a][a];
-        std::vector<double> y = r;
-        if (!solveSmall(JJt, y)) { tr.note = "вырожденный якобиан: не хватает органов управления"; break; }
-        std::vector<double> dz(nv, 0.0);
-        for (std::size_t j = 0; j < nv; ++j)
-            for (std::size_t a = 0; a < ne; ++a) dz[j] -= J[a][j] * y[a];
-        double step = 1.0;
-        bool improved = false;
-        for (int ls = 0; ls < 6; ++ls) {
-            std::vector<double> xn = x;
-            for (std::size_t j = 0; j < nv; ++j) xn[j] = clampd(x[j] + step * dz[j] * vars[j].scale, vars[j].lo, vars[j].hi);
-            std::vector<double> rnv = residual(xn, nullptr);
-            const double nn = norm2(rnv);
-            if (nn < rn) { x = xn; r = rnv; rn = nn; improved = true; break; }
-            step *= 0.5;
+        for (std::size_t a2 = 0; a2 < ne; ++a2)
+            for (std::size_t b2 = 0; b2 < ne; ++b2)
+                for (std::size_t j = 0; j < nv; ++j) JJt[a2][b2] += J[a2][j] * J[b2][j];
+        for (std::size_t a2 = 0; a2 < ne; ++a2) JJt[a2][a2] += 1e-8 + 1e-6 * JJt[a2][a2];
+        return solveSmall(JJt, y);
+    };
+    // Гаусс–Ньютон с шагом минимальной нормы: Δz = −Jᵀ (J Jᵀ + λI)⁻¹ r
+    auto newton = [&](std::vector<double>& xv, std::vector<double>& rv, int maxIt, std::string* note) {
+        double rn = norm2(rv);
+        for (int it = 0; it < maxIt; ++it) {
+            if (balanced(rv)) return true;
+            std::vector<std::vector<double>> J;
+            jacobian(xv, rv, 0, J, nullptr);
+            std::vector<double> y = rv;
+            if (!solveJJt(J, y)) { if (note) *note = "вырожденный якобиан: не хватает органов управления"; return false; }
+            std::vector<double> dz(nv, 0.0);
+            for (std::size_t j = 0; j < nv; ++j)
+                for (std::size_t a2 = 0; a2 < ne; ++a2) dz[j] -= J[a2][j] * y[a2];
+            double step = 1.0;
+            bool improved = false;
+            for (int ls = 0; ls < 6; ++ls) {
+                std::vector<double> xn = xv;
+                for (std::size_t j = 0; j < nv; ++j) xn[j] = clampd(xv[j] + step * dz[j] * vars[j].scale, vars[j].lo, vars[j].hi);
+                std::vector<double> rnv = residual(xn, nullptr);
+                const double nn = norm2(rnv);
+                if (nn < rn) { xv = xn; rv = rnv; rn = nn; improved = true; break; }
+                step *= 0.5;
+            }
+            if (!improved) {
+                if (note) *note = "балансировка остановилась: нет улучшения (ограничения органов управления?)";
+                return balanced(rv);
+            }
         }
-        // допуск: абсолютный из опций, но не больше 0.2 % веса (лёгкий аппарат: тяга ~ 5 % веса, иначе
-        // невязка по продольной силе сравнима с сопротивлением)
-        const double tf = std::min(to.tolForce, 2e-3 * W), tm = std::min(to.tolMoment, 2e-3 * W * cref);
-        bool ok = std::abs(r[0]) * W < tf && std::abs(r[1]) * W < tf && std::abs(r[2]) * W * cref < tm;
-        if (to.full6) ok = ok && std::abs(r[3]) * W < tf && std::abs(r[4]) * W * cref < tm && std::abs(r[5]) * W * cref < tm;
-        if (ok) { tr.converged = true; break; }
-        if (!improved) { tr.note = "балансировка остановилась: нет улучшения (ограничения органов управления?)"; break; }
+        return balanced(rv);
+    };
+    std::vector<double> r = residual(x, nullptr);
+    tr.converged = newton(x, r, to.maxIter, &tr.note);
+    if (tr.converged) tr.note.clear();
+    // Распределение лишних неизвестных (роторов больше, чем уравнений): шаг минимальной нормы даёт одно из
+    // многих решений, и какое — зависит от начального приближения (tilt-tri на 20 м/с: задний винт то 1.4 Н,
+    // то −1.6 Н). allocation = MinPower: по многообразию баланса спуск к минимуму P_эл с тягой работающих
+    // роторов ≥ 0 — градиент цели, спроектированный на ядро J, затем возврат на баланс шагами Ньютона.
+    if (tr.converged && to.allocation == TrimOptions::Allocation::MinPower && nv > ne) {
+        // точки сравниваются на одном и том же балансе: невязка ≤ 5 % допуска (Fx 0.3 Н ≈ 5 Вт при 16 м/с)
+        tolScale = 0.05;
+        std::vector<double> xt = x, rt = r;
+        const bool strict = newton(xt, rt, 8, nullptr);
+        if (strict) { x = xt; r = rt; }
+        else tr.note = "распределение по мощности пропущено: строгий баланс (5 % допуска) не достигнут";
+        if (strict) residual(x, nullptr);
+        double f = lastObjective;
+        const double fTol = std::max(1e-3 * f, 0.5 / W);  // шум мощности балансировки ~ 1–3 Вт (струя)
+        // В продольной задаче боковые уравнения не решаются: зеркальные роторы (ступицы симметричны по y)
+        // меняются только вместе, иначе минимум мощности «найдёт» несимметричную тягу с креном и рысканием.
+        std::vector<std::pair<std::size_t, std::size_t>> mirrorPairs;
+        if (!to.full6)
+            for (std::size_t i = 0; i < nv; ++i)
+                for (std::size_t j = i + 1; j < nv; ++j) {
+                    if (vars[i].kind != Var::Rotor || vars[j].kind != Var::Rotor) continue;
+                    const Rotor *ri = nullptr, *rj = nullptr;
+                    for (const auto& rr : ac.rotors) { if (rr.id == vars[i].key) ri = &rr; if (rr.id == vars[j].key) rj = &rr; }
+                    if (!ri || !rj) continue;
+                    const Vec3 a = ri->hub, b = rj->hub;
+                    if (std::abs(a.x - b.x) < 1e-3 && std::abs(a.z - b.z) < 1e-3 && std::abs(a.y + b.y) < 1e-3 && std::abs(a.y) > 1e-3)
+                        mirrorPairs.push_back({i, j});
+                }
+        double alpha = 0.05;
+        for (int it = 0; strict && it < to.allocIter; ++it) {
+            std::vector<std::vector<double>> J;
+            std::vector<double> gr;
+            jacobian(x, r, f, J, &gr);
+            // переменные на упоре, куда тянет градиент, — вне шага
+            std::vector<char> fixedVar(nv, 0);
+            for (std::size_t j = 0; j < nv; ++j) {
+                const double span = vars[j].hi - vars[j].lo;
+                if ((x[j] <= vars[j].lo + 1e-6 * span && gr[j] > 0) || (x[j] >= vars[j].hi - 1e-6 * span && gr[j] < 0)) fixedVar[j] = 1;
+            }
+            for (std::size_t i = 0; i < ne; ++i)
+                for (std::size_t j = 0; j < nv; ++j) if (fixedVar[j]) J[i][j] = 0;
+            for (std::size_t j = 0; j < nv; ++j) if (fixedVar[j]) gr[j] = 0;
+            for (const auto& [i1, i2] : mirrorPairs) {  // общий градиент пары
+                const double gm = 0.5 * (gr[i1] + gr[i2]);
+                gr[i1] = gr[i2] = gm;
+            }
+            std::vector<double> y(ne, 0.0);
+            for (std::size_t i = 0; i < ne; ++i)
+                for (std::size_t j = 0; j < nv; ++j) y[i] += J[i][j] * gr[j];
+            if (!solveJJt(J, y)) break;
+            std::vector<double> d(nv, 0.0);
+            double dmax = 0;
+            for (std::size_t j = 0; j < nv; ++j) {
+                double pj = gr[j];
+                for (std::size_t i = 0; i < ne; ++i) pj -= J[i][j] * y[i];
+                d[j] = fixedVar[j] ? 0.0 : -pj;
+            }
+            for (const auto& [i1, i2] : mirrorPairs) {
+                const double dm = 0.5 * (d[i1] + d[i2]);
+                d[i1] = d[i2] = dm;
+            }
+            for (std::size_t j = 0; j < nv; ++j) dmax = std::max(dmax, std::abs(d[j]));
+            if (dmax < 1e-12) break;
+            bool accepted = false;
+            for (int ls = 0; ls < 5 && !accepted; ++ls, alpha *= 0.5) {
+                std::vector<double> xn = x;
+                for (std::size_t j = 0; j < nv; ++j)
+                    xn[j] = clampd(x[j] + alpha * d[j] / dmax * vars[j].scale, vars[j].lo, vars[j].hi);
+                std::vector<double> rn2 = residual(xn, nullptr);
+                if (!newton(xn, rn2, 4, nullptr)) continue;
+                residual(xn, nullptr);
+                const double fn = lastObjective;
+                if (fn < f - fTol) { x = xn; r = rn2; f = fn; accepted = true; }
+            }
+            if (!accepted) break;
+            alpha = std::min(0.2, alpha * 4);  // удачный шаг — следующий смелее
+        }
+        tolScale = 1.0;
     }
     residual(x, &tr.eval);
     tr.residual = r;
