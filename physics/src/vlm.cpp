@@ -106,6 +106,77 @@ Vec3 OnsetField::at(const Vec3& p) const {
 
 // --------------------------------------------------------------------------------------------
 
+namespace {
+// Разрезы параметра t ∈ [0, 1] (возрастают, без 0 и 1) → число панелей на участке: пропорционально длине по t,
+// не меньше одной; каждая следующая — участку с наибольшим недобором. Разрезов больше, чем панелей, — без них.
+std::vector<int> splitCounts(std::vector<double>& t, int n) {
+    if (static_cast<int>(t.size()) - 1 > n) t = {0.0, 1.0};
+    const int ns = static_cast<int>(t.size()) - 1;
+    std::vector<int> cnt(ns, 1);
+    for (int left = n - ns; left > 0; --left) {
+        int best = 0;
+        for (int k = 1; k < ns; ++k)
+            if (n * (t[k + 1] - t[k]) - cnt[k] > n * (t[best + 1] - t[best]) - cnt[best]) best = k;
+        ++cnt[best];
+    }
+    return cnt;
+}
+std::vector<double> withBreaks(std::vector<double> cuts) {
+    std::sort(cuts.begin(), cuts.end());
+    std::vector<double> t{0.0};
+    for (double c : cuts)
+        if (c - t.back() > 1e-9 && c < 1 - 1e-9) t.push_back(c);
+    t.push_back(1.0);
+    return t;
+}
+}  // namespace
+
+std::vector<double> vlmChordNodes(const std::vector<ControlSurface>& controls, int nChord, bool hingeBreak) {
+    const int n = std::max(1, nChord);
+    auto xOf = [](double t) { return 0.5 * (1 - std::cos(kPi * t)); };  // t = θ/π
+    std::vector<double> cuts;
+    if (hingeBreak && n >= 2)
+        for (const auto& c : controls)
+            if (c.hingeChordFrac > 0.02 && c.hingeChordFrac < 0.98)
+                cuts.push_back(std::acos(std::clamp(1 - 2 * c.hingeChordFrac, -1.0, 1.0)) / kPi);
+    std::vector<double> t = withBreaks(cuts);
+    const std::vector<int> cnt = splitCounts(t, n);
+    const int ns = static_cast<int>(cnt.size());
+    std::vector<double> u{0.0};
+    for (int k = 0; k < ns; ++k)
+        for (int i = 1; i <= cnt[k]; ++i) {
+            const double f = double(i) / cnt[k];
+            if (ns == 1) { u.push_back(xOf(f)); continue; }
+            // косинусное сгущение внутри участка — к носку, к задней кромке и с обеих сторон оси руля
+            // (там особенность нагрузки); так же разбивает geom::buildLattice
+            const double xa = xOf(t[k]), xb = xOf(t[k + 1]);
+            u.push_back(xa + (xb - xa) * 0.5 * (1 - std::cos(kPi * f)));
+        }
+    u.back() = 1.0;
+    return u;
+}
+
+std::vector<double> vlmSpanParams(const std::vector<ControlSurface>& controls, int nSpan, bool rootOnPlane, bool hingeBreak) {
+    const int n = std::max(1, nSpan);
+    // η = s/L → параметр разбиения t (обратное к s(t) в конструкторе VlmModel)
+    auto tOf = [rootOnPlane](double eta) {
+        eta = std::clamp(eta, 0.0, 1.0);
+        return rootOnPlane ? std::asin(eta) * 2 / kPi : std::acos(1 - 2 * eta) / kPi;
+    };
+    std::vector<double> cuts;
+    if (hingeBreak)
+        for (const auto& c : controls)
+            for (double e : {c.etaStart, c.etaEnd})
+                if (e > 0.01 && e < 0.99) cuts.push_back(tOf(e));
+    std::vector<double> t = withBreaks(cuts);
+    const std::vector<int> cnt = splitCounts(t, n);
+    std::vector<double> out{0.0};
+    for (std::size_t k = 0; k < cnt.size(); ++k)
+        for (int i = 1; i <= cnt[k]; ++i) out.push_back(t[k] + (t[k + 1] - t[k]) * double(i) / cnt[k]);
+    out.back() = 1.0;
+    return out;
+}
+
 VlmModel::VlmModel(const Aircraft& ac, const VlmOptions& opt)
     : coreFrac_(opt.coreFraction), hasGround_(opt.groundZ.has_value()), groundZ_(opt.groundZ.value_or(0.0)) {
     double spanMax = 1;
@@ -124,18 +195,24 @@ VlmModel::VlmModel(const Aircraft& ac, const VlmOptions& opt)
         const double L = sCum.back();
         spanMax = std::max(spanMax, L);
         const bool isMain = si == 0 || S.id == "wing";
-        const int ns = std::max(2, isMain ? opt.nSpanWing : opt.nSpanOther);
-        const int nc = std::max(1, opt.nChord);
+        const int ns0 = std::max(2, isMain ? opt.nSpanWing : opt.nSpanOther);
+        // узлы по хорде: косинусное разбиение; при opt.hingeBreak узел точно на каждой оси руля
+        // (иначе эффективность руля скачет с сеткой: панель отклоняется или нет целиком, −39 % при 4 панелях)
+        const std::vector<double> uN = vlmChordNodes(S.controls, std::max(1, opt.nChord), opt.hingeBreak);
+        const int nc = static_cast<int>(uN.size()) - 1;
         // разбиение по размаху: сгущение к концу (и к корню, если корень не на оси симметрии)
         // Корень на плоскости симметрии — сгущение только к концу. Если между половинами есть зазор
         // (корень не на y = 0), корень работает как свободная кромка — сгущение к обоим концам.
         const bool rootOnPlane = S.mirrorY && std::abs(S.sections.front().leadingEdge.y) < 1e-4 * std::max(L, 1e-9);
-        std::vector<double> sNodes(ns + 1), sCtrl(ns);
         auto spacing = [&](double t) { return rootOnPlane ? L * std::sin(0.5 * kPi * t) : L * 0.5 * (1 - std::cos(kPi * t)); };
-        for (int k = 0; k <= ns; ++k) sNodes[k] = spacing(double(k) / ns);
+        // узлы по размаху точно на краях рулей (opt.hingeBreak): иначе полоса входит в руль целиком или нет
+        const std::vector<double> tN = vlmSpanParams(S.controls, ns0, rootOnPlane, opt.hingeBreak);
+        const int ns = static_cast<int>(tN.size()) - 1;
+        std::vector<double> sNodes(ns + 1), sCtrl(ns);
+        for (int k = 0; k <= ns; ++k) sNodes[k] = spacing(tN[k]);
         // контрольные точки — в середине по параметру разбиения, а не по длине: при сгущении к концам
         // это даёт сходимость по CLα уже при 10 полосах (по длине — 1-й порядок, −3 % при 10 → 160)
-        for (int k = 0; k < ns; ++k) sCtrl[k] = spacing((k + 0.5) / ns);
+        for (int k = 0; k < ns; ++k) sCtrl[k] = spacing(0.5 * (tN[k] + tN[k + 1]));
         auto sectionAt = [&](double s, Vec3& le, double& chord, double& inc, std::size_t& seg) {
             seg = 0;
             while (seg + 2 < sCum.size() && s > sCum[seg + 1]) ++seg;
@@ -182,7 +259,7 @@ VlmModel::VlmModel(const Aircraft& ac, const VlmOptions& opt)
                 auto mir = [side](Vec3 v) { if (side < 0) v.y = -v.y; return v; };
                 const Vec3 ex{1, 0, 0};
                 for (int j = 0; j < nc; ++j) {
-                    const double x0 = 0.5 * (1 - std::cos(kPi * j / nc)), x1 = 0.5 * (1 - std::cos(kPi * (j + 1) / nc));
+                    const double x0 = uN[j], x1 = uN[j + 1];
                     // узлы правой половины: внутренний (k) и внешний (k+1) край
                     const Vec3 Pi0 = le0 + ex * (c0 * x0), Po0 = le1 + ex * (c1 * x0);
                     const Vec3 Pi1 = le0 + ex * (c0 * x1), Po1 = le1 + ex * (c1 * x1);
@@ -621,7 +698,7 @@ Coefficients coefficientsFrom(const Wrench& w, double a, double b, double q, dou
 std::shared_ptr<const VlmModel> vlmModelFor(const Aircraft& ac, const VlmOptions& opt) {
     std::ostringstream key;
     key.precision(10);
-    key << opt.nSpanWing << ',' << opt.nSpanOther << ',' << opt.nChord << ',' << opt.bodies << ',' << opt.coreFraction << ';' << int(opt.normalModel) << ';';
+    key << opt.nSpanWing << ',' << opt.nSpanOther << ',' << opt.nChord << ',' << opt.hingeBreak << ',' << opt.bodies << ',' << opt.coreFraction << ';' << int(opt.normalModel) << ';';
     for (const auto& [k, v] : opt.jointDeg) key << k << '=' << v << ';';
     if (opt.groundZ) key << "g" << *opt.groundZ << ';';
     for (const auto& s : ac.surfaces) {

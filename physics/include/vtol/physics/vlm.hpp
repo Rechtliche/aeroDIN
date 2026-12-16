@@ -29,6 +29,7 @@ struct VlmOptions {
     int nSpanWing = 30;      // панелей по размаху на половину крыла (как в AVL: 30)
     int nSpanOther = 16;     // на половину прочих поверхностей
     int nChord = 8;          // панелей по хорде (1 = метод Вайсингера / несущая линия)
+    bool hingeBreak = true;  // узлы точно на оси каждого руля (по хорде) и на его краях (по размаху)
     bool bodies = true;      // тела по теории тонкого тела
     double coreFraction = 0.05; // радиус ядра вихрей в долях хорды (только влияние на другие поверхности и тела)
     // углы поворотных узлов тел: controlName → град, "rotor:<id>" → наклон ротора (для tiltWithRotor)
@@ -42,6 +43,18 @@ struct VlmOptions {
     enum class NormalModel { Surface, SweptAxis, SpanYZ };
     NormalModel normalModel = NormalModel::Surface;
 };
+
+// Узлы панелей по хорде (доли хорды 0…1), nChord панелей. Без осей рулей (или hingeBreak = false, nChord < 2) —
+// косинусное разбиение 0.5(1 − cos πj/n). С осями h₁ < h₂ < … узел ставится точно на каждую ось:
+// панели делятся между участками пропорционально их длине по косинусному параметру θ = arccos(1 − 2x)
+// (не меньше одной на участок), внутри участка — косинусное сгущение к обоим концам (как geom::buildLattice).
+// Осей больше, чем панелей, — разбиение без узлов на осях.
+std::vector<double> vlmChordNodes(const std::vector<ControlSurface>& controls, int nChord, bool hingeBreak);
+
+// Параметр разбиения по размаху t ∈ [0, 1] для nSpan полос половины поверхности: s = L sin(πt/2) при корне на
+// плоскости симметрии, иначе s = L(1 − cos πt)/2. Без рулей t = k/n; при hingeBreak — разрезы точно на краях
+// рулей etaStart/etaEnd (η = s/L), полосы делятся между участками пропорционально Δt, внутри — равномерно по t.
+std::vector<double> vlmSpanParams(const std::vector<ControlSurface>& controls, int nSpan, bool rootOnPlane, bool hingeBreak);
 
 // Струя винта для набегающего потока.
 struct Slipstream {
