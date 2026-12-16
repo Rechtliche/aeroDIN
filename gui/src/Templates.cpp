@@ -34,6 +34,10 @@ Rotor rotor(const char* id, RotorRole role, Vec3 hub, Vec3 axis, double D, int s
     r.spin = spin;
     r.tiltMinDeg = tmin;
     r.tiltMaxDeg = tmax;
+    r.blades = 2;
+    // Шаг ≈ 0,5·D — типичный для подъёмных и тянущих винтов малых БВС; без шага (или распределения
+    // лопасти) физика винт не считает. Уточняется пользователем по своему винту.
+    r.pitchInch = 0.5 * D / 0.0254;
     return r;
 }
 MassItem mass(const char* n, double m, Vec3 p, const char* g, const char* att = "") {
@@ -172,7 +176,7 @@ std::vector<ProjectTemplate> projectTemplates() {
         trans.solverId = "coupled";
         trans.base.label = "переход";
         trans.base.airspeed = 12;
-        trans.sweeps = {sweep(Sweep::Param::Tilt, "", 90, 0, 10)};  // шаг по модулю, направление — от from к to
+        trans.sweeps = {sweep(Sweep::Param::Tilt, "", 90, 0, -10)};  // знак шага ведёт от from к to (контракт ядра)
         trans.sweeps[0].target = "";
         p.cases = {hover, trans, alphaCase("cruise", "vlm", 20)};
         p.cases[2].base.rotors = {{"tilt_r", rotorState(0, 0, 0, 0, true)}, {"tilt_l", rotorState(0, 0, 0, 0, true)}, {"tail", rotorState(0, 0, 0, 0, false)}};

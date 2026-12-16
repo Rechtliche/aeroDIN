@@ -176,7 +176,7 @@ void MainWindow::activateElement(const QString& where) {
     }
     const QString layer = QString::fromStdString(meshNameFor(where.toStdString()));
     const QString hl = where == "aircraft" ? QString() : layer;
-    fields_->viewer()->setHighlight(hl);
+    fields_->highlightElement(hl);
     geom_->preview()->setHighlight(hl);
     geom_->selectElement(where);
     if (tabs_->currentWidget() != fields_) tabs_->setCurrentWidget(geom_);
