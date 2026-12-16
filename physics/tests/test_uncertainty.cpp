@@ -577,10 +577,10 @@ void testTiltTriFull() {
         // (1,440) и без него (1,421) k_f ≈ 1,5; допуск берёт k_f ≤ 2 плюс 95 % МНК.
         const double re = scalar(r, "relerr(d(power_hover_W)/d(mass))"), fSlip = scalar(r, "hover_slipstream_ratio");
         std::printf("   uncertainty (constant): dlnP/dln m %.3f, погрешность производной ±%.2f %%, f %.4f\n", elas, 100 * re, fSlip);
-        T::truth("constant: погрешность производной по массе ≤ 0,5 % (шум 0,01 Вт)", re <= 0.005);
         T::within("constant: download в висении 0…3 % мощности", fSlip, 1.0, 1.03);
-        T::near("dlnP/dln m: uncertainty (constant) = МНК по 21 trim с обдувом (2·(f − 1) + 95 %)", elas, elasFit,
-                2 * (fSlip - 1) * elasFit + std::hypot(re * elasFit, 2 * seFit));
+        T::within("constant: relerr = 2·(f − 1) + шум (0,01 Вт, ≤ 0,5 %)", re - 2 * (fSlip - 1), 0.0, 0.005);
+        T::near("dlnP/dln m: uncertainty (constant) = МНК по 21 trim с обдувом (relerr + 2σ МНК)", elas, elasFit,
+                re * elasFit + 2 * seFit);
         // hoverSlipstream=full: обдув в каждом расчёте, шаг растёт автоматически (≥ 60 σ шума 3 Вт)
         PointResult rf = run("uncertainty", ac, cruise(20, 2),
                              {{"base", "vlm"}, {"inputs", "mass:0.3"}, {"methodErrors", "0"}, {"hoverSlipstream", "full"}});

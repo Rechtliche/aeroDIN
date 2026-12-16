@@ -1030,8 +1030,8 @@ public:
                     pr.messages.push_back(makeMessage(Message::Level::Info,
                         "висение: производные — trim без обдува поверхностей (slipstream=0, шум " + fmt(kNoSlipPowerNoiseW) +
                             " Вт); обдув (download оперения ∝ тяге) — множитель " + fmt(c.hoverSlipRatio) + " (" +
-                            fmt(100 * (c.hoverSlipRatio - 1)) + " %) из номинала; изменение доли download по входам в производные не входит (tilt-tri по массе: −1,3 % "
-                            "к dlnP/dln m против МНК с обдувом); hoverSlipstream=full — с обдувом"));
+                            fmt(100 * (c.hoverSlipRatio - 1)) + " %) из номинала; рост доли download по входу в производные не входит — граница 2·(f − 1) включена в "
+                            "relerr (tilt-tri по массе: −1,3 % к dlnP/dln m против МНК с обдувом); hoverSlipstream=full — с обдувом"));
                 }
             }
 
@@ -1048,6 +1048,12 @@ public:
             po.minDeltaOverNoise = optNum(o, "noiseRatio", 60);
             const Context& cc = c;
             PropagationResult r = propagate([&cc](const std::vector<double>& x) { return evalModel(cc, x); }, ins, po);
+            // constant: постоянный множитель обдува теряет рост доли download по входу — граница k_f·(f − 1), k_f ≤ 2
+            // (tilt-tri по массе k_f ≈ 1,5: МНК с обдувом 1,440 против 1,421 без); добавляется к погрешности производной
+            if (c.hoverNoSlip)
+                if (auto it = r.q.find("power_hover_W"); it != r.q.end())
+                    for (double& e : it->second.dQdxRelErr)
+                        if (std::isfinite(e)) e += 2 * std::abs(c.hoverSlipRatio - 1);
             if (sink.isCancelled()) { pr.status = Status::Cancelled; return pr; }
             if (r.q.empty()) throw std::runtime_error("номинальный расчёт не дал величин");
 
