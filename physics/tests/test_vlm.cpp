@@ -6,6 +6,7 @@
 
 #include "support/check.hpp"
 #include "support/project_json.hpp"
+#include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/vlm.hpp"
 
 using namespace vtol;
@@ -146,6 +147,76 @@ int main() {
         // плоское крыло: e ≤ 1 в теории; дискретизация даёт до +2 %
         T::within(t + "e по Треффцу", e, 0.98, 1.03);
         T::near(t + "CL(α=0) плоской пластины", r0.c.CL, 0, 1e-9);
+    }
+
+    VT_SECTION("Нормаль панели = нормаль трёхмерной средней поверхности (аналитика)");
+    {
+        // Стреловидное сужающееся крыло, сечения повёрнуты вокруг носка (как geom::buildLattice).
+        // Средняя поверхность M(y, ξ) = (x_le(y) + ξ c(y), y, c(y) z_c(ξ)) при установке 0;
+        // ∂M/∂ξ × ∂M/∂y ∥ (−z_c', z_c'·(x_le' + ξ c') − c' z_c, 1).
+        // Плоская пластина с установкой i: плоскость z = −(x − x_le(y)) tg i, нормаль ∥ (tg i, −x_le' tg i, 1).
+        auto make = [](const char* af, double incDeg) {
+            Aircraft ac;
+            LiftingSurface w;
+            w.id = "wing";
+            w.role = SurfaceRole::Wing;
+            WingSection r, t;
+            r.leadingEdge = {0, 0, 0};
+            r.chord = 1.0;
+            t.leadingEdge = {0.4, 2.0, 0};
+            t.chord = 0.4;
+            r.airfoil.name = t.airfoil.name = af;
+            r.incidenceDeg = t.incidenceDeg = incDeg;
+            w.sections = {r, t};
+            ac.surfaces.push_back(w);
+            ac.refSpan = 4;
+            ac.refArea = 2.8;
+            ac.refChord = 0.7;
+            ac.refPoint = {0.25, 0, 0};
+            return ac;
+        };
+        const double xle1 = 0.2, c1 = -0.3;  // x_le', c' по размаху
+        VlmOptions v = vo;
+        v.bodies = false;
+        v.nSpanWing = 10;
+        v.nChord = 6;
+        for (int cas = 0; cas < 2; ++cas) {
+            const double inc = cas == 0 ? 5.0 : 0.0;
+            const Aircraft ac = make(cas == 0 ? "NACA 0012" : "NACA 4412", inc);
+            VlmModel m(ac, v);
+            Airfoil a4412;
+            a4412.name = "NACA 4412";
+            const CamberLine cl = camberLine(airfoilCoordinates(a4412, 160));
+            double errR = 0, errMirror = 0;
+            for (const auto& st : m.strips()) {
+                for (std::size_t j = 0; j < st.panels.size(); ++j) {
+                    const VlmPanel& p = m.panels()[st.panels[j]];
+                    const int nc = static_cast<int>(st.panels.size());
+                    const double x0 = 0.5 * (1 - std::cos(kPi * j / nc)), x1 = 0.5 * (1 - std::cos(kPi * (j + 1) / nc));
+                    const double xi = x0 + 0.75 * (x1 - x0);
+                    Vec3 ref;
+                    if (cas == 0) {
+                        const double tg = std::tan(deg2rad(inc));
+                        ref = Vec3{tg, -xle1 * tg, 1}.normalized();
+                    } else {
+                        const double zc = interp1(cl.x, cl.z, xi), dz = cl.slopeAt(xi);
+                        ref = Vec3{-dz, dz * (xle1 + xi * c1) - c1 * zc, 1}.normalized();
+                    }
+                    if (st.side < 0) ref.y = -ref.y;
+                    errR = std::max(errR, (p.nBase - ref).norm());
+                    // зеркальная панель
+                    for (const auto& s2 : m.strips())
+                        if (s2.side == -st.side && std::abs(s2.spanCoord - st.spanCoord) < 1e-12) {
+                            Vec3 nm = m.panels()[s2.panels[j]].nBase;
+                            nm.y = -nm.y;
+                            errMirror = std::max(errMirror, (nm - p.nBase).norm());
+                        }
+                }
+            }
+            const std::string t = cas == 0 ? "пластина, установка 5°: " : "NACA 4412, сужение и стреловидность: ";
+            T::near(t + "max |n − n_аналит|", errR, 0, 1e-6);
+            T::near(t + "max |n_лев − зеркало n_прав|", errMirror, 0, 1e-12);
+        }
     }
 
     VT_SECTION("Круглое крыло: точное решение теории несущей поверхности");

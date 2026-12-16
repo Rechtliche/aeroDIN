@@ -19,6 +19,13 @@ EvalOptions evalOptionsFrom(const std::map<std::string, std::string>& o, const s
     if (solverId == "llt") e.vlm.nChord = 1;
     e.vlm.bodies = optNum(o, "bodies", 1) != 0;
     e.vlm.coreFraction = optNum(o, "vortexCore", e.vlm.coreFraction);
+    {
+        // нормаль панели: surface (по умолчанию) | avl (как EC×EB в AVL, для сверки) | spanyz
+        const std::string nm = optStr(o, "vlmNormal", "surface");
+        e.vlm.normalModel = nm == "avl"      ? VlmOptions::NormalModel::SweptAxis
+                            : nm == "spanyz" ? VlmOptions::NormalModel::SpanYZ
+                                             : VlmOptions::NormalModel::Surface;
+    }
     e.viscous = optNum(o, "viscous", 1) != 0;
     e.fields = optNum(o, "fields", 1) != 0;
     e.groundEffect = optNum(o, "groundEffect", 1) != 0;

@@ -144,7 +144,9 @@ public:
             makeOption("dragAreaExtra_m2", "Доп. сопротивление D/q", "0", "м²: шасси, антенны"),
             makeOption("groundEffect", "Влияние земли", "1", "если задана высота над землёй"),
             makeOption("fields", "Поля для 3D", "1", "0 — без сеток Cp и следа (быстрее)"),
-            makeOption("vortexCore", "Ядро вихря", "0.05", "радиус ядра в долях хорды: влияние на другие поверхности и тела")};
+            makeOption("vortexCore", "Ядро вихря", "0.05", "радиус ядра в долях хорды: влияние на другие поверхности и тела"),
+            makeOption("vlmNormal", "Нормаль панели", "surface",
+                       "surface — к средней поверхности (сечения повёрнуты вокруг носка); avl — как в AVL (поворот вокруг присоединённого вихря); spanyz")};
         static const SolverInfo vlm = makeInfo("vlm", "Вихревая решётка (VLM)",
                                     "подковы, Треффц, тела — тонкое тело, вязкая поправка α-коррекцией по полярам",
                                     CapSurface3D | CapBody | CapViscous | CapDerivatives | CapGroundEffect | CapFieldOutput | CapLoads,

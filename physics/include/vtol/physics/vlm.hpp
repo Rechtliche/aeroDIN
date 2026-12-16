@@ -34,6 +34,13 @@ struct VlmOptions {
     // углы поворотных узлов тел: controlName → град, "rotor:<id>" → наклон ротора (для tiltWithRotor)
     std::map<std::string, double> jointDeg;
     std::optional<double> groundZ;  // плоскость земли z (оси геометрии) — метод зеркальных вихрей
+    // Нормаль панели (граничное условие):
+    //  Surface   — нормаль к трёхмерной средней поверхности M(s, ξ) = le(s) + c(s)·(ξ·e1 + z_c(ξ)·e3),
+    //              ∂M/∂s × ∂M/∂ξ в контрольной точке (кривизна, установка, сужение, стреловидность);
+    //  SweptAxis — поворот на угол кривизны/установки вокруг скошенной присоединённой ноги (как EC×EB в amake.f AVL);
+    //  SpanYZ    — поворот вокруг проекции размаха на плоскость y–z.
+    enum class NormalModel { Surface, SweptAxis, SpanYZ };
+    NormalModel normalModel = NormalModel::Surface;
 };
 
 // Струя винта для набегающего потока.
@@ -64,6 +71,7 @@ struct VlmStrip {
     Vec3 qc;                     // точка 1/4 хорды в середине полосы
     Vec3 sHat;                   // направление присоединённого вихря (A→B)
     Vec3 n0;                     // нормаль без поворотов
+    Vec3 sAxis;                  // ось доворота нормали (рули, виртуальная крутка); = sHat для SweptAxis
     double chord = 0, width = 0; // хорда, ширина полосы (|B−A|)
     double eta = 0;              // доля длины половины поверхности (0 — корень)
     double spanCoord = 0;        // координата вдоль половины поверхности, м
