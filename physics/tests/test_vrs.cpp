@@ -98,12 +98,20 @@ int main() {
                    0.74 / 0.65 * vh, 0.01);
             std::printf("     v_h %.2f м/с, начало VRS %.2f м/с; спуск ArduPilot по умолчанию 2,5 м/с\n", vh,
                         T::scalar(pr, "vrs_onset_vertical_mps"));
+            T::rel("раннее начало (Yeates) = 0,23·v_h", T::scalar(pr, "vrs_onset_vertical_early_mps"), 0.23 * vh, 0.01);
             DesignFinding::Severity sev{};
-            // 2,5 м/с ≥ 0,7·3,3 м/с — предупреждение, не критично
+            // 2,5 м/с: больше раннего начала 1,25 м/с, меньше Newman 3,33 м/с — предупреждение, не критично
             T::truth("спуск 2,5 м/с при начале 3,3 м/с: Warning vortex_ring_risk",
                      T::hasFinding(pr, "vortex_ring_risk", &sev) && sev == DesignFinding::Severity::Warning);
             const PointResult slow = T::run("vrs", ac, fc, {{"pilotSpdDn", "1"}, {"wpSpdDn", "1"}});
-            T::truth("спуски 1 м/с: замечания нет", !T::hasFinding(slow, "vortex_ring_risk"));
+            T::truth("спуски 1 м/с (< 0,23·v_h): замечания нет", !T::hasFinding(slow, "vortex_ring_risk"));
+            const PointResult early = T::run("vrs", ac, fc, {{"descentRate", "2"}});
+            T::truth("снижение 2 м/с: в ранней зоне, не в зоне Newman",
+                     T::scalar(early, "vrs_inside_early") == 1 && T::scalar(early, "vrs_inside") == 0);
+            FlightCondition f4 = fc;
+            f4.airspeed = 0.7 * vh;
+            const PointResult e4 = T::run("vrs", ac, f4, {{"descentRate", "2"}});
+            T::truth("2 м/с вниз при 0,7·v_h вперёд (> 0,67·v_h): вне ранней зоны", T::scalar(e4, "vrs_inside_early") == 0);
             const PointResult in = T::run("vrs", ac, fc, {{"descentRate", "4"}});
             T::truth("снижение 4 м/с вертикально: в VRS", T::scalar(in, "vrs_inside") == 1);
             T::truth("снижение 4 м/с: Critical vortex_ring_risk",
@@ -137,8 +145,15 @@ int main() {
             }
             const double onset = T::scalar(pr, "vrs_onset_vertical_mps");
             T::rel("начало VRS = 0,6114·min v_h (первым входит самый слабый винт)", onset, (1 / 0.74 - 0.74) * vhMin, 0.01);
-            std::printf("     начало VRS %.2f м/с, запас к 2,5 м/с ×%.2f\n", onset, T::scalar(pr, "vrs_margin_vertical"));
-            T::truth("спуск 2,5 м/с далеко от VRS: замечания нет", !T::hasFinding(pr, "vortex_ring_risk"));
+            T::rel("раннее начало = 0,23·min v_h", T::scalar(pr, "vrs_onset_vertical_early_mps"), 0.23 * vhMin, 0.01);
+            std::printf("     начало VRS: раннее %.2f м/с, Newman %.2f м/с; запас к 2,5 м/с ×%.2f…×%.2f\n",
+                        T::scalar(pr, "vrs_onset_vertical_early_mps"), onset, T::scalar(pr, "vrs_margin_vertical_early"),
+                        T::scalar(pr, "vrs_margin_vertical"));
+            DesignFinding::Severity sev{};
+            T::truth("спуск 2,5 м/с ≥ раннего начала 2,19 м/с: Warning vortex_ring_risk",
+                     T::hasFinding(pr, "vortex_ring_risk", &sev) && sev == DesignFinding::Severity::Warning);
+            const PointResult slow = T::run("vrs", ac, fc, {{"landFinalSpd", "0.4"}, {"pilotSpdDn", "1.5"}});
+            T::truth("Q_PILOT_SPD_DN 1,5 м/с: замечания нет", !T::hasFinding(slow, "vortex_ring_risk"));
         }
     } catch (const std::exception& ex) {
         std::printf("FAIL | исключение: %s\n", ex.what());

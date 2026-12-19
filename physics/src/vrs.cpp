@@ -139,8 +139,10 @@ public:
                 makeOption("pilotSpdDn", "Q_PILOT_SPD_DN, м/с", "2.5",
                            "ручное снижение в QHOVER/QLOITER (0 в ArduPilot = Q_PILOT_SPD_UP, по умолчанию 2,5)"),
                 makeOption("landFinalSpd", "Q_LAND_FINAL_SPD, м/с", "0.5", "последний участок посадки"),
-                makeOption("warnFraction", "Порог предупреждения", "0.7",
-                           "Warning, если спуск ≥ этой доли начала VRS (граница VRS не точна)"),
+                makeOption("earlyOnset", "Раннее начало VRS, доли v_h", "0.23",
+                           "второй критерий: зона −V_z от earlyOnset до earlyExit при V_x ≤ earlyVxMax (Yeates, лётные испытания, по Johnson TP-2005-213477)"),
+                makeOption("earlyExit", "Конец ранней зоны, доли v_h", "1.25", ""),
+                makeOption("earlyVxMax", "V_x ранней зоны, доли v_h", "0.67", ""),
                 makeOption("vStep", "Шаг горизонтальной скорости, м/с", "0.5", "для линии границы"),
                 makeOption("mass", "Масса, кг", "", "если в проекте нет масс"),
                 makeOption("nSpanWing", "Панелей по размаху (крыло)", "12", "балансировка висения"),
@@ -209,32 +211,39 @@ private:
         for (const auto& rr : rotors)
             vhMax = std::max(vhMax, std::sqrt(rr.T / (2 * rho * kPi * 0.25 * rr.r->diameter * rr.r->diameter)));
 
-        auto checkAll = [&](double h, double d, std::vector<RotorVrs>* out) {
+        // ранний критерий (лётные данные Yeates): прямоугольник −V_z/v_h ∈ [on, end], V_x/v_h ≤ xMax
+        const double eOn = optNum(o, "earlyOnset", 0.23), eEnd = optNum(o, "earlyExit", 1.25), eVx = optNum(o, "earlyVxMax", 0.67);
+        auto earlyInside = [&](const RotorVrs& c) {
+            if (c.vh <= 0) return false;
+            const double z = -c.Vz / c.vh, x = c.Vx / c.vh;
+            return z >= eOn && z <= eEnd && x <= eVx;
+        };
+        auto checkAll = [&](double h, double d, std::vector<RotorVrs>* out, bool early = false) {
             const Vec3 va = vrsAirVelocity(h, d, pitch);
             bool any = false;
             for (const auto& rr : rotors) {
                 RotorVrs c = rotorVrsCheck(rr.r->id, rr.T, rho, rr.r->diameter, rr.axis, va, crit);
                 c.ducted = rr.r->ducted;
-                any |= c.inside;
+                any |= early ? earlyInside(c) : c.inside;
                 if (out) out->push_back(c);
             }
             return any;
         };
         // наименьшее снижение (и выход из зоны) при горизонтальной скорости h
-        auto band = [&](double h) {
+        auto band = [&](double h, bool early = false) {
             VrsBand b;
             const double dMax = 3.0 * vhMax, step = std::max(0.01, 0.004 * vhMax);
             auto refine = [&](double outD, double inD) {
                 for (int it = 0; it < 50; ++it) {
                     const double m = 0.5 * (outD + inD);
-                    if (checkAll(h, m, nullptr)) inD = m; else outD = m;
+                    if (checkAll(h, m, nullptr, early)) inD = m; else outD = m;
                 }
                 return 0.5 * (outD + inD);
             };
             double prev = 0;
-            bool prevIn = checkAll(h, 0, nullptr);
+            bool prevIn = checkAll(h, 0, nullptr, early);
             for (double d = step; d <= dMax; d += step) {
-                const bool cur = checkAll(h, d, nullptr);
+                const bool cur = checkAll(h, d, nullptr, early);
                 if (cur && !prevIn && !b.found) { b.found = true; b.onset = refine(prev, d); }
                 if (!cur && prevIn && b.found) { b.exit = refine(d, prev); return b; }
                 prevIn = cur;
@@ -255,24 +264,33 @@ private:
             pr.scalars["vrs_induced_ratio_" + c.id] = c.inducedRatio;
             pr.scalars["vrs_wake_ratio_" + c.id] = c.wakeTransportRatio;
             pr.scalars["vrs_inside_" + c.id] = c.inside ? 1 : 0;
+            pr.scalars["vrs_inside_early_" + c.id] = earlyInside(c) ? 1 : 0;
             if (c.ducted)
                 pr.messages.push_back(makeMessage(Message::Level::Warning,
                                                   "vrs: " + c.id + " — импеллер, граница VRS для него не проверена"));
         }
         pr.scalars["vrs_inside"] = insideNow ? 1 : 0;
+        const bool insideEarly = checkAll(Vh, Vd, nullptr, true);
+        pr.scalars["vrs_inside_early"] = insideEarly ? 1 : 0;
         pr.scalars["vrs_descent_rate_mps"] = Vd;
         pr.scalars["vrs_k"] = crit.k;
         pr.scalars["vrs_critical"] = crit.critical;
 
         // граница по горизонтальной скорости
         sink.report(0.5, "граница вихревого кольца");
-        Polyline onsetLine, exitLine;
+        Polyline onsetLine, exitLine, earlyLine;
         onsetLine.name = "vrs_boundary_onset";
         exitLine.name = "vrs_boundary_exit";
+        earlyLine.name = "vrs_boundary_onset_early";
         const double vStep = std::max(0.05, optNum(o, "vStep", 0.5));
         const double hMax = std::ceil(1.5 * vhMax / vStep) * vStep;
         for (double h = 0; h <= hMax + 1e-9; h += vStep) {
             if (sink.isCancelled()) { pr.status = Status::Cancelled; return; }
+            const VrsBand be = band(h, true);
+            if (be.found) {
+                earlyLine.points.push_back({h, be.onset, 0});
+                earlyLine.scalar.push_back(be.onset);
+            }
             const VrsBand b = band(h);
             if (!b.found) continue;
             onsetLine.points.push_back({h, b.onset, 0});
@@ -282,6 +300,7 @@ private:
         }
         pr.lines.push_back(onsetLine);
         pr.lines.push_back(exitLine);
+        pr.lines.push_back(earlyLine);
         // горизонтальная скорость, начиная с которой зоны нет (бисекция по h)
         {
             double lo = 0, hi = 2.0 * vhMax;
@@ -293,7 +312,8 @@ private:
                 pr.scalars["vrs_free_above_horizontal_mps"] = 0.5 * (lo + hi);
             }
         }
-        const VrsBand atVh = band(Vh), at0 = band(0);
+        const VrsBand atVh = band(Vh), at0 = band(0), at0E = band(0, true);
+        if (at0E.found) pr.scalars["vrs_onset_vertical_early_mps"] = at0E.onset;
         if (atVh.found) {
             pr.scalars["vrs_onset_descent_mps"] = atVh.onset;
             pr.scalars["vrs_exit_descent_mps"] = atVh.exit;
@@ -308,7 +328,7 @@ private:
         const double planned = std::max({wp, pilot, fin});
         pr.scalars["vrs_planned_descent_max_mps"] = planned;
         pr.scalars["vrs_margin_vertical"] = planned > 0 ? at0.onset / planned : kNan;
-        const double warnFrac = optNum(o, "warnFraction", 0.7);
+        if (at0E.found) pr.scalars["vrs_margin_vertical_early"] = planned > 0 ? at0E.onset / planned : kNan;
         auto fmt = [](double v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); return std::string(b); };
         if (insideNow)
             pr.findings.push_back(makeFinding(
@@ -318,18 +338,25 @@ private:
                 "снижаться медленнее или с горизонтальной скоростью больше " +
                     fmt(pr.scalars.count("vrs_free_above_horizontal_mps") ? pr.scalars["vrs_free_above_horizontal_mps"] : vhMax) +
                     " м/с"));
+        else if (insideEarly)
+            pr.findings.push_back(makeFinding(
+                DesignFinding::Severity::Warning, "vortex_ring_risk", "hover",
+                "В этом режиме (снижение " + fmt(Vd) + " м/с при " + fmt(Vh) +
+                    " м/с вперёд) винты в зоне раннего начала вихревого кольца (по лётным данным), до границы Newman/Drees ещё есть запас",
+                "case:" + fc.label, Vd, at0E.found ? at0E.onset : 0, "м/с", "снижаться медленнее или с горизонтальной скоростью"));
         if (planned >= at0.onset)
             pr.findings.push_back(makeFinding(
                 DesignFinding::Severity::Critical, "vortex_ring_risk", "hover",
                 "Заданная скорость вертикального снижения " + fmt(planned) + " м/с не меньше начала вихревого кольца " +
                     fmt(at0.onset) + " м/с",
                 "aircraft", planned, at0.onset, "м/с", "уменьшить Q_WP_SPD_DN / Q_PILOT_SPD_DN"));
-        else if (planned >= warnFrac * at0.onset)
+        else if (at0E.found && planned >= at0E.onset)
             pr.findings.push_back(makeFinding(
                 DesignFinding::Severity::Warning, "vortex_ring_risk", "hover",
-                "Заданная скорость вертикального снижения " + fmt(planned) + " м/с близка к началу вихревого кольца " +
-                    fmt(at0.onset) + " м/с (граница VRS известна неточно)",
-                "aircraft", planned, warnFrac * at0.onset, "м/с", "уменьшить Q_WP_SPD_DN / Q_PILOT_SPD_DN"));
+                "Заданная скорость вертикального снижения " + fmt(planned) + " м/с — между ранним началом вихревого кольца " +
+                    fmt(at0E.onset) + " м/с (лётные данные) и началом по Newman/Drees " + fmt(at0.onset) +
+                    " м/с: запас ×" + fmt(at0E.onset / planned) + "…×" + fmt(at0.onset / planned),
+                "aircraft", planned, at0E.onset, "м/с", "уменьшить Q_WP_SPD_DN / Q_PILOT_SPD_DN"));
         sink.report(1.0, "готово");
     }
 };
