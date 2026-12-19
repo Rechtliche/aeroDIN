@@ -46,7 +46,8 @@ QString coefficientLabel(const QString& name, bool withRotors) {
     return withRotors ? name + " (с винтами)" : name;
 }
 
-bool isPlotOnlyLine(const std::string& name) { return name.rfind("noise_spectrum", 0) == 0; }
+// Линии только для графиков, не геометрия 3D: спектры шума и временные ряды sim6dof ("ts:<величина>")
+bool isPlotOnlyLine(const std::string& name) { return name.rfind("noise_spectrum", 0) == 0 || name.rfind("ts:", 0) == 0; }
 
 std::vector<std::pair<QString, double>> pointVariables(const PointResult& p) {
     std::vector<std::pair<QString, double>> v;
@@ -382,7 +383,7 @@ void ResultsPage::refreshPlot() {
         // physics "noise": линии noise_spectrum (тоны) и noise_spectrum_broadband (1/3-октавы), points.x = f, scalar = SPL
         const auto& p = r->points[size_t(pi)];
         for (const auto& l : p.lines) {
-            if (!isPlotOnlyLine(l.name)) continue;
+            if (l.name.rfind("noise_spectrum", 0) != 0) continue;
             PlotSeries s;
             const bool tones = l.name == "noise_spectrum";
             s.name = tones ? tr("тоны BPF") : tr("широкополосный");

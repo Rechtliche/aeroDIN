@@ -1357,6 +1357,7 @@ private slots:
         QCOMPARE(w["K = CL/CD"], 10.0);
         QVERIFY(isPlotOnlyLine("noise_spectrum") && isPlotOnlyLine("noise_spectrum_broadband"));
         QVERIFY(!isPlotOnlyLine("noise_directivity") && !isPlotOnlyLine("wake_wing"));
+        QVERIFY(isPlotOnlyLine("ts:alpha_deg") && !isPlotOnlyLine("sim_trajectory"));  // временные ряды sim6dof — не геометрия
     }
 
     void renameRotorUpdatesReferences() {
