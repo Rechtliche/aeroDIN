@@ -59,6 +59,9 @@
 | `trim_infeasible` | балансировка не найдена в пределах рулей и оборотов | Critical |
 | `transition_corridor_gap` | в коридоре перехода есть V без баланса | Critical |
 | `root_bending_over_limit` | расчётный корневой изгиб (× `safetyFactor`, по умолчанию 1,5) > `maxRootBending_Nm` (решатель `loads`) | Critical |
+| `strength_reserve_low` | коэффициент запаса прочности элемента набора RF = допускаемое/расчётное < 1 — Critical, < 1,15 — Warning (решатель `structure`) | Critical / Warning |
+| `flutter_margin_low` | скорость флаттера < 1,2·V_D (CS-VLA/CS-23 629; решатель `flutter`) | Critical |
+| `divergence_margin_low` | скорость дивергенции < 1,2·V_D (решатель `flutter`) | Critical |
 | `cruise_rotor_set_suboptimal` | при `rotorSet=auto` выбран набор без части роторов, и со всеми роторами мощность больше более чем на 15 % (сопротивление остановленных винтов учтено; решатель `trim`, threshold 0,15) | Info |
 | `cruise_propeller_efficiency_low` | у активного ротора в точке сетки, ближайшей к скорости режима, η_винта = T·V/P_вала < 0,4 (винт висения в крейсере работает у нулевой тяги; решатель `performance`, threshold 0,4) | Warning |
 | `gust_exceeds_maneuver` | n порыва при VC (Пратт, с ограничением CLmax/CLmin) > n манёвра (`nPos`, по умолчанию 3,8) | Warning |
@@ -108,6 +111,7 @@
 
 ## История
 
+- v0.8 (2026-12-16): силовой набор для решателей `structure` и `flutter`: `StructuralMaterial` (СИ), `Aircraft.materials`, `LiftingSurface.structure` (`SurfaceStructure`: `members` — `StructuralMember` Tube/RectTube/Skin/Explicit на участке s полуразмаха, `elasticAxisXc`, `massFromMembers`). Ядро читает, пишет и проверяет (материал существует и уникален, E, G > 0, 0 ≤ sStart < sEnd, размеры сечения по виду, EI/GJ > 0 у Explicit). Коды `strength_reserve_low`, `flutter_margin_low`, `divergence_margin_low`.
 - v0.7 (2026-12-16): `Rotor.inertiaKgM2` — момент инерции вращающейся части (винт + ротор мотора) относительно оси, кг·м², 0 = не задан; для гироскопического момента в 6DOF (h = I·Ω·spin·(−n), n — направление тяги). Ядро читает, пишет и проверяет (≥ 0).
 - Документ ред. 2026-12-15b (контракт v0.6, структуры не менялись): решатели `performance` и `loads` в таблице опций, опции привода electric и `trim rotorSet`, решатель `noise`, коды `root_bending_over_limit`, `gust_exceeds_maneuver`, `cruise_rotor_set_suboptimal`, `cruise_propeller_efficiency_low`, `coeffs` и `airframe_*` с роторами.
 - v0.6 (2026-12-15): `Rotor.mountedOn` и `Rotor.mountedSide` — явное крепление ротора к поверхности (для нагрузок `loads`: опция `rotorMounts=auto` берёт их первыми, геометрия — только для незаданных). Ядро читает, пишет и проверяет (поверхность существует, сторона −1/0/+1).

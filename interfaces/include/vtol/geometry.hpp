@@ -57,6 +57,45 @@ struct TiltJoint {
 // Роль поверхности — только для GUI, отчётов и подсказок; решатели её не используют.
 enum class SurfaceRole { Wing, HorizontalTail, VerticalTail, VTail, Canard, Fin, Winglet, Other };
 
+// ---------- Силовой набор (v0.8, решатели structure и flutter) ----------
+// Материал. Величины всегда в СИ (Па, кг/м³), независимо от units.length файла.
+struct StructuralMaterial {
+    std::string id;                 // "cf_ud", "d16t"
+    double E = 0;                   // модуль Юнга, Па
+    double G = 0;                   // модуль сдвига, Па
+    double density = 0;             // кг/м³
+    double allowBending = 0;        // допускаемое нормальное напряжение, Па; 0 — не проверять
+    double allowShear = 0;          // допускаемое касательное напряжение, Па; 0 — не проверять
+    std::string source;             // откуда значения (справочник, испытание)
+};
+
+// Элемент силового набора на участке полуразмаха. s — расстояние от корня вдоль половины поверхности
+// (как s в loads), м. Размеры сечения — в единицах длины файла (ядро переводит в м);
+// жёсткости Explicit — всегда в СИ.
+struct StructuralMember {
+    enum class Kind { Tube, RectTube, Skin, Explicit };
+    std::string name;
+    Kind kind = Kind::Tube;
+    std::string material;           // id StructuralMaterial (для Explicit не нужен)
+    double sStart = 0, sEnd = 0;    // участок, м от корня
+    double xc = 0.25;               // центр по хорде, доля (Tube/RectTube; Explicit — ЦТ массы)
+    double outerDiameter = 0;       // Tube: наружный диаметр, м
+    double wall = 0;                // Tube/RectTube/Skin: толщина стенки, м
+    double width = 0, height = 0;   // RectTube: наружные ширина (по хорде) и высота, м
+    double xcFront = 0, xcRear = 1; // Skin: замкнутый контур профиля между долями хорды
+    bool bending = true;            // несёт изгиб
+    bool torsion = true;            // несёт кручение
+    // Explicit: EI — изгиб из плоскости, EIchord — в плоскости хорды (Н·м²), GJ (Н·м²),
+    // massPerLength (кг/м), inertiaPerLength — массовый момент инерции на длину относительно ЦТ сечения (кг·м).
+    double EI = 0, EIchord = 0, GJ = 0, massPerLength = 0, inertiaPerLength = 0;
+};
+
+struct SurfaceStructure {
+    std::vector<StructuralMember> members;
+    double elasticAxisXc = -1;      // доля хорды; < 0 — определить по элементам
+    bool massFromMembers = false;   // false — массы только из Aircraft::masses (без двойного учёта)
+};
+
 // Несущая поверхность: крыло, оперение, канард, киль и т. п. Сечения от корня к концу одной половины.
 // Любое число поверхностей; излом и V задаются сечениями.
 struct LiftingSurface {
@@ -68,6 +107,7 @@ struct LiftingSurface {
     std::vector<ControlSurface> controls;
     double roughnessKs = 0;         // эквивалентная шероховатость, м (печать LW-ASA)
     std::optional<double> forcedTransitionXc;  // принудительный переход (доля хорды), если задан
+    std::optional<SurfaceStructure> structure; // силовой набор (v0.8); нет — решатели structure/flutter его не считают
 };
 
 // Тело: фюзеляж, гондола. Поперечные сечения — восьмигранник со скосами (как в чертежах).
@@ -182,6 +222,7 @@ struct Aircraft {
     std::vector<Motor> motors;
     std::vector<Battery> batteries;
     std::vector<MassItem> masses;
+    std::vector<StructuralMaterial> materials;  // v0.8
 };
 
 }  // namespace vtol

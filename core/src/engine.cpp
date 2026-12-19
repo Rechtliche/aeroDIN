@@ -668,6 +668,48 @@ public:
             if (r.mountedSide < -1 || r.mountedSide > 1) e.push_back(w + "mountedSide должен быть −1, 0 или +1");
             if (!(r.inertiaKgM2 >= 0)) e.push_back(w + "inertiaKgM2 должен быть ≥ 0");
         }
+        // Силовой набор (v0.8)
+        std::set<std::string> matIds;
+        for (const auto& m : ac.materials) {
+            std::string w = "материал \"" + m.id + "\": ";
+            if (m.id.empty()) e.push_back("материал: пустой id");
+            else if (!matIds.insert(m.id).second) e.push_back(w + "повторяющийся id");
+            if (!(m.E > 0)) e.push_back(w + "E должен быть > 0");
+            if (!(m.G > 0)) e.push_back(w + "G должен быть > 0");
+            if (!(m.density >= 0)) e.push_back(w + "density должна быть ≥ 0");
+            if (!(m.allowBending >= 0) || !(m.allowShear >= 0)) e.push_back(w + "допускаемые напряжения должны быть ≥ 0");
+        }
+        for (const auto& s : ac.surfaces) {
+            if (!s.structure) continue;
+            if (!(s.structure->elasticAxisXc < 1)) e.push_back("поверхность \"" + s.id + "\": elasticAxisXc должна быть < 1");
+            for (size_t i = 0; i < s.structure->members.size(); ++i) {
+                const auto& m = s.structure->members[i];
+                std::string w = "поверхность \"" + s.id + "\", элемент набора " + std::to_string(i) +
+                                (m.name.empty() ? "" : " (" + m.name + ")") + ": ";
+                using K = StructuralMember::Kind;
+                if (m.kind != K::Explicit) {
+                    if (m.material.empty()) e.push_back(w + "material не задан");
+                    else if (!matIds.count(m.material)) e.push_back(w + "material \"" + m.material + "\" — нет такого материала");
+                }
+                if (!(m.sStart >= 0 && m.sStart < m.sEnd)) e.push_back(w + "нужно 0 ≤ sStart < sEnd");
+                if (!(m.xc >= 0 && m.xc <= 1)) e.push_back(w + "xc должна быть в [0, 1]");
+                if (m.kind == K::Tube) {
+                    if (!(m.outerDiameter > 0)) e.push_back(w + "outerDiameter должен быть > 0");
+                    if (!(m.wall > 0 && 2 * m.wall <= m.outerDiameter)) e.push_back(w + "нужно 0 < wall ≤ outerDiameter/2");
+                } else if (m.kind == K::RectTube) {
+                    if (!(m.width > 0 && m.height > 0)) e.push_back(w + "width и height должны быть > 0");
+                    if (!(m.wall > 0 && 2 * m.wall <= std::min(m.width, m.height))) e.push_back(w + "нужно 0 < wall ≤ min(width, height)/2");
+                } else if (m.kind == K::Skin) {
+                    if (!(m.wall > 0)) e.push_back(w + "wall должна быть > 0");
+                    if (!(m.xcFront >= 0 && m.xcFront < m.xcRear && m.xcRear <= 1)) e.push_back(w + "нужно 0 ≤ xcFront < xcRear ≤ 1");
+                } else {
+                    if (m.bending && !(m.EI > 0)) e.push_back(w + "EI должна быть > 0 (bending)");
+                    if (m.torsion && !(m.GJ > 0)) e.push_back(w + "GJ должна быть > 0 (torsion)");
+                    if (!(m.EIchord >= 0 && m.massPerLength >= 0 && m.inertiaPerLength >= 0))
+                        e.push_back(w + "EIchord, massPerLength, inertiaPerLength должны быть ≥ 0");
+                }
+            }
+        }
         for (const auto& m : ac.masses) {
             if (m.mass < 0) e.push_back("масса \"" + m.name + "\": отрицательная");
             if (m.count < 0) e.push_back("масса \"" + m.name + "\": count < 0");
