@@ -18,6 +18,7 @@
 
 #include "support/check.hpp"
 #include "vtol/physics/bemt.hpp"
+#include "vtol/physics/polardb.hpp"
 
 using namespace vtol;
 using namespace vtol::physics;
@@ -118,6 +119,18 @@ BladeGeom fuBlade(const std::string& dir, const std::string& chordF, const std::
         b.airfoil[i] = fuAirfoil(dir, secs[k].polar, secs[k].contour, usePolar);
     }
     return b;
+}
+// Clark Y (ординаты в % хорды, нижняя поверхность плоская от 30 %), толщина 11,7 % — масштаб по y до t/c
+Airfoil clarkY(double tc) {
+    static const double x[] = {0, 1.25, 2.5, 5, 7.5, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100};
+    static const double yu[] = {3.50, 5.45, 6.50, 7.90, 8.85, 9.60, 10.69, 11.36, 11.70, 11.40, 10.52, 9.15, 7.35, 5.22, 2.80, 1.49, 0.12};
+    static const double yl[] = {3.50, 1.93, 1.47, 0.93, 0.63, 0.42, 0.15, 0.03, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const double k = tc / 0.117;
+    Airfoil a;
+    a.name = "Clark Y " + std::to_string(tc);
+    for (int i = 16; i >= 0; --i) a.xy.push_back({x[i] / 100, k * (yu[i] - 3.5) / 100});
+    for (int i = 1; i <= 16; ++i) a.xy.push_back({x[i] / 100, k * (yl[i] - 3.5) / 100});
+    return a;
 }
 }  // namespace
 
@@ -396,6 +409,118 @@ int main() {
                 T::within(t + "CT/CT_эксп — ограничение airfoil2d при Re < 5·10⁴", h.CT / 0.072, 1.05, 1.25);
             T::within(t + "FM в диапазоне малых винтов", h.FM, 0.5, 0.8);
         }
+    }
+
+    VT_SECTION("Независимая сверка: NACA TR-640 (полноразмерный винт 5868-9, Clark Y, 2 лопасти, D 3,048 м)");
+    {
+        // Hartman & Biermann 1938: лопасть рис. 2, CT(J) рис. 8, η рис. 5 — оцифровка (README в ref/naca640).
+        // Профиль Clark Y с толщиной по h/b, угол от плоской нижней поверхности (как в отчёте), без калибровки.
+        // Обороты — по таблице отчёта (15° 1200, 25° 1000, 35° 800 об/мин), при больших J — ≈1012/J об/мин.
+        const std::string d = std::string(VTOL_PHYSICS_REF_DIR) + "/naca640/";
+        const auto bl = readCsv(d + "blade_5868-9.csv");
+        const auto ct = readCsv(d + "exp_CT_2blade.csv"), et = readCsv(d + "exp_eta_2blade.csv");
+        const auto em = readCsv(d + "exp_etamax_2blade.csv");
+        const double D = 3.048;
+        const std::map<int, double> rpm0{{15, 1200}, {20, 1200}, {25, 1000}, {30, 1000}, {35, 800}, {40, 900}, {45, 800}};
+        BemtOptions o6;
+        o6.rho = 1.225;
+        std::vector<std::vector<double>> tc;
+        for (const auto& row : bl) tc.push_back({row[0], row[2]});
+        auto blade = [&](double b75) {
+            Rotor r;
+            r.diameter = D;
+            r.blades = 2;
+            for (const auto& row : bl) {
+                BladeStation s;
+                s.rR = row[0];
+                s.chordR = 2 * row[1];
+                s.twistDeg = row[3] + (b75 - 25);
+                r.blade.push_back(s);
+            }
+            BladeGeom bg = makeBlade(r, 40);
+            for (std::size_t i = 0; i < bg.r.size(); ++i) bg.airfoil[i] = clarkY(std::min(0.30, interpCol(tc, bg.r[i] / bg.R)));
+            return bg;
+        };
+        auto at = [&](const BladeGeom& bg, int b75, double J) {
+            const double n = std::min(rpm0.at(b75), 1012.0 / std::max(J, 1e-3)) / 60;
+            return solveBemt(bg, 2 * kPi * n, {J * n * D, 0}, 1, o6);
+        };
+        {
+            double cl0, cd0, cm0, clm, cdm, cmm;
+            PolarDB::instance().eval(clarkY(0.117), 2e6, 0.0, 0.0, cl0, cd0, cm0);
+            PolarDB::instance().eval(clarkY(0.117), 2e6, 0.0, -4 * kPi / 180, clm, cdm, cmm);
+            std::printf("   airfoil2d Clark Y 11,7 %%, Re 2e6: cl(0°) %.3f, cl(−4°) %.3f (от плоской стороны)\n", cl0, clm);
+        }
+        const std::map<int, double> j0exp{{15, 0.815}, {25, 1.30}, {35, 1.83}};
+        double rMin = 9, rMax = 0;
+        for (int b75 : {15, 25, 35}) {
+            const BladeGeom bg = blade(b75);
+            double lo = 9, hi = 0;
+            for (const auto& e : ct) {
+                if (static_cast<int>(e[0]) != b75 || e[2] < 0.02) continue;
+                const double q = at(bg, b75, e[1]).CT / e[2];
+                lo = std::min(lo, q); hi = std::max(hi, q);
+            }
+            // J нулевой тяги
+            double ja = j0exp.at(b75) * 0.8, jb = j0exp.at(b75) * 1.3;
+            for (int it = 0; it < 50; ++it) {
+                const double jm = 0.5 * (ja + jb);
+                (at(bg, b75, jm).CT > 0 ? ja : jb) = jm;
+            }
+            std::printf("   β%d: CT BEMT/эксп %.3f…%.3f (CT ≥ 0,02); J нулевой тяги %.3f против %.3f\n", b75, lo, hi, ja, j0exp.at(b75));
+            // нулевая тяга — от угла нулевой подъёмной силы сечений и геометрии; оцифровка J ±0,01
+            T::within("TR-640 β" + std::to_string(b75) + ": J нулевой тяги BEMT/эксп (сдвиг +0,7…+4 % растёт с β — ограничение)",
+                      ja / j0exp.at(b75), 0.99, 1.05);
+            rMin = std::min(rMin, lo); rMax = std::max(rMax, hi);
+        }
+        // Ограничение (как абсолютный CT Beaver +23 %): CT завышен на 23–62 % (больше — у нулевой тяги). Профиль airfoil2d
+        // Clark Y даёт cl(0°) 0,68 и α0 −5,6° от плоской стороны; поляра Clark Y из опыта не подключена —
+        // разделить вклад профиля, эффективной тяги (T − ΔD мотогондолы) и комля в гондоле нельзя.
+        std::printf("   CT BEMT/эксп по всем: %.3f…%.3f\n", rMin, rMax);
+        T::within("TR-640: CT BEMT/эксп — ограничение airfoil2d Clark Y, нижняя граница", rMin, 1.15, 1.30);
+        T::within("TR-640: CT BEMT/эксп — ограничение, верхняя граница (у нулевой тяги, CT 0,02–0,03)", rMax, 1.45, 1.75);
+        // КПД при J 0,45 и 0,55, все 7 установок. Без срыва — J ≥ 0,5·J(η max); ниже лопасти в опыте сорваны
+        // (CP почти не растёт), BEMT срыв не воспроизводит.
+        std::map<int, double> jEtaMax;
+        for (const auto& e : em) jEtaMax[static_cast<int>(e[0])] = e[1];
+        double dEmin = 9, dEmax = -9, dSmin = 9, dSmax = -9;
+        for (const auto& e : et) {
+            const int b75 = static_cast<int>(e[0]);
+            const double de = at(blade(b75), b75, e[1]).eta - e[2];
+            const bool attached = e[1] >= 0.5 * jEtaMax.at(b75);
+            std::printf("   β%d J %.2f: η BEMT %.3f против %.3f%s\n", b75, e[1], e[2] + de, e[2], attached ? "" : " (срыв в опыте)");
+            if (attached) { dEmin = std::min(dEmin, de); dEmax = std::max(dEmax, de); }
+            else { dSmin = std::min(dSmin, de); dSmax = std::max(dSmax, de); }
+        }
+        // максимум КПД
+        double dMmin = 9, dMmax = -9;
+        for (const auto& e : em) {
+            const int b75 = static_cast<int>(e[0]);
+            const BladeGeom bg = blade(b75);
+            double best = 0;
+            for (double J = 0.6 * e[1]; J < 1.3 * e[1]; J += 0.01) best = std::max(best, at(bg, b75, J).eta);
+            const double de = best - e[2];
+            std::printf("   β%d: η max BEMT %.3f против %.3f (%+.3f)\n", b75, best, e[2], de);
+            dMmin = std::min(dMmin, de); dMmax = std::max(dMmax, de);
+        }
+        {   // для сравнения: та же лопасть с калибровкой сгенерированной лопасти по Cd (×2, стенд Hobbywing)
+            BladeGeom bg = blade(25);
+            bg.cdScale = 2;
+            double best = 0, ctr = 0;
+            for (double J = 0.6; J < 1.3; J += 0.01) best = std::max(best, at(bg, 25, J).eta);
+            for (const auto& e : ct)
+                if (static_cast<int>(e[0]) == 25 && std::abs(e[1] - 0.750) < 1e-6) ctr = at(bg, 25, e[1]).CT / e[2];
+            std::printf("   с Cd×2: β25 η max %.3f (опыт 0.865), CT/эксп при J 0,75 %.3f\n", best, ctr);
+        }
+        std::printf("   Δη без срыва %+.3f…%+.3f; в срыве %+.3f…%+.3f; Δη max %+.3f…%+.3f\n", dEmin, dEmax, dSmin, dSmax, dMmin, dMmax);
+        // Ограничения (полосы измеренного расхождения, как у Beaver): η завышен — мощность крейсера при той же тяге
+        // занижена на ~5–8 %; в срыве (взлёт, большой шаг) BEMT завышает η на 0,06–0,21.
+        T::within("TR-640: Δη без срыва — ограничение, нижняя", dEmin, 0.0, 0.03);
+        T::within("TR-640: Δη без срыва — ограничение, верхняя", dEmax, 0.02, 0.06);
+        T::within("TR-640: Δη в срыве (J < 0,5·J(η max)) — срыв не воспроизводится, нижняя", dSmin, 0.03, 0.10);
+        T::within("TR-640: Δη в срыве — верхняя", dSmax, 0.15, 0.25);
+        T::within("TR-640: Δη max — ограничение, нижняя", dMmin, 0.03, 0.06);
+        T::within("TR-640: Δη max — ограничение, верхняя", dMmax, 0.05, 0.09);
     }
 
     VT_SECTION("Множитель хорды лопасти (BemtOptions::bladeChordScale)");

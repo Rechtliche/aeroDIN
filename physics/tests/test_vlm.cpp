@@ -2,7 +2,9 @@
 //  1) Эллиптическое крыло: CLα по Гельмбольду (λ любые) и по несущей линии (большие λ); e = 1 по Треффцу.
 //  2) Прямоугольное крыло: несущая линия Глауэрта (ряд Фурье, решается здесь же) при больших λ.
 //  3) Сходимость по сетке, симметрия, знак элерона, влияние земли (Визельсбергер).
-//  4) Эффективность щитка CLδ/CLα против τ тонкого профиля (Глауэрт); узел панели на оси руля.
+//  4) Стык поверхностей: киль на плите → предел отражения, крыло из двух поверхностей = одна.
+//  5) Эффективность щитка CLδ/CLα против τ тонкого профиля (Глауэрт); узел панели на оси руля.
+#include <tuple>
 #include <vector>
 
 #include "support/check.hpp"
@@ -284,6 +286,80 @@ int main() {
         Res f = run(af, 2, vo, 0, {{"flap", 5.0}});
         T::truth("щиток +5°: CL растёт", f.c.CL > d0.c.CL);
         T::truth("щиток +5°: Cm пикирующий", f.c.Cm < d0.c.Cm);
+    }
+
+    VT_SECTION("Стык поверхностей: киль на плите (торцевой эффект), разрезанное крыло");
+    {
+        // Киль (хорда 0.15, высота 0.2, λ 1.33) корнем на горизонтальной плите в её плоскости симметрии.
+        // Предел бесконечной плиты — метод отражения: киль вдвое большей высоты, сила на половину.
+        // До исправления ядро вихрей между поверхностями (0.05 хорды плиты) снимало торцевой эффект:
+        // плита 6×4 давала CYβ ×1.02 вместо ×1.54, а у плиты с хордой киля ответ зависел от сетки.
+        auto sec = [](double x, double z, double c) {
+            WingSection w;
+            w.leadingEdge = {x, 0, z};
+            w.chord = c;
+            w.airfoil.name = "NACA 0012";
+            return w;
+        };
+        const double c = 0.15, h = 0.2;
+        LiftingSurface fin;
+        fin.id = "fin";
+        fin.role = SurfaceRole::VerticalTail;
+        fin.mirrorY = false;
+        fin.sections = {sec(0, 0, c), sec(0, h, c)};
+        auto cy = [&](std::vector<LiftingSurface> ss, int nc, int nsp) {
+            Aircraft a;
+            a.surfaces = std::move(ss);
+            a.refArea = c * h; a.refChord = c; a.refSpan = h; a.refPoint = {0, 0, 0};
+            VlmOptions o = vo;
+            o.nChord = nc; o.nSpanWing = nsp; o.nSpanOther = nsp;
+            return run(a, 0, o, 2).c.CY;
+        };
+        auto plate = [&](double pc, double pb) {
+            LiftingSurface p;
+            p.id = "plate";
+            p.role = SurfaceRole::HorizontalTail;
+            WingSection r = sec(0, 0, pc), t = sec(0, 0, pc);
+            t.leadingEdge.y = pb;
+            p.sections = {r, t};
+            return p;
+        };
+        const double iso = cy({fin}, 16, 16);
+        LiftingSurface f2 = fin;
+        f2.sections = {sec(0, -h, c), sec(0, h, c)};
+        const double image = cy({f2}, 16, 32) / 2 / iso;
+        double prev = 0;
+        bool grow = true;
+        int k = 0;
+        for (auto [pc, pb, nc] : {std::tuple{3.0, 2.0, 16}, std::tuple{6.0, 4.0, 32}, std::tuple{10.0, 6.0, 48}}) {
+            const double r = cy({plate(pc, pb), fin}, nc, nc == 48 ? 24 : 16) / iso;
+            char nm[96];
+            std::snprintf(nm, sizeof nm, "киль на плите %.0f×%.0f м: CYβ / CYβ без плиты", pc, 2 * pb);
+            T::within(nm, r, 1.45, image * 1.005);
+            grow = grow && r > prev;
+            prev = r;
+            if (++k == 3) T::rel("киль на плите 10×12 м: CYβ / предел отражения", r, image, 0.03);
+        }
+        T::truth("с ростом плиты торцевой эффект растёт к пределу отражения", grow);
+        // плита с хордой киля: сходимость по полосам (было ×1.13 при 8 и ×1.20 при 32 полосах)
+        const double r8 = cy({plate(c, 1.0), fin}, 8, 8), r32 = cy({plate(c, 1.0), fin}, 8, 32);
+        T::rel("киль на плите с хордой киля: CYβ 8 полос / 32 полосы", r8, r32, 0.005);
+        // Разрезанное крыло: то же прямоугольное крыло (λ 10) одной поверхностью и двумя (корень 0…0.6 м,
+        // консоль 0.6…1.5 м) — сила одна и та же. Узлы разреза совпадают, ядра на стыке нет.
+        Aircraft one = wing(3.0, 0.3, false);
+        Aircraft two = one;
+        LiftingSurface inner = one.surfaces[0], outer = one.surfaces[0];
+        inner.sections[1].leadingEdge.y = 0.6;
+        outer.id = "outer";
+        outer.sections[0].leadingEdge.y = 0.6;
+        two.surfaces = {inner, outer};
+        VlmOptions o = vo;
+        o.nChord = 8; o.nSpanWing = 24; o.nSpanOther = 36;
+        VlmOptions o1 = o;
+        o1.nSpanWing = 60;
+        const Res r1 = run(one, 4, o1), r2 = run(two, 4, o);
+        T::rel("крыло из двух поверхностей: CL(4°) / одна поверхность", r2.c.CL, r1.c.CL, 0.003);
+        T::rel("крыло из двух поверхностей: CDi(4°) / одна поверхность", r2.CDi, r1.CDi, 0.01);
     }
 
     VT_SECTION("Эффективность руля против тонкого профиля (узел панели на оси руля)");

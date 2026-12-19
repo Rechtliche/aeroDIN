@@ -310,7 +310,9 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
                                           " полос за срывом (|α| > 25°): нагрузка по поляре ±180°, точность ±0.2 по Cl; невязка " +
                                           std::to_string(ev.vlm.maxResidualClStalled)));
         ev.pr.scalars["vlm_unconverged_strips"] = ev.vlm.unconvergedStrips;
-        if (ev.vlm.converged && ev.vlm.unconvergedStrips > 0)
+        // и при общей несходимости: число несошедшихся полос — отдельный признак (раньше терялся, если
+        // итерации не сошлись и по мягкому критерию — так было на MSVC в висении tilt-tri)
+        if (ev.vlm.unconvergedStrips > 0)
             ev.pr.messages.push_back(makeMessage(
                 Message::Level::Warning,
                 "VLM: " + std::to_string(ev.vlm.unconvergedStrips) +

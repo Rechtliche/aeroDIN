@@ -33,6 +33,11 @@ struct BladeGeom {
 // скорость; без него момент занижен на 10–14 %, FM завышен до 0,82 против 0,71–0,73 на стенде).
 inline constexpr double kGeneratedBladeTwistCalDeg = 0.8;
 inline constexpr double kGeneratedBladeCdScale = 2.0;
+// Калибровочный винт стенда (22.1×7.4, 2 лопасти): перенос калибровки на винт другого диаметра,
+// P/D или числа лопастей не установлен (uncertainty выдаёт Warning при отличии больше 10 %).
+inline constexpr double kGeneratedBladeCalDiameterM = 22.1 * 0.0254;
+inline constexpr double kGeneratedBladeCalPitchOverD = 7.4 / 22.1;
+inline constexpr int kGeneratedBladeCalBlades = 2;
 // Лопасть по умолчанию без калибровки — копия geom::bladeStations ядра (совпадение проверяет test_avl).
 std::vector<BladeStation> defaultBladeStations(const Rotor& r, int nStations = 25);
 BladeGeom makeBlade(const Rotor& rotor, int nStations = 24);

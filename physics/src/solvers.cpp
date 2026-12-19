@@ -7,6 +7,8 @@
 #include "vtol/mass.hpp"
 #include "vtol/physics/loads.hpp"
 #include "vtol/physics/noise.hpp"
+#include "vtol/physics/performance.hpp"
+#include "vtol/physics/uncertainty.hpp"
 #include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/polardb.hpp"
@@ -280,6 +282,8 @@ public:
              makeOption("corridor", "Коридор перехода", "0", "1 — перебрать наклон роторов при этой скорости"),
              makeOption("mass", "Масса, кг", "", "если в проекте нет масс"),
              makeOption("freeControls", "Свободные рули", "", "через запятую; пусто — все"),
+             makeOption("allocation", "Распределение тяги лишних роторов", "minpower",
+                        "minpower — минимум P_эл при тяге ≥ 0; minnorm — шаг минимальной нормы (зависит от начального приближения)"),
              makeOption("rotorSet", "Работающие роторы", "all",
                         "all — все включённые; auto — при V ≥ 5 м/с набор с наименьшей мощностью (пары вместе, остановленные с сопротивлением stoppedRotorCd); или id через запятую"),
              makeOption("nSpanWing", "Панелей по размаху (крыло)", "16", ""),
@@ -301,6 +305,8 @@ public:
             if (!oo.count("fields")) oo["fields"] = "0";
             EvalOptions eo = evalOptionsFrom(oo, "trim");
             TrimOptions to;
+            to.allocation = optStr(o, "allocation", "minpower") == "minnorm" ? TrimOptions::Allocation::MinNorm
+                                                                             : TrimOptions::Allocation::MinPower;
             to.full6 = optNum(o, "full6", 0) != 0;
             to.massOverride = optNum(o, "mass", 0);
             std::string fcs = optStr(o, "freeControls", "");
@@ -441,6 +447,8 @@ void registerSolvers(SolverRegistry& reg) {
     registerLoads(reg);  // модуль loads (PR 17, тред ядра)
     registerNoise(reg);  // модуль noise (тред GUI)
     registerSim6dof(reg);  // движение по времени (для GUI)
+    registerPerformance(reg);  // модуль performance (PR 18): до сих пор был только в собственном тесте
+    registerUncertainty(reg);  // модуль uncertainty (PR 19): базовые решатели берёт из своего реестра
 }
 
 }  // namespace vtol::physics

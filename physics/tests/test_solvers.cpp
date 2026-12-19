@@ -10,6 +10,7 @@
 
 #include "support/check.hpp"
 #include "vtol/physics/bemt.hpp"
+#include "vtol/physics/trim.hpp"
 #include "support/project_json.hpp"
 #include "vtol/types.hpp"
 #include "vtol/solver.hpp"
@@ -178,7 +179,13 @@ void testRegistry() {
         {"bemt", {"nPsi", "driveEfficiency"}},
         {"coupled", {"nSpanWing", "nSpanOther", "nChord", "bodies", "viscous", "derivatives", "modes", "ref",
                      "dragAreaExtra_m2", "groundEffect", "slipstream"}},
-        {"trim", {"full6", "oei", "corridor", "mass", "freeControls"}}};
+        {"trim", {"full6", "oei", "corridor", "mass", "freeControls"}},
+        // performance и uncertainty до 2026-12-16 не были в registerSolvers — ядро и GUI их не видели
+        {"performance", {"vMin", "vMax", "vStep", "alphaMaxDeg", "reserve", "mass", "motorPowerMaxW", "driveEfficiency",
+                         "nSpanWing", "nChord", "nPsi"}},
+        {"uncertainty", {}},
+        {"loads", {}},
+        {"noise", {}}};
     for (const auto& [id, ks] : table) {
         T::truth("решатель " + id + " зарегистрирован", r.create(id) != nullptr);
         for (const auto& k : ks) T::truth(id + ": опция " + k + " объявлена", keys[id].count(k) == 1);
@@ -422,6 +429,55 @@ void testTiltTriHover() {
 }
 
 
+// Лишние неизвестные балансировки (3 ротора на 3 продольных уравнения): распределение по минимуму P_эл
+// при тяге ≥ 0. Независимая проверка оптимальности: балансировка с обоими задними оборотами, заданными на
+// ±3 % от найденных (одна степень свободы снята), не дешевле найденной. Шум мощности ~ 0.5–1 Вт.
+// До 2026-12-16 (шаг минимальной нормы) решение зависело от начального α: на 20 м/с при α0 = 8°
+// передние винты −8.5 Н, задний 26.6 Н, P 1107 Вт против 846 Вт при α0 = 0.
+void testTrimAllocation() {
+    VT_SECTION("tilt-tri ред. 7.4: балансировка с лишними роторами — минимум мощности");
+    Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
+    for (auto& m : ac.motors) { m.r0 = 0.0482; m.i0 = 2.6; m.maxCurrent = 81; }
+    std::map<std::string, std::string> oo{{"nSpanWing", "16"}, {"nSpanOther", "8"}, {"nChord", "4"}, {"nPsi", "12"}, {"fields", "0"}};
+    physics::EvalOptions eo = physics::evalOptionsFrom(oo, "trim");
+    eo.rotors = true;
+    for (double V : {16.0, 20.0}) {
+        auto trimAt = [&](double a0, double rearRpm, physics::TrimOptions::Allocation al) {
+            FlightCondition fc;
+            fc.airspeed = V;
+            fc.alphaDeg = a0;
+            for (const auto& r : ac.rotors) fc.rotors[r.id].tiltDeg = 0;
+            if (rearRpm > 0) fc.rotors["rear"].rpm = rearRpm;
+            physics::TrimOptions to;
+            to.allocation = al;
+            return physics::trimAircraft(ac, fc, eo, to);
+        };
+        const auto MP = physics::TrimOptions::Allocation::MinPower, MN = physics::TrimOptions::Allocation::MinNorm;
+        const physics::TrimResult t0 = trimAt(0, 0, MP), t8 = trimAt(8, 0, MP), n0 = trimAt(0, 0, MN);
+        const double P0 = t0.eval.electricPower, P8 = t8.eval.electricPower;
+        char nm[120];
+        std::snprintf(nm, sizeof nm, "V %.0f: балансировка найдена (α0 0 и 8°)", V);
+        T::truth(nm, t0.converged && t8.converged);
+        double tmin = 1e9;
+        for (const auto* t : {&t0, &t8})
+            for (const auto& re : t->eval.rotors) if (re.active) tmin = std::min(tmin, re.result.thrust);
+        std::snprintf(nm, sizeof nm, "V %.0f: тяга каждого работающего винта ≥ 0, Н", V);
+        T::within(nm, tmin, -0.05, 1e9);
+        std::snprintf(nm, sizeof nm, "V %.0f: P_эл не зависит от начального α (8° против 0°), Вт", V);
+        T::near(nm, P8, P0, 2.0);
+        std::snprintf(nm, sizeof nm, "V %.0f: P_эл ≤ решения минимальной нормы + 0.5 Вт", V);
+        T::truth(nm, P0 <= n0.eval.electricPower + 0.5);
+        const double rpm = t0.rpm.at("rear");
+        for (double k : {0.97, 1.03}) {
+            const physics::TrimResult tk = trimAt(0, rpm * k, MP);
+            std::snprintf(nm, sizeof nm, "V %.0f: задний винт ×%.2f оборотов — не дешевле минимума (−1 Вт шум)", V, k);
+            T::truth(nm, tk.converged && tk.eval.electricPower >= P0 - 1.0);
+            std::printf("   V %.0f: P* %.2f Вт (α0 8°: %.2f), задний ×%.2f: %.2f Вт, мин. нормы %.2f Вт\n", V, P0, P8, k,
+                        tk.eval.electricPower, n0.eval.electricPower);
+        }
+    }
+}
+
 void testTiltTriCruiseRotorSet() {
     VT_SECTION("tilt-tri ред. 7.4: крейсер 20 м/с, набор работающих роторов (rotorSet)");
     Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
@@ -493,6 +549,7 @@ int main() {
         testConventional();
         testQuad();
         testTiltTriCruiseRotorSet();
+        testTrimAllocation();
         testTiltTriHover();
     } catch (const std::exception& e) {
         std::printf("FAIL | исключение: %s\n", e.what());

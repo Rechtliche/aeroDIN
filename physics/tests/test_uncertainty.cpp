@@ -447,6 +447,31 @@ void testTiltTriTail() {
     T::within("запас tilt-tri в номинале (AVL 12.4 %, ручной 15–17 %)", scalar(r, "static_margin_mac_nominal"), 0.08, 0.20);
 }
 
+bool hasMessage(const PointResult& pr, const std::string& part) {
+    for (const auto& m : pr.messages)
+        if (m.level == Message::Level::Warning && m.text.find(part) != std::string::npos) return true;
+    return false;
+}
+
+void testExplicitBlade() {
+    VT_SECTION("лопасть вне калибровки (явная или другой винт): Warning о систематике BEMT (NACA TR-640, Beaver)");
+    Aircraft ac = tiltTri();
+    const std::map<std::string, std::string> o{{"base", "vlm"}, {"inputs", "mass:0.3"}, {"methodErrors", "0"}, {"bodies", "0"}};
+    PointResult r0 = run("uncertainty", ac, cruise(20, 2), o);
+    T::truth("лопасть по умолчанию (калибровка стенда): Warning нет", !hasMessage(r0, "лопасть задана явно"));
+    ac.rotors.back().blade = defaultBladeStations(ac.rotors.back());
+    PointResult r = run("uncertainty", ac, cruise(20, 2), o);
+    printMessages(r);
+    T::truth("статус Ok", r.status == Status::Ok);
+    T::truth("явная лопасть: Warning с id ротора", hasMessage(r, "лопасть задана явно (" + ac.rotors.back().id + ")"));
+    T::truth("tilt-tri 22.1×7.4: Warning о переносе калибровки нет", !hasMessage(r0, "отличается от калибровочного"));
+    Aircraft big = tiltTri();
+    big.rotors.front().diameter *= 1.15;  // другой винт: D +15 %, P/D −13 %
+    PointResult rb = run("uncertainty", big, cruise(20, 2), o);
+    T::truth("сгенерированная лопасть D +15 %: Warning о переносе калибровки с id ротора",
+             hasMessage(rb, "винт (" + big.rotors.front().id + ") отличается от калибровочного"));
+}
+
 void testTiltTriFull() {
     VT_SECTION("tilt-tri ред. 7.4: полный перенос (входы проекта + погрешности методов, висение)");
     Aircraft ac = tiltTri();
@@ -616,6 +641,7 @@ int main() {
         testPolarScaling();
         testConventional();
         testTiltTriTail();
+        testExplicitBlade();
         testTiltTriFull();
     } catch (const std::exception& e) {
         std::printf("FAIL | исключение: %s\n", e.what());
