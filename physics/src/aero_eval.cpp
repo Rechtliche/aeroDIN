@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 
+#include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/polardb.hpp"
 #include "vtol/physics/wing_geometry.hpp"
 
@@ -110,6 +111,35 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
     ev.V = vAir.norm();
     ev.q = 0.5 * rho * ev.V * ev.V;
     ev.ref = momentRef(acIn, fc, opt.refMode);
+    if (opt.viscous) {
+        // толстые сечения без внешних поляр: airfoil2d завышает Cl (см. kAirfoil2dThickLimit)
+        std::map<std::string, double> thick;
+        for (const auto& s : ac.surfaces)
+            for (const auto& sec : s.sections)
+                if (sec.airfoil.polars.empty()) {
+                    const double t = airfoilThickness(sec.airfoil);
+                    if (t > kAirfoil2dThickLimit) thick[sec.airfoil.name.empty() ? "контур " + s.id : sec.airfoil.name] = t;
+                }
+        if (opt.rotors)
+            for (const auto& r : ac.rotors)
+                for (const auto& b : r.blade)
+                    if (!b.airfoil.empty()) {
+                        Airfoil a;
+                        a.name = b.airfoil;
+                        const double t = airfoilThickness(a);
+                        if (t > kAirfoil2dThickLimit) thick[b.airfoil] = t;
+                    }
+        if (!thick.empty()) {
+            std::string list;
+            for (const auto& [n, t] : thick)
+                list += (list.empty() ? "" : ", ") + n + " (t/c " + std::to_string(static_cast<int>(std::lround(100 * t))) + " %)";
+            ev.pr.messages.push_back(makeMessage(
+                Message::Level::Warning,
+                "толстые профили без внешних поляр: " + list +
+                    ". Встроенный расчёт профиля завышает Cl толстых сечений (против XFOIL при α 4°, Re 1e6: t/c 18 % "
+                    "+10 %, 24 % +26 %) и занижает Cd; задайте поляры XFOIL или продувки (Airfoil.polars)"));
+        }
+    }
     const Vec3 Om = omegaToGeom(fc.omega);
     OnsetField on;
     on.vInf = vAir;
