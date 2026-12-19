@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDateTime>
+#include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -21,6 +22,9 @@
 #include "MeshBuilder.h"
 #include "ProjectModel.h"
 #include "Templates.h"
+#include "HelpTips.h"
+#include "ReportExport.h"
+#include "widgets/AnalysisPage.h"
 #include "widgets/FindingsPanel.h"
 #include "widgets/AirfoilPage.h"
 #include "widgets/CasePage.h"
@@ -37,10 +41,12 @@ MainWindow::MainWindow(ProjectModel* model, QWidget* parent) : QMainWindow(paren
     airfoil_ = new AirfoilPage(model_);
     results_ = new ResultsPage(model_);
     fields_ = new FieldsPage(model_);
+    analysis_ = new AnalysisPage(model_);
     tabs_->addTab(geom_, tr("Геометрия"));
     tabs_->addTab(cases_, tr("Режимы"));
     tabs_->addTab(airfoil_, tr("Профили"));
     tabs_->addTab(results_, tr("Результаты"));
+    tabs_->addTab(analysis_, tr("Анализ"));
     tabs_->addTab(fields_, tr("3D-поля"));
     setCentralWidget(tabs_);
 
@@ -99,6 +105,7 @@ MainWindow::MainWindow(ProjectModel* model, QWidget* parent) : QMainWindow(paren
     file->addSeparator();
     file->addAction(tr("Импорт геометрии (AVL, STL, JSON)..."), this, &MainWindow::importGeometry);
     file->addAction(tr("Экспорт в AVL..."), this, &MainWindow::exportAvl);
+    file->addAction(tr("Отчёт о расчёте (PDF, HTML)..."), QKeySequence(Qt::CTRL | Qt::Key_P), this, &MainWindow::exportReport);
     file->addSeparator();
     file->addAction(tr("Выход"), QKeySequence::Quit, this, &QWidget::close);
 
@@ -243,6 +250,38 @@ void MainWindow::exportAvl() {
     if (f.isEmpty()) return;
     try { model_->engine().exportAvl(model_->aircraft(), f.toStdString()); }
     catch (const std::exception& e) { QMessageBox::warning(this, tr("Экспорт"), QString::fromUtf8(e.what())); }
+}
+
+void MainWindow::exportReport() {
+    if (model_->results().empty()) {
+        QMessageBox::information(this, tr("Отчёт"), tr("Посчитанных случаев нет: сначала запустите расчёт на вкладке «Режимы»."));
+        return;
+    }
+    ReportDialog dlg(model_, this);
+    QSettings st;
+    dlg.setReferencesPath(st.value("reportRefs").toString());
+    if (dlg.exec() != QDialog::Accepted) return;
+    st.setValue("reportRefs", dlg.referencesPath());
+    const QString base = model_->path().isEmpty() ? QString("report") : QFileInfo(model_->path()).completeBaseName().remove(".vtol");
+    const QString dir = st.value("lastDir").toString();
+    QString selected;
+    const QString f = QFileDialog::getSaveFileName(this, tr("Сохранить отчёт"), QDir(dir).filePath(base + "_report.pdf"),
+                                                   tr("PDF (*.pdf);;HTML — открывается в браузере (*.html)"), &selected);
+    if (f.isEmpty()) return;
+    QString path = f;
+    if (!path.endsWith(".pdf", Qt::CaseInsensitive) && !path.endsWith(".html", Qt::CaseInsensitive) && !path.endsWith(".htm", Qt::CaseInsensitive))
+        path += selected.startsWith("HTML") ? ".html" : ".pdf";
+    QString err;
+    core::ReportDocument doc;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = exportProjectReport(*model_, path, dlg.selectedResults(), dlg.referencesPath(), dlg.title(), &err, &doc);
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+        QMessageBox::warning(this, tr("Отчёт"), err);
+        return;
+    }
+    appendLog(0, tr("Отчёт сохранён: %1 (сверок в допуске %2, вне допуска %3; предупреждений %4, ошибок %5)")
+                     .arg(path).arg(doc.comparisonsPassed).arg(doc.comparisonsFailed).arg(doc.warnings).arg(doc.errors));
 }
 
 void MainWindow::updateTitle() {

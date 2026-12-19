@@ -16,6 +16,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vtol/engine.hpp"
@@ -111,7 +112,8 @@ ReportDocument buildReport(const ReportInput& in, const ReportOptions& opt = {})
 using ChartHtml = std::function<std::string(int chartIndex, const ReportChart& chart)>;
 struct HtmlOptions {
     ChartHtml chart;                  // пусто — SVG
-    bool richTextSubset = false;      // true — HTML для QTextDocument (без CSS-классов, атрибуты таблиц)
+    bool richTextSubset = false;      // true — HTML для QTextDocument (без CSS-классов, атрибуты таблиц, графики по два в строке)
+    size_t maxColumns = 9;            // richTextSubset: шире — таблица делится на части с повтором первого столбца
 };
 std::string renderHtml(const ReportDocument& doc, const HtmlOptions& opt = {});
 void writeHtmlReport(const ReportDocument& doc, const std::string& path);  // бросает std::runtime_error
@@ -136,6 +138,27 @@ ReportComparison compare(const ReportReference& ref, const std::vector<CaseResul
 // Пути — относительно файла эталонов. Бросает std::runtime_error с понятным текстом.
 std::vector<ReportReference> readReferences(const std::string& path);
 std::vector<ReportReference> referencesFromAvlSt(const std::string& stFile, const std::string& caseId, int pointIndex);
+
+// ---- графики и таблицы одной точки: те же, что в отчёте; окно программы рисует их на своих вкладках ----
+bool reportChartHasData(const ReportChart& c);
+enum class SpanQuantity { Cl, CCl, Shear, Bending, Torsion };
+// По размаху (SpanLoad): серия на поверхность, левая половина ("<id>:left", y < 0) — в той же серии.
+ReportChart spanLoadChart(const PointResult& p, SpanQuantity q);
+ReportChart vnChart(const PointResult& p);              // линии vn_maneuver, vn_gust_pos/neg (loads)
+ReportChart noiseSpectrumChart(const PointResult& p);   // noise_spectrum (тоны) и noise_spectrum_broadband, логарифмическая ось
+ReportChart noiseDirectivityChart(const PointResult& p);  // scalars noise_OASPL_dB_phi<угол>
+// Расчёты по времени (sim6dof и др.): линии "ts:<имя>" с points (t, значение, 0); имена без "ts:" в порядке линий.
+std::vector<std::string> timeSeriesNames(const PointResult& p);
+ReportChart timeSeriesChart(const PointResult& p, const std::vector<std::string>& names);
+ReportChart trajectoryChart(const PointResult& p);      // sim_trajectory в осях геометрии: x = −север, y = восток, z = высота над землёй
+
+// Решатель uncertainty: scalars "<q>_nominal/_mean/_sd/_p05/_p95" и "share(<q>,<вход>)".
+struct UncertaintyRow {
+    std::string quantity;
+    double nominal = 0, mean = 0, sd = 0, p05 = 0, p95 = 0;   // NaN — не посчитано
+    std::vector<std::pair<std::string, double>> shares;       // доля дисперсии по входам, по убыванию
+};
+std::vector<UncertaintyRow> uncertaintyRows(const PointResult& p);
 
 // Пределы применимости метода решателя (по physics/README.md, «Ограничения»). Пусто — неизвестный решатель.
 std::vector<std::string> methodLimits(const std::string& solverId);

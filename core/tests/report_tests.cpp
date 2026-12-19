@@ -471,7 +471,7 @@ TEST(build_report_nested_sweep_and_special_solvers) {
     lp.lines.push_back(ts);
     Polyline tr;
     tr.name = "sim_trajectory";
-    tr.points = {{0, 0, 100}, {10, 0, 101}};
+    tr.points = {{0, 0, 100}, {-10, 0, 101}};  // оси геометрии: x = −север
     tr.scalar = {0, 1};
     lp.lines.push_back(tr);
     Polyline spec;
@@ -526,7 +526,7 @@ TEST(build_report_nested_sweep_and_special_solvers) {
     const ReportBlock* th = findBlock(d, ReportBlock::Kind::Chart, "theta_deg по времени");
     CHECK(th && th->chart.xLabel == "t, с" && th->chart.series[0].y.back() == 3);
     const ReportBlock* traj = findBlock(d, ReportBlock::Kind::Chart, "Траектория");
-    CHECK(traj && traj->chart.series[0].y == (std::vector<double>{100, 101}));
+    CHECK(traj && traj->chart.series[0].y == (std::vector<double>{100, 101}) && traj->chart.series[0].x == (std::vector<double>{0, 10}));
     const ReportBlock* sp = findBlock(d, ReportBlock::Kind::Chart, "Спектр шума");
     CHECK(sp && sp->chart.logX && sp->chart.series[0].x.size() == 2 && sp->chart.series[0].markers);
     const ReportBlock* dir = findBlock(d, ReportBlock::Kind::Chart, "Направленность");
@@ -540,6 +540,36 @@ TEST(build_report_nested_sweep_and_special_solvers) {
     // спектр с логарифмической осью: f = 0 отброшена, html без NaN
     const std::string html = renderHtml(d);
     CHECK(html.find("NaN") == std::string::npos);
+}
+
+TEST(uncertainty_rows_and_time_series) {
+    PointResult p;
+    p.scalars = {{"P_nominal", 100}, {"P_sd", 5}, {"P_hover_nominal", 2600}, {"P_hover_sd", 80},
+                 {"share(P_hover,mass)", 0.6}, {"share(P_hover,err:cp)", 0.4}, {"share(P,cg_x)", 1.0},
+                 {"d(P)/d(cg_x)", 3}};
+    auto rows = uncertaintyRows(p);
+    CHECK(rows.size() == 2);
+    for (const auto& r : rows) {
+        if (r.quantity == "P_hover") {
+            CHECK(r.nominal == 2600 && r.sd == 80 && std::isnan(r.mean));
+            CHECK(r.shares.size() == 2 && r.shares[0].first == "mass" && r.shares[1].first == "err:cp");  // по убыванию
+        } else {
+            CHECK(r.quantity == "P" && r.shares.size() == 1 && r.shares[0].first == "cg_x");  // «P_hover,…» не попало в P
+        }
+    }
+    Polyline a, b;
+    a.name = "ts:height_m";
+    a.points = {{0, 100, 0}, {1, 99, 0}};
+    b.name = "ts:power_W";
+    b.points = {{0, 800, 0}, {1, 820, 0}};
+    p.lines = {a, b};
+    CHECK(timeSeriesNames(p) == (std::vector<std::string>{"height_m", "power_W"}));
+    ReportChart c = timeSeriesChart(p, {"power_W"});
+    CHECK(c.series.size() == 1 && c.yLabel == "power_W" && c.series[0].y == (std::vector<double>{800, 820}));
+    c = timeSeriesChart(p, {"height_m", "нет"});
+    CHECK(c.series.size() == 1 && c.caption == "height_m по времени");
+    CHECK(!reportChartHasData(trajectoryChart(p)));
+    CHECK(!reportChartHasData(vnChart(p)) && !reportChartHasData(noiseDirectivityChart(p)));
 }
 
 TEST(render_rich_text_subset_and_callback) {
@@ -567,6 +597,16 @@ TEST(render_rich_text_subset_and_callback) {
     CHECK(h.find("<style>") == std::string::npos && h.find("<svg") == std::string::npos);
     CHECK(h.find("<img src=\"chart0\">") != std::string::npos);
     CHECK(h.find("bgcolor=\"#fff4dc\"") != std::string::npos);  // строка «не сошлось»
+    // широкая таблица точек (16 столбцов) при печати делится на части не шире 9 столбцов, первый столбец повторяется
+    CHECK(count(h, "Результаты по точкам (продолжение)") == 1);
+    for (size_t p = h.find("<table"); p != std::string::npos; p = h.find("<table", p + 1)) {
+        const size_t e = h.find("</tr>", p);
+        CHECK(count(h.substr(p, e - p), "<th") <= 9);
+    }
+    CHECK(h.find("<td valign=\"top\"><img src=\"chart0\"><br><b>Рис. 1.") != std::string::npos);  // графики в ячейках по два
+    ho.maxColumns = 100;
+    last = -1;
+    CHECK(count(renderHtml(d, ho), "(продолжение)") == 0);
     // без аппарата — понятная ошибка
     ReportInput bad;
     CHECK_THROWS(buildReport(bad));

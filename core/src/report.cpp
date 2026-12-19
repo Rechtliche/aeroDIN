@@ -445,6 +445,188 @@ std::vector<std::string> methodLimits(const std::string& id) {
     return it == m.end() ? std::vector<std::string>{} : it->second;
 }
 
+// ---------------- графики и таблицы точки (общие для отчёта и окна) ----------------
+
+bool reportChartHasData(const ReportChart& c) { return chartHasData(c); }
+
+ReportChart spanLoadChart(const PointResult& p, SpanQuantity q) {
+    ReportChart c;
+    switch (q) {
+        case SpanQuantity::Cl: c.caption = "Местный cl по размаху"; c.yLabel = "cl"; break;
+        case SpanQuantity::CCl: c.caption = "Нагрузка c·cl по размаху"; c.yLabel = "c·cl, м"; break;
+        case SpanQuantity::Shear: c.caption = "Перерезывающая сила Q"; c.yLabel = "Q, Н"; break;
+        case SpanQuantity::Bending: c.caption = "Изгибающий момент"; c.yLabel = "Mизг, Н·м"; break;
+        case SpanQuantity::Torsion: c.caption = "Крутящий момент"; c.yLabel = "Mкр, Н·м"; break;
+    }
+    c.xLabel = "s, м (слева < 0)";
+    std::map<std::string, size_t> bySurf;
+    for (const auto& sl : p.spanLoads) {
+        std::string id = sl.surfaceId;
+        if (id.size() > 5 && id.compare(id.size() - 5, 5, ":left") == 0) id.resize(id.size() - 5);
+        if (!bySurf.count(id)) {
+            if (int(c.series.size()) >= kMaxSeries) continue;
+            bySurf[id] = c.series.size();
+            ReportSeries s;
+            s.name = id;
+            c.series.push_back(s);
+        }
+        auto& s = c.series[bySurf[id]];
+        for (size_t i = 0; i < sl.y.size(); ++i) {
+            auto at = [&](const std::vector<double>& v) { return i < v.size() ? v[i] : kNaN; };
+            double v = kNaN;
+            switch (q) {
+                case SpanQuantity::Cl: v = at(sl.cl); break;
+                case SpanQuantity::CCl: v = at(sl.chord) * at(sl.cl); break;
+                case SpanQuantity::Shear: v = at(sl.shear); break;
+                case SpanQuantity::Bending: v = at(sl.bendingMoment); break;
+                case SpanQuantity::Torsion: v = at(sl.torsion); break;
+            }
+            s.x.push_back(sl.y[i]);
+            s.y.push_back(v);
+        }
+    }
+    for (auto& s : c.series) {  // по возрастанию координаты
+        std::vector<size_t> o(s.x.size());
+        for (size_t i = 0; i < o.size(); ++i) o[i] = i;
+        std::stable_sort(o.begin(), o.end(), [&](size_t a, size_t b) { return s.x[a] < s.x[b]; });
+        std::vector<double> x, y;
+        for (size_t i : o) { x.push_back(s.x[i]); y.push_back(s.y[i]); }
+        s.x = x;
+        s.y = y;
+    }
+    return c;
+}
+
+ReportChart vnChart(const PointResult& p) {
+    ReportChart vn;
+    vn.caption = "Диаграмма V–n (манёвр и порывы)";
+    vn.xLabel = "V (EAS), м/с";
+    vn.yLabel = "n";
+    for (const auto& l : p.lines) {
+        if (l.name.rfind("vn_", 0) != 0 || int(vn.series.size()) >= kMaxSeries) continue;
+        ReportSeries s;
+        s.name = l.name == "vn_maneuver" ? "манёвр" : l.name == "vn_gust_pos" ? "порыв +" : l.name == "vn_gust_neg" ? "порыв −" : l.name;
+        for (const auto& q : l.points) { s.x.push_back(q.x); s.y.push_back(q.y); }
+        vn.series.push_back(s);
+    }
+    return vn;
+}
+
+ReportChart noiseSpectrumChart(const PointResult& p) {
+    ReportChart sp;
+    sp.caption = "Спектр шума";
+    sp.xLabel = "частота, Гц";
+    sp.yLabel = "SPL, дБ (20 мкПа)";
+    sp.logX = true;
+    for (const auto& l : p.lines) {
+        if (l.name.rfind("noise_spectrum", 0) != 0) continue;
+        ReportSeries s;
+        const bool tones = l.name == "noise_spectrum";
+        s.name = tones ? "тоны BPF" : "широкополосный (1/3 октавы)";
+        s.markers = tones;
+        for (size_t i = 0; i < l.points.size(); ++i) {
+            const double L = i < l.scalar.size() ? l.scalar[i] : l.points[i].z;
+            if (tones && L < 0) continue;  // ниже порога слышимости (у оси винта — математический ноль)
+            s.x.push_back(l.points[i].x);
+            s.y.push_back(L);
+        }
+        sp.series.push_back(s);
+    }
+    return sp;
+}
+
+ReportChart noiseDirectivityChart(const PointResult& p) {
+    ReportChart dir;
+    dir.caption = "Направленность шума (0° — вниз, 90° — вперёд, 180° — вверх)";
+    dir.xLabel = "угол φ, °";
+    dir.yLabel = "OASPL, дБ";
+    ReportSeries ds;
+    ds.name = "OASPL";
+    const std::string pre = "noise_OASPL_dB_phi";
+    std::vector<std::pair<double, double>> v;
+    for (const auto& [n, x] : p.scalars)
+        if (n.rfind(pre, 0) == 0) v.push_back({std::atof(n.c_str() + pre.size()), x});
+    std::sort(v.begin(), v.end());
+    for (const auto& [a, b] : v) { ds.x.push_back(a); ds.y.push_back(b); }
+    if (!ds.x.empty()) dir.series.push_back(ds);
+    return dir;
+}
+
+std::vector<std::string> timeSeriesNames(const PointResult& p) {
+    std::vector<std::string> v;
+    for (const auto& l : p.lines)
+        if (l.name.rfind("ts:", 0) == 0 && std::find(v.begin(), v.end(), l.name.substr(3)) == v.end()) v.push_back(l.name.substr(3));
+    return v;
+}
+
+ReportChart timeSeriesChart(const PointResult& p, const std::vector<std::string>& names) {
+    ReportChart c;
+    c.xLabel = "t, с";
+    for (const auto& n : names) {
+        for (const auto& l : p.lines) {
+            if (l.name != "ts:" + n || int(c.series.size()) >= kMaxSeries) continue;
+            ReportSeries s;
+            s.name = n;
+            for (const auto& q : l.points) { s.x.push_back(q.x); s.y.push_back(q.y); }
+            c.series.push_back(s);
+            break;
+        }
+    }
+    std::string list;
+    for (const auto& s : c.series) list += (list.empty() ? "" : ", ") + s.name;
+    c.caption = list + " по времени";
+    c.yLabel = c.series.size() == 1 ? c.series[0].name : "значение";
+    return c;
+}
+
+ReportChart trajectoryChart(const PointResult& p) {
+    ReportChart c;
+    c.caption = "Траектория: высота от пути на север";
+    c.xLabel = "север, м";
+    c.yLabel = "высота, м";
+    for (const auto& l : p.lines) {
+        if (l.name != "sim_trajectory") continue;
+        ReportSeries s;
+        s.name = "траектория";
+        for (const auto& q : l.points) { s.x.push_back(-q.x); s.y.push_back(q.z); }  // оси геометрии: x = −север, z = высота
+        c.series.push_back(s);
+        break;
+    }
+    return c;
+}
+
+std::vector<UncertaintyRow> uncertaintyRows(const PointResult& p) {
+    std::vector<UncertaintyRow> rows;
+    auto get = [&](const std::string& k) {
+        auto it = p.scalars.find(k);
+        return it == p.scalars.end() ? kNaN : it->second;
+    };
+    const std::string suf = "_nominal";
+    for (const auto& [k, v] : p.scalars) {
+        if (k.size() <= suf.size() || k.compare(k.size() - suf.size(), suf.size(), suf) != 0 || isUncertaintyKey(k)) continue;
+        UncertaintyRow r;
+        r.quantity = k.substr(0, k.size() - suf.size());
+        r.nominal = v;
+        r.mean = get(r.quantity + "_mean");
+        r.sd = get(r.quantity + "_sd");
+        r.p05 = get(r.quantity + "_p05");
+        r.p95 = get(r.quantity + "_p95");
+        rows.push_back(r);
+    }
+    for (const auto& [k, v] : p.scalars) {
+        if (k.rfind("share(", 0) != 0 || k.back() != ')') continue;
+        const std::string body = k.substr(6, k.size() - 7);
+        // величина — самое длинное имя, с которого начинается body и за которым идёт запятая
+        UncertaintyRow* best = nullptr;
+        for (auto& r : rows)
+            if (body.rfind(r.quantity + ",", 0) == 0 && (!best || r.quantity.size() > best->quantity.size())) best = &r;
+        if (best) best->shares.push_back({body.substr(best->quantity.size() + 1), v});
+    }
+    for (auto& r : rows)
+        std::stable_sort(r.shares.begin(), r.shares.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    return rows;
+}
+
 // ---------------- построение документа ----------------
 
 namespace {
@@ -796,115 +978,28 @@ struct Builder {
 
     void spanCharts(const PointResult& p, size_t idx, bool structural) {
         if (p.spanLoads.empty()) return;
-        auto chart = [&](const std::string& what, const std::string& yl, const std::function<const std::vector<double>&(const SpanLoad&)>& f) {
-            ReportChart c;
-            c.caption = what + ", точка " + std::to_string(idx + 1);
-            c.xLabel = "вдоль панели, м (левая половина < 0)";
-            c.yLabel = yl;
-            std::map<std::string, size_t> bySurf;
-            for (const auto& sl : p.spanLoads) {
-                std::string id = sl.surfaceId;
-                if (id.size() > 5 && id.compare(id.size() - 5, 5, ":left") == 0) id.resize(id.size() - 5);
-                if (!bySurf.count(id)) {
-                    if (int(c.series.size()) >= kMaxSeries) continue;
-                    bySurf[id] = c.series.size();
-                    c.series.push_back({id, {}, {}, false});
-                }
-                const auto& v = f(sl);
-                auto& s = c.series[bySurf[id]];
-                for (size_t i = 0; i < sl.y.size() && i < v.size(); ++i) { s.x.push_back(sl.y[i]); s.y.push_back(v[i]); }
-            }
-            for (auto& s : c.series) {  // по возрастанию y
-                std::vector<size_t> o(s.x.size());
-                for (size_t i = 0; i < o.size(); ++i) o[i] = i;
-                std::stable_sort(o.begin(), o.end(), [&](size_t a, size_t b) { return s.x[a] < s.x[b]; });
-                std::vector<double> x, y;
-                for (size_t i : o) { x.push_back(s.x[i]); y.push_back(s.y[i]); }
-                s.x = x;
-                s.y = y;
-            }
+        const std::string at = ", точка " + std::to_string(idx + 1);
+        std::vector<SpanQuantity> qs{SpanQuantity::Cl};
+        if (structural) qs.insert(qs.end(), {SpanQuantity::Shear, SpanQuantity::Bending, SpanQuantity::Torsion});
+        for (SpanQuantity q : qs) {
+            ReportChart c = spanLoadChart(p, q);
+            c.caption += at;
             addChart(c);
-        };
-        chart("Местный cl по размаху", "cl", [](const SpanLoad& s) -> const std::vector<double>& { return s.cl; });
-        if (structural) {
-            chart("Перерезывающая сила Q", "Q, Н", [](const SpanLoad& s) -> const std::vector<double>& { return s.shear; });
-            chart("Изгибающий момент", "Mизг, Н·м", [](const SpanLoad& s) -> const std::vector<double>& { return s.bendingMoment; });
-            chart("Крутящий момент", "Mкр, Н·м", [](const SpanLoad& s) -> const std::vector<double>& { return s.torsion; });
         }
     }
 
     void lineCharts(const PointResult& p, size_t idx) {
         const std::string at = ", точка " + std::to_string(idx + 1);
-        // V–n
-        ReportChart vn;
-        vn.caption = "Диаграмма V–n (манёвр и порывы)" + at;
-        vn.xLabel = "V (EAS), м/с";
-        vn.yLabel = "n";
-        // спектр
-        ReportChart sp;
-        sp.caption = "Спектр шума" + at;
-        sp.xLabel = "частота, Гц";
-        sp.yLabel = "SPL, дБ (20 мкПа)";
-        sp.logX = true;
-        std::vector<ReportChart> ts;
-        for (const auto& l : p.lines) {
-            if (l.name.rfind("vn_", 0) == 0) {
-                ReportSeries s;
-                s.name = l.name == "vn_maneuver" ? "манёвр" : l.name == "vn_gust_pos" ? "порыв +" : l.name == "vn_gust_neg" ? "порыв −" : l.name;
-                for (const auto& q : l.points) { s.x.push_back(q.x); s.y.push_back(q.y); }
-                if (int(vn.series.size()) < kMaxSeries) vn.series.push_back(s);
-            } else if (l.name.rfind("noise_spectrum", 0) == 0) {
-                ReportSeries s;
-                const bool tones = l.name == "noise_spectrum";
-                s.name = tones ? "тоны BPF" : "широкополосный (1/3 октавы)";
-                s.markers = tones;
-                for (size_t i = 0; i < l.points.size(); ++i) {
-                    const double L = i < l.scalar.size() ? l.scalar[i] : l.points[i].z;
-                    if (tones && L < 0) continue;  // ниже порога слышимости
-                    s.x.push_back(l.points[i].x);
-                    s.y.push_back(L);
-                }
-                sp.series.push_back(s);
-            } else if (l.name.rfind("ts:", 0) == 0 && ts.size() < 12) {
-                ReportChart c;
-                c.caption = l.name.substr(3) + " по времени" + at;
-                c.xLabel = "t, с";
-                c.yLabel = l.name.substr(3);
-                ReportSeries s;
-                s.name = l.name.substr(3);
-                for (const auto& q : l.points) { s.x.push_back(q.x); s.y.push_back(q.y); }
-                c.series.push_back(s);
-                ts.push_back(c);
-            } else if (l.name == "sim_trajectory") {
-                ReportChart c;
-                c.caption = "Траектория: высота от пути на север" + at;
-                c.xLabel = "север, м";
-                c.yLabel = "высота, м";
-                ReportSeries s;
-                s.name = "траектория";
-                for (const auto& q : l.points) { s.x.push_back(q.x); s.y.push_back(q.z); }
-                c.series.push_back(s);
-                ts.insert(ts.begin(), c);
-            }
-        }
-        addChart(vn);
-        addChart(sp);
-        for (auto& c : ts) addChart(c);
-        // направленность шума
-        ReportChart dir;
-        dir.caption = "Направленность шума (0° — вниз, 90° — вперёд, 180° — вверх)" + at;
-        dir.xLabel = "угол φ, °";
-        dir.yLabel = "OASPL, дБ";
-        ReportSeries ds;
-        ds.name = "OASPL";
-        const std::string pre = "noise_OASPL_dB_phi";
-        std::vector<std::pair<double, double>> v;
-        for (const auto& [n, x] : p.scalars)
-            if (n.rfind(pre, 0) == 0) v.push_back({std::atof(n.c_str() + pre.size()), x});
-        std::sort(v.begin(), v.end());
-        for (const auto& [a, b] : v) { ds.x.push_back(a); ds.y.push_back(b); }
-        dir.series.push_back(ds);
-        addChart(dir);
+        auto put = [&](ReportChart c) {
+            c.caption += at;
+            addChart(c);
+        };
+        put(vnChart(p));
+        put(noiseSpectrumChart(p));
+        put(trajectoryChart(p));
+        const auto names = timeSeriesNames(p);
+        for (size_t i = 0; i < names.size() && i < 12; ++i) put(timeSeriesChart(p, {names[i]}));
+        put(noiseDirectivityChart(p));
     }
 
     void scalarsTable(const PointResult& p, size_t idx, bool uncertainty) {
@@ -935,52 +1030,31 @@ struct Builder {
 
     // Таблицы решателя uncertainty: номинал, σ, p05–p95, главный вклад; доли дисперсии.
     void uncertaintyTables(const PointResult& p, const std::string& caseId) {
-        std::vector<std::string> qs;
-        for (const auto& [k, v] : p.scalars) {
-            const std::string suf = "_nominal";
-            if (k.size() > suf.size() && k.compare(k.size() - suf.size(), suf.size(), suf) == 0) qs.push_back(k.substr(0, k.size() - suf.size()));
-        }
-        if (qs.empty()) return;
-        auto get = [&](const std::string& k) {
-            auto it = p.scalars.find(k);
-            return it == p.scalars.end() ? kNaN : it->second;
-        };
+        const auto rows = uncertaintyRows(p);
+        if (rows.empty()) return;
         std::vector<std::string> inputs;
-        std::map<std::string, std::map<std::string, double>> share;  // q → input → доля
-        for (const auto& [k, v] : p.scalars) {
-            if (k.rfind("share(", 0) != 0 || k.back() != ')') continue;
-            const std::string body = k.substr(6, k.size() - 7);
-            for (const auto& q : qs) {
-                if (body.rfind(q + ",", 0) != 0) continue;
-                const std::string inp = body.substr(q.size() + 1);
-                share[q][inp] = v;
+        for (const auto& r : rows)
+            for (const auto& [inp, s] : r.shares)
                 if (std::find(inputs.begin(), inputs.end(), inp) == inputs.end()) inputs.push_back(inp);
-            }
-        }
         ReportTable t;
         t.caption = "Разброс величин (" + caseId + ")";
         t.header = {"Величина", "Номинал", "Среднее", "σ", "σ/|номинал|", "p05", "p95", "Главный вклад"};
-        for (const auto& q : qs) {
-            const double nom = get(q + "_nominal"), sd = get(q + "_sd");
-            std::string main = "—";
-            double best = 0;
-            for (const auto& [inp, s] : share[q])
-                if (s > best) { best = s; main = inp + " (" + pct(s, 2) + ")"; }
-            t.rows.push_back({q, num(nom), num(get(q + "_mean")), num(sd), nom != 0 ? pct(sd / std::abs(nom), 2) : "—",
-                              num(get(q + "_p05")), num(get(q + "_p95")), main});
+        for (const auto& r : rows) {
+            const std::string main = r.shares.empty() ? "—" : r.shares[0].first + " (" + pct(r.shares[0].second, 2) + ")";
+            t.rows.push_back({r.quantity, num(r.nominal), num(r.mean), num(r.sd), r.nominal != 0 ? pct(r.sd / std::abs(r.nominal), 2) : "—",
+                              num(r.p05), num(r.p95), main});
         }
-        t.numericColumns = true;
         add(tableBlock(t));
         if (!inputs.empty() && inputs.size() <= 14) {
             ReportTable s;
             s.caption = "Доли дисперсии по входам, %";
             s.header = {"Величина"};
             for (const auto& i : inputs) s.header.push_back(i);
-            for (const auto& q : qs) {
-                std::vector<std::string> row{q};
+            for (const auto& r : rows) {
+                std::vector<std::string> row{r.quantity};
                 for (const auto& i : inputs) {
-                    auto it = share[q].find(i);
-                    row.push_back(it == share[q].end() ? "—" : num(it->second * 100, 3));
+                    auto it = std::find_if(r.shares.begin(), r.shares.end(), [&](const auto& x) { return x.first == i; });
+                    row.push_back(it == r.shares.end() ? "—" : num(it->second * 100, 3));
                 }
                 s.rows.push_back(row);
             }
@@ -1000,7 +1074,6 @@ struct Builder {
         }
         ++doc.uncertaintyCases;
     }
-
     void caseSection(const CaseResult& r, int n) {
         const RunCase* rc = findCase(in.cases, r.caseId);
         const SolverInfo* si = findSolver(in.solvers, r.solverId);
@@ -1426,10 +1499,11 @@ std::string renderHtml(const ReportDocument& doc, const HtmlOptions& ho) {
     }
     static const char* const bg[] = {"", "#e7f6ea", "#fff4dc", "#fde4e4"};
     int chartIdx = 0, hIdx = 0, sec = 0, sub = 0;
-    bool inGrid = false;  // подряд идущие графики — в сетку по два (HTML для браузера)
+    bool inGrid = false;  // подряд идущие графики — в сетку по два
+    int rtCell = 0;
     for (const auto& b : doc.blocks) {
         if (inGrid && b.kind != ReportBlock::Kind::Chart) {
-            o << "</div>\n";
+            o << (rt ? "</tr></table>\n" : "</div>\n");
             inGrid = false;
         }
         switch (b.kind) {
@@ -1460,35 +1534,66 @@ std::string renderHtml(const ReportDocument& doc, const HtmlOptions& ho) {
             }
             case ReportBlock::Kind::Table: {
                 const auto& t = b.table;
-                o << (rt ? "<table border=\"1\" cellspacing=\"0\" cellpadding=\"3\" style=\"border-collapse:collapse\">" : "<table>");
-                if (!t.caption.empty()) o << "<caption>" << (rt ? "<b>" : "") << esc(t.caption) << (rt ? "</b>" : "") << "</caption>";
-                o << "<tr>";
-                for (const auto& h : t.header) o << (rt ? "<th bgcolor=\"#f2f5f9\">" : "<th>") << esc(h) << "</th>";
-                o << "</tr>\n";
-                for (size_t i = 0; i < t.rows.size(); ++i) {
-                    const int cls = i < t.rowClass.size() ? std::clamp(t.rowClass[i], 0, 3) : 0;
-                    o << "<tr" << (!rt && cls ? " class=\"c" + std::to_string(cls) + "\"" : "") << ">";
-                    for (size_t k = 0; k < t.rows[i].size(); ++k) {
-                        const bool n = t.numericColumns && k > 0 && numericCell(t.rows[i][k]);
-                        o << "<td";
-                        if (rt) {
-                            if (cls) o << " bgcolor=\"" << bg[cls] << "\"";
-                            if (n) o << " align=\"right\"";
-                        } else if (n) {
-                            o << " class=\"n\"";
-                        }
-                        o << ">" << esc(t.rows[i][k]) << "</td>";
+                // Для печати (rich text) широкая таблица делится на части: первый столбец повторяется, иначе на A4 числа
+                // переносятся по цифрам. В браузере таблица целиком (прокрутка).
+                const size_t ncol = t.header.size();
+                const size_t per = rt ? std::max<size_t>(2, ho.maxColumns) : std::max<size_t>(ncol, 1);
+                const bool split = rt && ncol > per;
+                // части примерно поровну (10 столбцов → 1+5 и 1+4, а не 1+8 и 1+1)
+                const size_t parts = split ? (ncol - 1 + per - 2) / (per - 1) : 1;
+                const size_t step = split ? (ncol - 1 + parts - 1) / parts : std::max<size_t>(ncol, 1);
+                for (size_t c0 = split ? 1 : 0; c0 < std::max<size_t>(ncol, 1); c0 += step) {
+                    std::vector<size_t> cols;
+                    if (split) {
+                        cols.push_back(0);
+                        for (size_t k = c0; k < ncol && k < c0 + step; ++k) cols.push_back(k);
+                    } else {
+                        for (size_t k = 0; k < ncol; ++k) cols.push_back(k);
                     }
+                    o << (rt ? "<table border=\"1\" cellspacing=\"0\" cellpadding=\"3\" style=\"border-collapse:collapse\">" : "<table>");
+                    if (!t.caption.empty())
+                        o << "<caption>" << (rt ? "<b>" : "") << esc(t.caption) << (split && c0 > 1 ? " (продолжение)" : "") << (rt ? "</b>" : "")
+                          << "</caption>";
+                    o << "<tr>";
+                    for (size_t k : cols) o << (rt ? "<th bgcolor=\"#f2f5f9\">" : "<th>") << esc(t.header[k]) << "</th>";
                     o << "</tr>\n";
+                    for (size_t i = 0; i < t.rows.size(); ++i) {
+                        const int cls = i < t.rowClass.size() ? std::clamp(t.rowClass[i], 0, 3) : 0;
+                        o << "<tr" << (!rt && cls ? " class=\"c" + std::to_string(cls) + "\"" : "") << ">";
+                        for (size_t k : cols) {
+                            const std::string& cell = k < t.rows[i].size() ? t.rows[i][k] : std::string();
+                            const bool n = t.numericColumns && k > 0 && numericCell(cell);
+                            o << "<td";
+                            if (rt) {
+                                if (cls) o << " bgcolor=\"" << bg[cls] << "\"";
+                                if (n) o << " align=\"right\" nowrap";
+                            } else if (n) {
+                                o << " class=\"n\"";
+                            }
+                            o << ">" << esc(cell) << "</td>";
+                        }
+                        o << "</tr>\n";
+                    }
+                    o << "</table>\n";
+                    if (!split) break;
                 }
-                o << "</table>\n";
                 break;
             }
             case ReportBlock::Kind::Chart: {
                 const int k = chartIdx++;
                 if (rt) {
-                    o << "<p><b>" << esc(b.chart.caption) << "</b></p>\n";
-                    o << (ho.chart ? ho.chart(k, b.chart) : chartSvg(b.chart)) << "\n";
+                    // по два графика в строке таблицы: подпись и картинка в одной ячейке не разрываются страницей
+                    if (!inGrid) {
+                        o << "<table cellspacing=\"0\" cellpadding=\"4\" border=\"0\"><tr>";
+                        inGrid = true;
+                        rtCell = 0;
+                    } else if (rtCell % 2 == 0) {
+                        o << "</tr><tr>";
+                    }
+                    ++rtCell;
+                    // подпись под рисунком (как в ГОСТ 2.105): при разрыве страницы подпись не остаётся без рисунка внизу
+                    o << "<td valign=\"top\">" << (ho.chart ? ho.chart(k, b.chart) : chartSvg(b.chart)) << "<br><b>Рис. " << (k + 1)
+                      << ". " << esc(b.chart.caption) << "</b></td>\n";
                 } else {
                     if (!inGrid) {
                         o << "<div class=\"charts\">\n";
@@ -1501,7 +1606,7 @@ std::string renderHtml(const ReportDocument& doc, const HtmlOptions& ho) {
             }
         }
     }
-    if (inGrid) o << "</div>\n";
+    if (inGrid) o << (rt ? "</tr></table>\n" : "</div>\n");
     o << "<p" << (rt ? "" : " class=\"sub\"") << ">Отчёт сформирован программой " << esc(doc.program) << ".</p>\n";
     o << "</body></html>\n";
     return o.str();
