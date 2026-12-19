@@ -225,6 +225,7 @@ struct Half {
     Vec3 rootPoint;
     LoadStrip rootAx;
     double massKg = 0;
+    std::vector<LoadsMass> mass;  // массы на половине (для балочной модели), независимо от massRelief
 };
 
 // Направление подъёмной силы: перпендикуляр к скорости воздуха в плоскости симметрии (ẑ без компоненты по v̂).
@@ -308,7 +309,7 @@ public:
         PointResult pr;
         pr.condition = fcIn;
         try {
-            solve(ac, fcIn, o, sink, pr);
+            solve(ac, fcIn, o, sink, pr, nullptr);
         } catch (const std::exception& e) {
             pr.status = Status::Error;
             pr.messages.push_back(makeMessage(Message::Level::Error, std::string("loads: ") + e.what()));
@@ -316,9 +317,10 @@ public:
         return pr;
     }
 
-private:
+public:
+    // out != nullptr — вернуть половины с полосами, сосредоточенными нагрузками и массами (computeLoads)
     static void solve(const Aircraft& ac, const FlightCondition& fcIn, const std::map<std::string, std::string>& o,
-                      const ProgressSink& sink, PointResult& pr) {
+                      const ProgressSink& sink, PointResult& pr, std::vector<LoadsHalf>* out) {
         std::map<std::string, std::string> oo = o;
         if (!oo.count("nSpanWing")) oo["nSpanWing"] = "20";
         if (!oo.count("nSpanOther")) oo["nSpanOther"] = "10";
@@ -721,13 +723,14 @@ private:
             return (p - (a + ab * t)).norm();
         };
         int inBody = 0;
-        if (relief == "auto" && M > 0 && !ac.masses.empty()) {
+        const bool reliefOn = relief == "auto" && M > 0;
+        if ((reliefOn || out) && !ac.masses.empty()) {
             Aircraft one = ac;
             for (const MassItem& it : ac.masses) {
                 one.masses = {it};
                 const MassProperties mi = computeMassProperties(one, fc);
                 if (mi.mass <= 0) continue;
-                const Vec3 f = Fext * (-mi.mass / M);
+                const Vec3 f = reliefOn ? Fext * (-mi.mass / M) : Vec3{};
                 const Vec3 r = mi.cg;
                 Half* target = nullptr;
                 // 1) на роторе, закреплённом на поверхности
@@ -752,6 +755,13 @@ private:
                                     pl.point = l.axisPoint;
                                     pl.force = f * w;
                                     pl.s = l.s;
+                                    LoadsMass lm;
+                                    lm.name = it.name;
+                                    lm.mass = mi.mass * w;
+                                    lm.point = l.axisPoint;
+                                    lm.s = l.s;
+                                    h.mass.push_back(lm);
+                                    if (!reliefOn) continue;
                                     h.pl.push_back(pl);
                                     h.massKg += mi.mass * w;
                                 }
@@ -792,6 +802,14 @@ private:
                 pl.point = r;
                 pl.force = f;
                 pl.s = std::max(spanOf(*target, r), 0.0);
+                LoadsMass lm;
+                lm.name = it.name;
+                lm.mass = mi.mass;
+                lm.point = r;
+                lm.inertia = mi.inertia;
+                lm.s = pl.s;
+                target->mass.push_back(lm);
+                if (!reliefOn) continue;
                 target->pl.push_back(pl);
                 target->massKg += mi.mass;
             }
@@ -827,6 +845,19 @@ private:
         for (const std::string& key : order) {
             Half& h = halves[key];
             HalfLoads hl = integrateHalf(h.ls, h.pl, h.rootPoint);
+            if (out) {
+                LoadsHalf oh;
+                oh.key = key;
+                oh.surfaceId = h.surfaceId;
+                oh.side = h.side;
+                oh.strips = h.ls;
+                std::sort(oh.strips.begin(), oh.strips.end(), [](const LoadStrip& a, const LoadStrip& b) { return a.s < b.s; });
+                oh.loads = h.pl;
+                oh.masses = h.mass;
+                oh.rootPoint = h.rootPoint;
+                oh.integrated = hl;
+                out->push_back(std::move(oh));
+            }
             if (!rsOpt.empty()) {
                 const double s0 = rsOpt == "body" ? bodySide(h) : std::stod(rsOpt);
                 if (s0 > 0) {
@@ -897,6 +928,20 @@ private:
 };
 
 }  // namespace
+
+PointResult computeLoads(const Aircraft& ac, const FlightCondition& fc, const std::map<std::string, std::string>& options,
+                         const ProgressSink& sink, std::vector<LoadsHalf>& halves) {
+    halves.clear();
+    PointResult pr;
+    pr.condition = fc;
+    try {
+        LoadsSolver::solve(ac, fc, options, sink, pr, &halves);
+    } catch (const std::exception& e) {
+        pr.status = Status::Error;
+        pr.messages.push_back(makeMessage(Message::Level::Error, std::string("loads: ") + e.what()));
+    }
+    return pr;
+}
 
 void registerLoads(SolverRegistry& reg) {
     reg.add(LoadsSolver().info(), [] { return std::make_unique<LoadsSolver>(); });
