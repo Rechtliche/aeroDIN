@@ -313,12 +313,15 @@ private:
         Polyline traj;
         traj.name = "sim_trajectory";
         for (const auto& smp : res.samples) {
-            traj.points.push_back({smp.s.posNED.x, smp.s.posNED.y, smp.height});
+            // оси геометрии (как 3D-вид): x назад = −север, y вправо = восток, z вверх = высота
+            traj.points.push_back({-smp.s.posNED.x, smp.s.posNED.y, smp.height});
             traj.scalar.push_back(smp.t);
         }
         pr.lines.push_back(std::move(traj));
         const SimSample& e = res.samples.back();
         pr.scalars["sim_t_end_s"] = e.t;
+        pr.scalars["sim_north_end_m"] = e.s.posNED.x;
+        pr.scalars["sim_east_end_m"] = e.s.posNED.y;
         pr.scalars["sim_airspeed_end_mps"] = e.airspeed;
         pr.scalars["sim_height_end_m"] = e.height;
         pr.scalars["sim_phi_end_deg"] = e.phiDeg;

@@ -551,10 +551,11 @@ int main() {
                     double dmax = 0, dmaxN = 0;
                     for (std::size_t i = 0; i < r.samples.size() && i < th->points.size(); ++i) {
                         dmax = std::max(dmax, std::abs(th->points[i].y - r.samples[i].thetaDeg));
-                        dmaxN = std::max(dmaxN, std::abs(tj->points[i].x - r.samples[i].s.posNED.x));
+                        dmaxN = std::max(dmaxN, std::abs(-tj->points[i].x - r.samples[i].s.posNED.x));
                     }
                     T::near("θ(t): решатель − simulate6dof, макс., град", dmax, 0, 1e-12);
-                    T::near("траектория: север, макс., м", dmaxN, 0, 1e-12);
+                    T::near("траектория: −x = север, макс., м", dmaxN, 0, 1e-12);
+                    T::truth("траектория в осях геометрии: полёт вперёд — x < 0", tj->points.back().x < -40);
                     T::near("траектория: scalar = t в конце, с", tj->scalar.back(), 3, 1e-9);
                     // знак руля: плюс — задняя кромка вниз (CONTRACT), −1° — кабрирующий момент: q > 0 и θ растёт
                     const Polyline* ql = nullptr;

@@ -114,7 +114,8 @@ SimResult simulate6dof(const Aircraft& ac, const FlightCondition& base, const Si
 InputSchedule parseInputSchedule(const std::string& text);
 
 // Решатель "sim6dof": балансировка в точке (или условие как есть) → движение по времени по программе входов.
-// Выход: линии "ts:<величина>" (точки (t, значение, 0)) и "sim_trajectory" (север, восток, высота; scalar = t).
+// Выход: линии "ts:<величина>" (точки (t, значение, 0); график, не геометрия) и "sim_trajectory" в осях геометрии
+// (x = −север, y = восток от точки старта, z = высота над землёй; scalar = t).
 void registerSim6dof(SolverRegistry& reg);
 
 }  // namespace vtol::physics
