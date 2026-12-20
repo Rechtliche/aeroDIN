@@ -472,6 +472,63 @@ void testExplicitBlade() {
              hasMessage(rb, "винт (" + big.rotors.front().id + ") отличается от калибровочного"));
 }
 
+// МНК y = a + b·x + c·x²: a, b, σ остатков, стандартная ошибка b
+struct QuadFit { double a, b, sd, seB, maxRes; };
+QuadFit fitQuad(const std::vector<std::pair<double, double>>& pts) {
+    double S[5] = {0, 0, 0, 0, 0}, Y[3] = {0, 0, 0};
+    for (const auto& [x, y] : pts) {
+        double p = 1;
+        for (int j = 0; j < 5; ++j) { S[j] += p; if (j < 3) Y[j] += p * y; p *= x; }
+    }
+    auto det3 = [](double a, double b, double c, double d, double e, double f, double g, double h, double i) {
+        return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    };
+    const double D = det3(S[0], S[1], S[2], S[1], S[2], S[3], S[2], S[3], S[4]);
+    QuadFit q{};
+    q.a = det3(Y[0], S[1], S[2], Y[1], S[2], S[3], Y[2], S[3], S[4]) / D;
+    q.b = det3(S[0], Y[0], S[2], S[1], Y[1], S[3], S[2], Y[2], S[4]) / D;
+    const double c = det3(S[0], S[1], Y[0], S[1], S[2], Y[1], S[2], S[3], Y[2]) / D;
+    double rss = 0;
+    for (const auto& [x, y] : pts) {
+        const double e = y - (q.a + q.b * x + c * x * x);
+        rss += e * e;
+        q.maxRes = std::max(q.maxRes, std::abs(e));
+    }
+    q.sd = std::sqrt(rss / (static_cast<double>(pts.size()) - 3));
+    q.seB = q.sd * std::sqrt((S[0] * S[4] - S[2] * S[2]) / D);
+    return q;
+}
+
+void testTiltTriCruiseTrim() {
+    VT_SECTION("tilt-tri: крейсер по балансировке (base trim) — шум trim с allocTol 1e-4 и производная по массе");
+    Aircraft ac = tiltTri();
+    for (auto& m : ac.motors) { m.r0 = 0.0482; m.i0 = 2.6; m.maxCurrent = 81; }
+    const double m0 = 16.68;
+    auto sweep = [&](const std::map<std::string, std::string>& o) {
+        std::vector<std::pair<double, double>> pts;
+        for (int k = -10; k <= 10; ++k) {
+            const double dm = 0.04 * k;
+            Aircraft a2 = ac;
+            for (auto& m : a2.masses) m.mass *= (m0 + dm) / m0;
+            for (auto& m : a2.motors) m.mass *= (m0 + dm) / m0;
+            pts.push_back({dm, scalar(run("trim", a2, cruise(20, 2), o), "power_electric_W")});
+        }
+        return fitQuad(pts);
+    };
+    const QuadFit f3 = sweep({}), f4 = sweep({{"allocTol", "1e-4"}});
+    std::printf("   trim по массе (21 точка): allocTol 1e-3 σ %.3f Вт (max %.3f), 1e-4 σ %.4f Вт (max %.4f); P %.1f Вт\n",
+                f3.sd, f3.maxRes, f4.sd, f4.maxRes, f4.a);
+    T::truth("крейсер: шум trim с allocTol 1e-4 σ ≤ kCruiseTrimPowerNoiseW 0,05 Вт (с 1e-3 — 0,23 Вт)", f4.sd <= 0.05);
+    const double elasFit = f4.b * m0 / f4.a, seFit = f4.seB * m0 / f4.a;
+    PointResult r = run("uncertainty", ac, cruise(20, 2), {{"base", "trim"}, {"inputs", "mass:0.3"}, {"methodErrors", "0"}, {"hover", "0"}});
+    T::truth("статус Ok", r.status == Status::Ok);
+    const double elas = scalar(r, "d(power_cruise_W)/d(mass)") * m0 / scalar(r, "power_cruise_W_nominal");
+    const double re = scalar(r, "relerr(d(power_cruise_W)/d(mass))");
+    std::printf("   uncertainty (base trim): dlnP/dln m %.4f ± %.2f %%; МНК %.4f ± %.4f\n", elas, 100 * re, elasFit, seFit);
+    T::near("крейсер: dlnP/dln m uncertainty = МНК по 21 trim (relerr и 2σ МНК, 95 %)", elas, elasFit,
+            std::hypot(re * std::abs(elasFit), 2 * seFit) + 1e-4);
+}
+
 void testTiltTriFull() {
     VT_SECTION("tilt-tri ред. 7.4: полный перенос (входы проекта + погрешности методов, висение)");
     Aircraft ac = tiltTri();
@@ -523,7 +580,7 @@ void testTiltTriFull() {
         FlightCondition f;
         for (const auto& ro : ac.rotors) f.rotors[ro.id].tiltDeg = ro.tiltMaxDeg;
         return f;
-    }(), {});
+    }(), {{"allocTol", "1e-4"}});  // uncertainty передаёт trim allocTol 1e-4
     T::rel("мощность висения: номинал uncertainty = прямой trim", scalar(r, "power_hover_W_nominal"), scalar(t, "power_electric_W"), 1e-9);
 
     // Ожидаемая эластичность dlnP_эл/dln m — разложением, независимо от конечной разности uncertainty.
@@ -647,6 +704,7 @@ int main() {
         testTiltTriTail();
         testExplicitBlade();
         testTiltTriFull();
+        testTiltTriCruiseTrim();
     } catch (const std::exception& e) {
         std::printf("FAIL | исключение: %s\n", e.what());
         return 1;
