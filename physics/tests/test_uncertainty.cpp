@@ -496,7 +496,6 @@ void testTiltTriFull() {
     T::rel("d(запас)/d(x ЦТ) = −1/САХ (0.322)", scalar(r, "d(static_margin_mac)/d(cg_x)"), -1 / 0.322, 0.01);
     // теория импульса: P ∝ m^1.5 при постоянном FM и КПД привода
     const double m0 = 16.68;
-    const double elas = scalar(r, "d(power_hover_W)/d(mass)") * m0 / scalar(r, "power_hover_W_nominal");
     const double tw = scalar(r, "d(hover_T_over_W_max)/d(mass)") * m0 / scalar(r, "hover_T_over_W_max_nominal");
     T::near("d ln(T/W) / d ln m = −1 (тяга от массы не зависит)", tw, -1, 0.02);
     T::truth("тела: доля тонкого тела 40–100 % сдвигает фокус вперёд меньше → среднее Xnp ≥ номинала",
@@ -602,27 +601,32 @@ void testTiltTriFull() {
         const double seB = sNoise * std::sqrt((S[0] * S[4] - S[2] * S[2]) / D);
         const double elasFit = fb * m0 / fa, seFit = seB * m0 / fa;
         std::printf("   trim по массе (21 точка): шум σ %.2f Вт, max %.2f Вт; dlnP/dln m = %.3f ± %.3f\n", sNoise, rmax, elasFit, seFit);
-        T::truth("шум балансировки σ ≤ kTrimPowerNoiseW 3 Вт (константа uncertainty)", sNoise <= 3.0);
+        // на старом VLM (до physics PR 56) σ 1,9–2,6 Вт, max 5 Вт
+        T::truth("шум балансировки в висении с обдувом σ ≤ kHoverTrimPowerNoiseW 0,01 Вт (константа uncertainty)", sNoise <= 0.01);
         // разложение против прямой эластичности: 3σ МНК + 0,5 % (допущение T_i ∝ m и Σ P_эл по винтам −0,01 %)
         T::near("dlnP/dln m: BEMT+electric по винтам = МНК по 21 trim (3σ наклона + 0,5 %)", kExpected, elasFit,
                 3 * seFit + 0.005 * elasFit);
-        // uncertainty, висение по умолчанию (hoverSlipstream=constant): trim без обдува поверхностей, гладко
+        PointResult rc = run("uncertainty", ac, cruise(20, 2),
+                             {{"base", "vlm"}, {"inputs", "mass:0.3"}, {"methodErrors", "0"}, {"hoverSlipstream", "constant"}});
+        const double elasC = scalar(rc, "d(power_hover_W)/d(mass)") * m0 / scalar(rc, "power_hover_W_nominal");
+        // uncertainty, hoverSlipstream=constant: trim без обдува поверхностей, гладко
         // (шум 0,01 Вт), обдув — множитель f = P(обдув)/P(без) из номинала. Постоянный множитель теряет рост доли
         // download с массой: ошибка эластичности k_f·(f − 1), k_f — эластичность доли по массе. По МНК с обдувом
         // (1,440) и без него (1,421) k_f ≈ 1,5; допуск берёт k_f ≤ 2 плюс 95 % МНК.
-        const double re = scalar(r, "relerr(d(power_hover_W)/d(mass))"), fSlip = scalar(r, "hover_slipstream_ratio");
-        std::printf("   uncertainty (constant): dlnP/dln m %.3f, погрешность производной ±%.2f %%, f %.4f\n", elas, 100 * re, fSlip);
+        const double re = scalar(rc, "relerr(d(power_hover_W)/d(mass))"), fSlip = scalar(rc, "hover_slipstream_ratio");
+        std::printf("   uncertainty (constant): dlnP/dln m %.3f, погрешность производной ±%.2f %%, f %.4f\n", elasC, 100 * re, fSlip);
         T::within("constant: download в висении 0…3 % мощности", fSlip, 1.0, 1.03);
         T::within("constant: relerr = 2·(f − 1) + шум (0,01 Вт, ≤ 0,5 %)", re - 2 * (fSlip - 1), 0.0, 0.005);
-        T::near("dlnP/dln m: uncertainty (constant) = МНК по 21 trim с обдувом (relerr + 2σ МНК)", elas, elasFit,
+        T::near("dlnP/dln m: uncertainty (constant) = МНК по 21 trim с обдувом (relerr + 2σ МНК)", elasC, elasFit,
                 re * elasFit + 2 * seFit);
-        // hoverSlipstream=full: обдув в каждом расчёте, шаг растёт автоматически (≥ 60 σ шума 3 Вт)
-        PointResult rf = run("uncertainty", ac, cruise(20, 2),
-                             {{"base", "vlm"}, {"inputs", "mass:0.3"}, {"methodErrors", "0"}, {"hoverSlipstream", "full"}});
+        // по умолчанию hoverSlipstream=full: обдув в каждом расчёте (шум 0,01 Вт)
+        PointResult rf = run("uncertainty", ac, cruise(20, 2), {{"base", "vlm"}, {"inputs", "mass:0.3"}, {"methodErrors", "0"}});
+        T::truth("по умолчанию hoverSlipstream=full: множителя обдува нет", !std::isfinite(scalar(rf, "hover_slipstream_ratio")));
         const double elasF = scalar(rf, "d(power_hover_W)/d(mass)") * m0 / scalar(rf, "power_hover_W_nominal");
         const double reF = scalar(rf, "relerr(d(power_hover_W)/d(mass))");
         std::printf("   uncertainty (full): dlnP/dln m %.3f, погрешность производной ±%.1f %%\n", elasF, 100 * reF);
-        T::truth("full: шаг увеличен, погрешность производной ≤ 5 %", reF <= 0.05);
+        T::truth("full: погрешность производной от шума ≤ 0,5 % (было ≈4 % при шуме 3 Вт)", reF <= 0.005);
+        T::near("full: dlnP/dln m = МНК по 21 trim с точностью 0,2 % (шум trim < 0,01 Вт)", elasF, elasFit, 0.002 * elasFit);
         // допуск 95 %: relerr (95 %) и 2σ МНК
         T::near("dlnP/dln m: uncertainty (full) = МНК по 21 trim (95 %: relerr и 2σ МНК)", elasF, elasFit,
                 std::hypot(reF * elasFit, 2 * seFit));

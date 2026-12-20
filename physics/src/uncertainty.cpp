@@ -565,10 +565,12 @@ void scalePolarRows(std::vector<std::array<double, 4>>& rows, double kClMax, dou
 // Решатель
 namespace {
 
-const char* kVersion = "0.1.4";
-// σ шума мощности балансировки: с обдувом поверхностей полосы за срывом в струе дают σ 1,9–2,6 Вт, max 5 Вт
-// (замер МНК по 21 trim, тред физики и test_uncertainty, 2026-12-16); без обдува σ 0,001 Вт
-constexpr double kTrimPowerNoiseW = 3.0;
+const char* kVersion = "0.1.5";
+// σ шума мощности балансировки (замер МНК по 21 trim по массе ±0,4 кг, tilt-tri, test_uncertainty): с точным решением
+// глубокого срыва полос VLM (physics PR 56) висение с обдувом σ < 0,005 Вт, max 0,01 Вт (было σ 1,9–2,6 Вт, max 5 Вт);
+// крейсер 20 м/с σ 0,23 Вт, max 0,44 Вт (2026-12-20)
+constexpr double kCruiseTrimPowerNoiseW = 0.3;
+constexpr double kHoverTrimPowerNoiseW = 0.01;
 constexpr double kNoSlipPowerNoiseW = 0.01;
 
 class LocalRegistry final : public SolverRegistry {
@@ -863,14 +865,14 @@ public:
                            "того же множителя больше err.cp"),
                 makeOption("err.clb", "Clβ, ±доля (2σ)", "0.15", "сверка с AVL"),
                 makeOption("hover", "Висение", "auto", "auto — если есть роторы: мощность висения и запас тяги"),
-                makeOption("hoverSlipstream", "Обдув в висении", "constant",
-                           "constant — trim без обдува поверхностей (гладко, шум 0,01 Вт), обдув (download оперения) — "
-                           "постоянный множитель P(обдув)/P(без) из номинала; full — с обдувом в каждом расчёте (полосы за срывом в струе "
-                           "дают шум ≈3 Вт, производные грубее)"),
+                makeOption("hoverSlipstream", "Обдув в висении", "full",
+                           "full — обдув поверхностей в каждом расчёте (шум trim 0,01 Вт после точного решения срыва полос VLM); "
+                           "constant — trim без обдува, обдув (download оперения) — постоянный множитель P(обдув)/P(без) из "
+                           "номинала, рост доли download по входу теряется (граница 2·(f − 1) в relerr)"),
                 makeOption("step", "Шаг разности, доля σ", "0.5", ""),
                 makeOption("noiseRatio", "Разность мощности ≥ шумов trim", "60",
                            "для мощностей шаг по входу растёт (до 2σ), пока разность не станет ≥ стольких σ шума балансировки "
-                           "(3 Вт); погрешность производной (95 %) 2√2/noiseRatio, при 60 — 4,7 %; линейность сверяется с половинным шагом"),
+                           "(крейсер 0,3 Вт, висение 0,01 Вт); погрешность производной (95 %) 2√2/noiseRatio, при 60 — 4,7 %; линейность сверяется с половинным шагом"),
                 makeOption("threads", "Потоков", "0", "0 — по числу ядер (до 8)"),
                 makeOption("check.static_margin_p05_min", "Порог запаса при p05", "0", "доля САХ")});
         return i;
@@ -1060,8 +1062,8 @@ public:
                 c.useBodyDelta = true;
             }
 
-            // висение: обдув — постоянным множителем (полосы в струе за срывом шумят ±2–5 Вт, решение неединственно)
-            const std::string hs = optStr(o, "hoverSlipstream", "constant");
+            // висение: constant — обдув постоянным множителем (до physics PR 56 полосы в струе за срывом шумели ±2–5 Вт)
+            const std::string hs = optStr(o, "hoverSlipstream", "full");
             if (hs != "constant" && hs != "full") throw std::runtime_error("hoverSlipstream: constant или full");
             if (c.hover && !acIn.rotors.empty() && hs == "constant" && optNum(c.fwd, "slipstream", 1) != 0) {
                 Context c1 = c;
@@ -1081,7 +1083,7 @@ public:
                         "висение: производные — trim без обдува поверхностей (slipstream=0, шум " + fmt(kNoSlipPowerNoiseW) +
                             " Вт); обдув (download оперения ∝ тяге) — множитель " + fmt(c.hoverSlipRatio) + " (" +
                             fmt(100 * (c.hoverSlipRatio - 1)) + " %) из номинала; рост доли download по входу в производные не входит — граница 2·(f − 1) включена в "
-                            "relerr (tilt-tri по массе: −1,3 % к dlnP/dln m против МНК с обдувом); hoverSlipstream=full — с обдувом"));
+                            "relerr (tilt-tri по массе: −0,1 % к dlnP/dln m против МНК с обдувом); hoverSlipstream=full (по умолчанию) — с обдувом"));
                 }
             }
 
@@ -1093,8 +1095,8 @@ public:
             po.cancelled = [&sink] { return sink.isCancelled(); };
             po.progress = [&sink](double f) { sink.report(0.05 + 0.95 * f, "uncertainty"); };
             // шум балансировки: шаг по входу для мощностей подбирается автоматически (≥ 60 шумов в разности)
-            po.noise["power_cruise_W"] = kTrimPowerNoiseW;
-            po.noise["power_hover_W"] = c.hoverNoSlip ? kNoSlipPowerNoiseW : kTrimPowerNoiseW;
+            po.noise["power_cruise_W"] = kCruiseTrimPowerNoiseW;
+            po.noise["power_hover_W"] = c.hoverNoSlip ? kNoSlipPowerNoiseW : kHoverTrimPowerNoiseW;
             po.minDeltaOverNoise = optNum(o, "noiseRatio", 60);
             const Context& cc = c;
             PropagationResult r = propagate([&cc](const std::vector<double>& x) { return evalModel(cc, x); }, ins, po);
