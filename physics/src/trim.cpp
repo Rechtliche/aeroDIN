@@ -12,7 +12,7 @@ namespace vtol::physics {
 namespace {
 
 struct Var {
-    enum Kind { Alpha, Control, Rotor } kind;
+    enum Kind { Alpha, Control, Rotor, Gamma, Bank } kind;
     std::string key;     // ключ руля или id ротора
     double scale;        // типичная величина (рад или рад/с)
     double lo, hi;
@@ -80,11 +80,22 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
         }
         vars.push_back({Var::Rotor, r.id, 0.5 * wm, wlo, wm});
     }
+    std::size_t gammaIdx = 0;  // 0 — γ не неизвестная
+    if (to.freeGamma) {
+        gammaIdx = vars.size();
+        vars.push_back({Var::Gamma, "", deg2rad(5), deg2rad(to.gammaMinDeg), deg2rad(to.gammaMaxDeg)});
+    }
+    std::size_t bankIdx = 0;  // 0 — крен не неизвестная
+    if (to.freeBank && to.full6) {
+        bankIdx = vars.size();
+        vars.push_back({Var::Bank, "", deg2rad(5), -deg2rad(to.bankMaxDeg), deg2rad(to.bankMaxDeg)});
+    }
     const std::size_t nv = vars.size();
     const std::size_t ne = to.full6 ? 6 : 3;
     // начальное приближение
     std::vector<double> x(nv, 0.0);
     x[0] = clampd(deg2rad(fc0.alphaDeg), vars[0].lo, vars[0].hi);
+    if (gammaIdx) x[gammaIdx] = clampd(deg2rad(to.gammaDeg), vars[gammaIdx].lo, vars[gammaIdx].hi);
     {
         const double V = airVelocity(fc0).norm();
         const double q = 0.5 * fc0.atm.rho * V * V;
@@ -132,7 +143,7 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
                 const std::string base = vars[i].key.substr(0, vars[i].key.rfind('_'));
                 f.controlsDeg.erase(base);
                 f.controlsDeg[vars[i].key] = rad2deg(xv[i]);
-            } else {
+            } else if (vars[i].kind == Var::Rotor) {
                 om[vars[i].key] = xv[i];
                 f.rotors[vars[i].key].rpm = xv[i] * 60 / (2 * kPi);
                 f.rotors[vars[i].key].thrustN = 0;
@@ -154,7 +165,7 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
         build(xv, f, om);
         AircraftEval e = evaluateAircraft(ac, f, eo, &om);
         lastObjective = objectiveOf(e);
-        const Vec3 Wv = weightVector(mp.mass, xv[0], 0.0);
+        const Vec3 Wv = weightVector(mp.mass, xv[0] + (gammaIdx ? xv[gammaIdx] : deg2rad(to.gammaDeg)), bankIdx ? xv[bankIdx] : 0.0);
         const Vec3 F = e.aero.force + Wv, M = e.aero.moment;
         std::vector<double> r;
         r.push_back(F.x / W);
@@ -233,7 +244,8 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
     // многих решений, и какое — зависит от начального приближения (tilt-tri на 20 м/с: задний винт то 1.4 Н,
     // то −1.6 Н). allocation = MinPower: по многообразию баланса спуск к минимуму P_эл с тягой работающих
     // роторов ≥ 0 — градиент цели, спроектированный на ядро J, затем возврат на баланс шагами Ньютона.
-    if (tr.converged && to.allocation == TrimOptions::Allocation::MinPower && nv > ne) {
+    // при свободном γ цель «минимум мощности» уводила бы в крутое снижение — распределение не делается
+    if (tr.converged && to.allocation == TrimOptions::Allocation::MinPower && nv > ne && !gammaIdx) {
         // точки сравниваются на одном и том же балансе: невязка ≤ 5 % допуска (Fx 0.3 Н ≈ 5 Вт при 16 м/с)
         tolScale = 0.05;
         std::vector<double> xt = x, rt = r;
@@ -313,12 +325,14 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
     // в размерных единицах: силы, Н (0 Fx, 1 Fz, 3 Fy); моменты, Н·м (2 My, 4 Mx, 5 Mz)
     for (std::size_t i = 0; i < tr.residual.size(); ++i) tr.residual[i] *= (i == 2 || i >= 4) ? W * cref : W;
     tr.alphaDeg = rad2deg(x[0]);
+    tr.gammaDeg = gammaIdx ? rad2deg(x[gammaIdx]) : to.gammaDeg;
+    tr.bankDeg = bankIdx ? rad2deg(x[bankIdx]) : 0.0;
     bool atBound = false;
     for (std::size_t j = 0; j < nv; ++j) {
         if (vars[j].kind == Var::Control) tr.controlsDeg[vars[j].key] = rad2deg(x[j]);
         if (vars[j].kind == Var::Rotor) tr.rpm[vars[j].key] = x[j] * 60 / (2 * kPi);
         const double span = vars[j].hi - vars[j].lo;
-        if (j > 0 && (x[j] >= vars[j].hi - 1e-4 * span || (vars[j].kind == Var::Control && x[j] <= vars[j].lo + 1e-4 * span)))
+        if (j > 0 && (x[j] >= vars[j].hi - 1e-4 * span || ((vars[j].kind == Var::Control || vars[j].kind == Var::Gamma || vars[j].kind == Var::Bank) && x[j] <= vars[j].lo + 1e-4 * span)))
             atBound = true;
     }
     tr.feasible = tr.converged && !atBound;
