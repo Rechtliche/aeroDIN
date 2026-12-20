@@ -27,6 +27,11 @@ struct Pt2 { double x = 0, y = 0; };
 // Генерация координат профиля (обход Selig: ЗК → верх → носок → низ → ЗК), доли хорды.
 std::vector<Pt2> nacaCoordinates(const std::string& name, int nPanels = 160);  // "NACA 4412", "NACA 0010", "NACA 23012"
 std::vector<Pt2> airfoilCoordinates(const Airfoil& af, int nPanels = 160);
+// Наибольшая относительная толщина t/c по контуру (кэш по имени и точкам; потокобезопасно).
+double airfoilThickness(const Airfoil& af);
+// Выше этой толщины airfoil2d без внешних поляр завышает Cl (нет вязкого «раскамберивания» у ЗК):
+// против XFOIL при α 4°, Re 1e6: 4418 +10 %, 4424 +26 % (tests/ref/xfoil, README «Ограничения»).
+constexpr double kAirfoil2dThickLimit = 0.15;
 // Перестроение контура пользователя (файл .dat, точки из CAD): x к [0, 1] без поворота (α от оси x, как XFOIL),
 // обход Selig, кубический сплайн по длине дуги, косинусное сгущение к носку и ЗК.
 std::vector<Pt2> repanelAirfoil(const std::vector<Pt2>& pts, int nPanels = 160);   // xy или генерация по имени

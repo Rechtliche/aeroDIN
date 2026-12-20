@@ -1,4 +1,4 @@
-// MainWindow.h — главное окно: вкладки Геометрия / Режимы / Профили / Результаты / 3D-поля, журнал, прогресс.
+// MainWindow.h — главное окно: вкладки Геометрия / Режимы / Профили / Результаты / Анализ / 3D-поля, журнал, прогресс, отчёт.
 #pragma once
 #include <QMainWindow>
 
@@ -17,6 +17,7 @@ class AirfoilPage;
 class ResultsPage;
 class FieldsPage;
 class FindingsPanel;
+class AnalysisPage;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -31,6 +32,7 @@ public:
     ResultsPage* resultsPage() const { return results_; }
     FieldsPage* fieldsPage() const { return fields_; }
     FindingsPanel* findingsPanel() const { return findings_; }
+    AnalysisPage* analysisPage() const { return analysis_; }
     void newFromTemplate(int index);        // индекс в projectTemplates()
     void activateElement(const QString& where);
 
@@ -42,6 +44,7 @@ private:
     bool save(bool as);
     void importGeometry();
     void exportAvl();
+    void exportReport();
     void updateTitle();
     void appendLog(int level, const QString& text);
 
@@ -52,6 +55,7 @@ private:
     AirfoilPage* airfoil_;
     ResultsPage* results_;
     FieldsPage* fields_;
+    AnalysisPage* analysis_;
     FindingsPanel* findings_;
     QDockWidget* findingsDock_;
     QPlainTextEdit* log_;

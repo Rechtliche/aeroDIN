@@ -17,7 +17,9 @@
 #include <QSplitter>
 #include <QTableWidget>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <tuple>
@@ -29,6 +31,28 @@
 #include "widgets/Viewer3D.h"
 
 namespace vtol::gui {
+
+namespace {
+const std::pair<const char*, const char*> kAirframeLabels[] = {
+    {"airframe_CL", "CL планера"}, {"airframe_CD", "CD планера"}, {"airframe_CY", "CY планера"},
+    {"airframe_Cl", "Cl (крен) планера"}, {"airframe_Cm", "Cm (тангаж) планера"}, {"airframe_Cn", "Cn (рыскание) планера"}};
+bool isAirframeScalar(const std::string& n) {
+    for (auto [k, l] : kAirframeLabels) if (n == k) return true;
+    return false;
+}
+}  // namespace
+
+QString coefficientLabel(const QString& name, bool withRotors) {
+    return withRotors ? name + " (с винтами)" : name;
+}
+
+// Линии только для графиков, не геометрия 3D: спектры шума и временные ряды sim6dof ("ts:<величина>")
+// и графики флаттера V–g / V–f ("flutter_zeta:…", "flutter_freq:…": points.x = V TAS, points.y = ζ или f).
+bool isPlotOnlyLine(const std::string& name) {
+    for (const char* pre : {"noise_spectrum", "ts:", "flutter_zeta:", "flutter_freq:"})
+        if (name.rfind(pre, 0) == 0) return true;
+    return false;
+}
 
 std::vector<std::pair<QString, double>> pointVariables(const PointResult& p) {
     std::vector<std::pair<QString, double>> v;
@@ -43,11 +67,21 @@ std::vector<std::pair<QString, double>> pointVariables(const PointResult& p) {
     // v0.4: при filled != 0 непосчитанные коэффициенты не выводятся вовсе; при filled == 0 — все (старое поведение).
     const bool legacy = k.filled == 0;
     using B = Coefficients::Bit;
+    // physics (PR 25): при работающих роторах coeffs — силы всего аппарата вместе с тягой винтов (их уравновешивает
+    // балансировка), а планер без винтов — в scalars airframe_*. Тогда подписи coeffs получают «(с винтами)».
+    const bool af = p.scalars.count("airframe_CD") > 0;
     for (auto [n, x, bit] : {std::tuple{"CL", k.CL, B::kCL}, {"CD", k.CD, B::kCD}, {"CY", k.CY, B::kCY},
                              {"Cl (крен)", k.Cl, B::kCl}, {"Cm (тангаж)", k.Cm, B::kCm}, {"Cn (рыскание)", k.Cn, B::kCn},
                              {"CDi", k.CDi, B::kCDi}, {"CDp", k.CDp, B::kCDp}})
-        if (legacy || k.has(bit)) v.push_back({n, x});
-    if (k.CD > 0 && (legacy || (k.has(B::kCL) && k.has(B::kCD)))) v.push_back({"K = CL/CD", k.CL / k.CD});
+        if (legacy || k.has(bit)) v.push_back({coefficientLabel(n, af), x});
+    if (af) {
+        for (auto [key, label] : kAirframeLabels)
+            if (auto it = p.scalars.find(key); it != p.scalars.end()) v.push_back({label, it->second});
+        const auto cl = p.scalars.find("airframe_CL"), cdv = p.scalars.find("airframe_CD");
+        if (cl != p.scalars.end() && cdv->second > 0) v.push_back({"K планера = CL/CD", cl->second / cdv->second});
+    } else if (k.CD > 0 && (legacy || (k.has(B::kCL) && k.has(B::kCD)))) {
+        v.push_back({"K = CL/CD", k.CL / k.CD});
+    }
     const auto& w = p.total;
     for (auto [n, x] : {std::pair{"Fx, Н", w.force.x}, {"Fy, Н", w.force.y}, {"Fz, Н", w.force.z},
                         {"Mx, Н·м", w.moment.x}, {"My, Н·м", w.moment.y}, {"Mz, Н·м", w.moment.z}})
@@ -72,7 +106,8 @@ std::vector<std::pair<QString, double>> pointVariables(const PointResult& p) {
                             {"запас устойчивости, % САХ", d->staticMarginMac * 100}})
             v.push_back({n, x});
     }
-    for (const auto& [n, x] : p.scalars) v.push_back({QString::fromStdString(n), x});
+    for (const auto& [n, x] : p.scalars)
+        if (!(af && isAirframeScalar(n))) v.push_back({QString::fromStdString(n), x});
     return v;
 }
 
@@ -87,9 +122,10 @@ QStringList computedVariables(const PointResult& p) {
     QStringList out;
     if (k.filled == 0) return out;
     using B = Coefficients::Bit;
+    const bool af = p.scalars.count("airframe_CD") > 0;
     for (auto [n, bit] : {std::pair{"CL", B::kCL}, {"CD", B::kCD}, {"CY", B::kCY}, {"Cl (крен)", B::kCl},
                           {"Cm (тангаж)", B::kCm}, {"Cn (рыскание)", B::kCn}, {"CDi", B::kCDi}, {"CDp", B::kCDp}})
-        if (k.has(bit)) out << n;
+        if (k.has(bit)) out << coefficientLabel(n, af);
     return out;
 }
 
@@ -137,7 +173,8 @@ ResultsPage::ResultsPage(ProjectModel* model, QWidget* parent) : QWidget(parent)
     tv->setContentsMargins(0, 0, 0, 0);
     auto* bar = new QHBoxLayout;
     mode_ = new QComboBox;
-    mode_->addItems({tr("Серия: Y от X"), tr("По размаху (точка)"), tr("Винт по радиусу (точка)")});
+    mode_->addItems({tr("Серия: Y от X"), tr("По размаху (точка)"), tr("Винт по радиусу (точка)"), tr("Спектр шума (точка)"),
+                     tr("Направленность шума (точка)"), tr("Флаттер V–g (точка)"), tr("Флаттер V–f (точка)")});
     x_ = new QComboBox;
     y_ = new QComboBox;
     point_ = new QSpinBox;
@@ -262,7 +299,7 @@ void ResultsPage::refreshResult() {
     y_->blockSignals(true);
     x_->clear(); y_->clear();
     x_->addItems(vars_); y_->addItems(vars_);
-    QString defX = vars_.value(0), defY = vars_.contains("CL") ? "CL" : vars_.value(1);
+    QString defX = vars_.value(0), defY = vars_.contains("CL") ? "CL" : vars_.contains("CL планера") ? "CL планера" : vars_.value(1);
     if (rows.size() > 1)
         for (const auto& n : vars_) {
             double a = 0, b = 0;
@@ -271,10 +308,19 @@ void ResultsPage::refreshResult() {
             if (std::abs(a - b) > 1e-12) { defX = n; break; }
         }
     if (r->solverId == "bemt") for (const auto& n : vars_) if (n.startsWith("T ")) { defY = n; break; }
+    if (r->solverId == "noise" && vars_.contains("noise_dBA")) defY = "noise_dBA";
     x_->setCurrentText(vars_.contains(oldX) ? oldX : defX);
     y_->setCurrentText(vars_.contains(oldY) ? oldY : defY);
     x_->blockSignals(false);
     y_->blockSignals(false);
+    if (r->solverId == "noise" && r->points.size() == 1 && mode_->currentIndex() == 0) {
+        QSignalBlocker b(mode_);
+        mode_->setCurrentIndex(3);   // одна точка шума: сразу спектр
+    }
+    if (r->solverId == "flutter" && r->points.size() == 1 && mode_->currentIndex() == 0) {
+        QSignalBlocker b(mode_);
+        mode_->setCurrentIndex(5);   // одна точка флаттера: сразу V–g
+    }
     refreshPlot();
 }
 
@@ -287,6 +333,7 @@ void ResultsPage::setPlotMode(int mode, const QString& x, const QString& y) {
 
 void ResultsPage::refreshPlot() {
     plot_->clear();
+    plot_->setLogX(false);
     const CaseResult* r = current();
     const int mode = mode_->currentIndex();
     x_->setEnabled(mode == 0);
@@ -341,6 +388,67 @@ void ResultsPage::refreshPlot() {
         plot_->setTitle(tr("По размаху, точка %1 (α = %2°)").arg(pi + 1).arg(p.condition.alphaDeg));
         plot_->setAxisLabels(tr("вдоль панели, м"), y_->currentText());
         if (p.spanLoads.empty()) plot_->setPlaceholder(tr("Решатель не выдал распределений по размаху"));
+    } else if (mode == 3) {
+        // physics "noise": линии noise_spectrum (тоны) и noise_spectrum_broadband (1/3-октавы), points.x = f, scalar = SPL
+        const auto& p = r->points[size_t(pi)];
+        for (const auto& l : p.lines) {
+            if (l.name.rfind("noise_spectrum", 0) != 0) continue;
+            PlotSeries s;
+            const bool tones = l.name == "noise_spectrum";
+            s.name = tones ? tr("тоны BPF") : tr("широкополосный");
+            // тоны ниже 0 дБ (порог слышимости; у оси винта — математический ноль) не показываются
+            for (size_t i = 0; i < l.points.size(); ++i) {
+                const double L = i < l.scalar.size() ? l.scalar[i] : l.points[i].z;
+                if (L >= 0 || !tones) s.pts.push_back({l.points[i].x, L});
+            }
+            if (s.pts.isEmpty()) continue;
+            s.lines = !tones;
+            s.stems = tones;
+            plot_->addSeries(s);
+        }
+        plot_->setLogX(true);
+        const auto oa = p.scalars.find("noise_OASPL_dB"), da = p.scalars.find("noise_dBA"), dd = p.scalars.find("noise_distance_m");
+        plot_->setTitle(oa != p.scalars.end() && da != p.scalars.end()
+                            ? tr("Спектр шума, точка %1: %2 м под аппаратом, OASPL %3 дБ, %4 дБА")
+                                  .arg(pi + 1).arg(dd != p.scalars.end() ? dd->second : 0, 0, 'g', 3)
+                                  .arg(oa->second, 0, 'f', 1).arg(da->second, 0, 'f', 1)
+                            : tr("Спектр шума, точка %1").arg(pi + 1));
+        plot_->setAxisLabels(tr("частота, Гц"), tr("SPL, дБ (20 мкПа)"));
+        if (plot_->series().isEmpty()) plot_->setPlaceholder(tr("Нет спектра: выберите решатель «Шум винтов»"));
+    } else if (mode == 4) {
+        const auto& p = r->points[size_t(pi)];
+        PlotSeries s;
+        s.name = "OASPL";
+        const std::string pre = "noise_OASPL_dB_phi";
+        for (const auto& [n, v] : p.scalars)
+            if (n.rfind(pre, 0) == 0) s.pts.push_back({std::atof(n.c_str() + pre.size()), v});
+        std::sort(s.pts.begin(), s.pts.end(), [](const QPointF& a, const QPointF& b) { return a.x() < b.x(); });
+        if (!s.pts.isEmpty()) plot_->addSeries(s);
+        plot_->setTitle(tr("Направленность шума, точка %1 (0° — вниз, 90° — вперёд, 180° — вверх)").arg(pi + 1));
+        plot_->setAxisLabels(tr("угол φ, °"), tr("OASPL, дБ"));
+        if (s.pts.isEmpty()) plot_->setPlaceholder(tr("Нет диаграммы направленности: выберите решатель «Шум винтов»"));
+    } else if (mode == 5 || mode == 6) {
+        // physics "flutter" (CONTRACT, PR 51): линии flutter_zeta:<половина>:<вариант>:<форма> и flutter_freq:…,
+        // points.x = V TAS, м/с; points.y = ζ (демпфирование) или f, Гц. Флаттер — где ζ форм переходит через 0.
+        const auto& p = r->points[size_t(pi)];
+        const std::string pre = mode == 5 ? "flutter_zeta:" : "flutter_freq:";
+        for (const auto& l : p.lines) {
+            if (l.name.rfind(pre, 0) != 0) continue;
+            PlotSeries s;
+            s.name = QString::fromStdString(l.name.substr(pre.size()));
+            for (const auto& q : l.points) s.pts.push_back({q.x, q.y});
+            s.markers = false;
+            plot_->addSeries(s);
+        }
+        auto sc = [&](const char* k) { auto it = p.scalars.find(k); return it == p.scalars.end() ? qQNaN() : it->second; };
+        const double vf = sc("flutter_V_TAS"), ve = sc("flutter_V_EAS"), vd = sc("flutter_VD_EAS"), vnone = sc("flutter_none_below_V_TAS");
+        QString head = mode == 5 ? tr("Флаттер V–g") : tr("Флаттер V–f");
+        if (std::isfinite(vf)) head += tr(": V флаттера %1 м/с TAS (%2 EAS)").arg(vf, 0, 'f', 1).arg(ve, 0, 'f', 1);
+        else if (std::isfinite(vnone)) head += tr(": флаттера нет до %1 м/с TAS").arg(vnone, 0, 'f', 1);
+        if (std::isfinite(vd)) head += tr(", V_D %1 м/с EAS").arg(vd, 0, 'f', 1);
+        plot_->setTitle(head);
+        plot_->setAxisLabels(tr("V, м/с TAS"), mode == 5 ? tr("демпфирование ζ (< 0 — флаттер)") : tr("частота f, Гц"));
+        if (plot_->series().isEmpty()) plot_->setPlaceholder(tr("Нет графиков флаттера: выберите решатель «flutter»"));
     } else {
         const auto& p = r->points[size_t(pi)];
         for (const auto& rr : p.rotors) {
@@ -357,7 +465,7 @@ void ResultsPage::refreshPlot() {
         y_->blockSignals(true);
         y_->clear();
         y_->addItems(vars_);
-        y_->setCurrentText("CL");
+        y_->setCurrentText(vars_.contains("CL") ? "CL" : "CL планера");
         y_->blockSignals(false);
     }
     for (int c = 0; c < table_->rowCount(); ++c)
@@ -507,6 +615,7 @@ void FieldsPage::showPoint(int ri, int pi) {
     // Цвет линии — по её имени (одно имя = один слой и один цвет); следы — нейтральным серым.
     std::map<std::string, int> lineColor;
     for (const auto& l : p.lines) {
+        if (isPlotOnlyLine(l.name)) continue;   // спектры — график на вкладке «Результаты», не геометрия
         const bool wake = l.name.rfind("wake", 0) == 0;
         if (!wake && !lineColor.count(l.name)) { const int n = int(lineColor.size()); lineColor[l.name] = n; }
         viewer_->addPolyline("results", l, wake ? QColor("#6b6b6b") : PlotWidget::paletteColor(lineColor[l.name] % 7));
@@ -522,13 +631,19 @@ void FieldsPage::showPoint(int ri, int pi) {
                         .arg(QString::fromStdString(res[size_t(ri)].caseId)).arg(pi + 1)
                         .arg(p.condition.alphaDeg).arg(p.condition.airspeed));
     refreshScalars();
-    // Величина по умолчанию: давление (Cp у заглушки и panel2d, dCp у vlm/coupled), затем тяга диска, затем любая.
+    // Величина по умолчанию: давление (Cp у заглушки и panel2d, dCp у vlm/coupled), затем тяга диска,
+    // затем шум на земле (дБА, noise), затем любая.
     QStringList sc = viewer_->availableScalars();
     sc.removeAll("upper");
     bool picked = false;
-    for (const char* n : {"Cp", "dCp", "dT/dr", "cl_strip", "Gamma"})   // ячейковые идут с суффиксом « (яч.)»
+    for (const char* n : {"Cp", "dCp", "dT/dr", "cl_strip", "Gamma", "dBA", "OASPL_dB"})   // ячейковые идут с суффиксом « (яч.)»
         for (const QString& c : {QString(n), QString(n) + tr(" (яч.)")})
-            if (!picked && sc.contains(c)) { field_->setCurrentText(c); picked = true; }
+            if (!picked && sc.contains(c)) {
+                field_->setCurrentText(c);
+                picked = true;
+                // уровни шума — величина одного знака: последовательная шкала, а не расходящаяся от нуля
+                if (QString(n) == "dBA" || QString(n) == "OASPL_dB") cmap_->setCurrentIndex(1);
+            }
     if (!picked && !sc.isEmpty()) field_->setCurrentText(sc.front());
     viewer_->setScalar(field_->currentText() == tr("(нет)") ? QString() : field_->currentText());
     viewer_->fitAll();

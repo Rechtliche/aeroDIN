@@ -58,6 +58,18 @@ void PlotWidget::addSeries(PlotSeries s) {
     update();
 }
 
+void PlotWidget::setLogX(bool on) {
+    logX_ = on;
+    zoomed_ = false;
+    view_ = dataBounds();
+    update();
+}
+
+double PlotWidget::tx(double x) const {
+    if (!logX_) return x;
+    return x > 0 ? std::log10(x) : std::numeric_limits<double>::quiet_NaN();
+}
+
 void PlotWidget::resetZoom() {
     zoomed_ = false;
     view_ = dataBounds();
@@ -68,8 +80,9 @@ QRectF PlotWidget::dataBounds() const {
     double x0 = std::numeric_limits<double>::max(), x1 = -x0, y0 = x0, y1 = -x0;
     for (const auto& s : series_)
         for (const auto& p : s.pts) {
-            if (!std::isfinite(p.x()) || !std::isfinite(p.y())) continue;
-            x0 = std::min(x0, p.x()); x1 = std::max(x1, p.x());
+            const double X = tx(p.x());
+            if (!std::isfinite(X) || !std::isfinite(p.y())) continue;
+            x0 = std::min(x0, X); x1 = std::max(x1, X);
             y0 = std::min(y0, p.y()); y1 = std::max(y1, p.y());
         }
     if (x0 > x1) return {0, 0, 1, 1};
@@ -91,7 +104,7 @@ QPointF PlotWidget::toScreen(const QPointF& d, const QRect& pr) const {
         QPointF c = v.center();
         v = QRectF(c.x() - pr.width() / s / 2, c.y() - pr.height() / s / 2, pr.width() / s, pr.height() / s);
     }
-    double fx = (d.x() - v.left()) / v.width(), fy = (d.y() - v.top()) / v.height();
+    double fx = (tx(d.x()) - v.left()) / v.width(), fy = (d.y() - v.top()) / v.height();
     if (invertY_) fy = 1 - fy;
     return {pr.left() + fx * pr.width(), pr.bottom() - fy * pr.height()};
 }
@@ -134,6 +147,20 @@ void PlotWidget::paintEvent(QPaintEvent*) {
     double ya = std::min(d0.y(), d1.y()), yb = std::max(d0.y(), d1.y());
     double sx = niceStep(xb - xa, std::max(3, pr.width() / 90)), sy = niceStep(yb - ya, std::max(3, pr.height() / 60));
     p.setPen(QPen(kGrid, 1));
+    if (logX_) {   // деления 1, 2, 5 × 10^k; подписи — в исходных единицах
+        const bool dense = xb - xa < 2.5;
+        for (int k = int(std::floor(xa)); k <= int(std::ceil(xb)); ++k)
+            for (int m : {1, 2, 5}) {
+                const double v = m * std::pow(10.0, k), L = std::log10(v);
+                if (L < xa - 1e-12 || L > xb + 1e-12 || (m != 1 && !dense && m == 2)) continue;
+                const double X = toScreen({v, ya}, pr).x();
+                p.setPen(QPen(kGrid, 1));
+                p.drawLine(QPointF(X, pr.top()), QPointF(X, pr.bottom()));
+                p.setPen(kText2);
+                p.drawText(QRectF(X - 40, pr.bottom() + 4, 80, 18), Qt::AlignHCenter | Qt::AlignTop,
+                           v >= 1e5 || v < 1e-3 ? QString::number(v, 'g', 3) : QString::number(v, 'f', k < 0 ? -k : 0));
+            }
+    } else
     for (double x = std::ceil(xa / sx) * sx; x <= xb + 1e-12; x += sx) {
         double X = toScreen({x, ya}, pr).x();
         p.setPen(QPen(std::abs(x) < sx * 1e-6 ? kAxis : kGrid, 1));
@@ -164,7 +191,7 @@ void PlotWidget::paintEvent(QPaintEvent*) {
             QPainterPath path;
             bool started = false;
             for (const auto& d : s.pts) {
-                if (!std::isfinite(d.y())) { started = false; continue; }
+                if (!std::isfinite(d.y()) || !std::isfinite(tx(d.x()))) { started = false; continue; }
                 QPointF q = toScreen(d, pr);
                 if (!started) { path.moveTo(q); started = true; } else path.lineTo(q);
             }
@@ -173,10 +200,19 @@ void PlotWidget::paintEvent(QPaintEvent*) {
             p.setBrush(Qt::NoBrush);
             p.drawPath(path);
         }
+        if (s.stems) {
+            p.setPen(QPen(s.color, 2, Qt::SolidLine, Qt::FlatCap));
+            for (const auto& d : s.pts)
+                if (std::isfinite(d.y()) && std::isfinite(tx(d.x()))) {
+                    const QPointF q = toScreen(d, pr);
+                    p.drawLine(QPointF(q.x(), pr.bottom()), q);
+                }
+        }
         if (s.markers && s.pts.size() <= 400) {
             p.setPen(QPen(Qt::white, 2));  // кольцо цвета фона вокруг маркера
             p.setBrush(s.color);
-            for (const auto& d : s.pts) if (std::isfinite(d.y())) p.drawEllipse(toScreen(d, pr), 4, 4);
+            for (const auto& d : s.pts)
+                if (std::isfinite(d.y()) && std::isfinite(tx(d.x()))) p.drawEllipse(toScreen(d, pr), 4, 4);
         }
     }
     p.restore();
@@ -204,7 +240,7 @@ void PlotWidget::paintEvent(QPaintEvent*) {
         QPointF bd;
         for (const auto& s : series_)
             for (const auto& d : s.pts) {
-                if (!std::isfinite(d.y())) continue;
+                if (!std::isfinite(d.y()) || !std::isfinite(tx(d.x()))) continue;
                 QPointF q = toScreen(d, pr);
                 double dd = std::pow(q.x() - hover_.x(), 2) + std::pow(q.y() - hover_.y(), 2);
                 if (dd < best) { best = dd; bs = &s; bd = d; }

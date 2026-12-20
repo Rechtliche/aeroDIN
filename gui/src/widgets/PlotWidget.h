@@ -18,6 +18,7 @@ struct PlotSeries {
     bool lines = true;
     bool markers = true;
     bool closed = false;   // замкнуть (контур профиля)
+    bool stems = false;    // вертикальные линии от низа графика к точкам (тоны спектра)
 };
 
 class PlotWidget : public QWidget {
@@ -31,6 +32,8 @@ public:
     void setAxisLabels(const QString& x, const QString& y) { xLabel_ = x; yLabel_ = y; update(); }
     void setInvertY(bool on) { invertY_ = on; update(); }        // для Cp(x)
     void setEqualAspect(bool on) { equal_ = on; update(); }      // для контура профиля
+    void setLogX(bool on);                                       // логарифмическая ось X (спектры); x ≤ 0 не рисуются
+    bool logX() const { return logX_; }
     void setPlaceholder(const QString& t) { placeholder_ = t; update(); }
     void resetZoom();
 
@@ -60,7 +63,8 @@ private:
 
     QVector<PlotSeries> series_;
     QString title_, xLabel_, yLabel_, placeholder_;
-    bool invertY_ = false, equal_ = false;
+    bool invertY_ = false, equal_ = false, logX_ = false;
+    double tx(double x) const;   // x → координата оси (lg x при логарифмической)
     QRectF view_;          // текущая область данных
     bool zoomed_ = false;
     QPoint dragStart_, dragNow_;
