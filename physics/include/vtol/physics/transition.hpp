@@ -74,6 +74,9 @@ std::map<std::string, double> parseArduParamFile(const std::string& text);
 // Параметры перехода из словаря: отсутствующие — по умолчанию (старые имена ARSPD_FBW_MIN, TRIM_ARSPD_CM,
 // LIM_PITCH_MAX/MIN, LIM_ROLL_CD, Q_ANGLE_MAX тоже понимаются).
 ArduTransitionParams arduTransitionParams(const std::map<std::string, double>& p);
+// Параметры из опций решателя: paramFile (путь к .param) и params («ИМЯ=значение,…» поверх файла).
+// Ошибка чтения файла — std::invalid_argument.
+std::map<std::string, double> arduParamsFromOptions(const std::map<std::string, std::string>& o);
 
 enum class TransitionPhase { Hover, AirspeedWait, Timer, FixedWing, BackTransition, HoverAfter };
 const char* transitionPhaseName(TransitionPhase p);
@@ -115,7 +118,8 @@ struct TransitionResult {
 TransitionResult simulateTransition(const Aircraft& ac, const FlightCondition& base, const TransitionOptions& opt);
 
 // Решатель "transition" (ISolver): переход по времени, линии ts:* (как у sim6dof: точки (t, значение, 0)),
-// ts:phase (номер фазы TransitionPhase), sim_trajectory; скаляры trans_*; находки transition_*.
+// ts:phase (номер фазы TransitionPhase), sim_trajectory; скаляры trans_*; находки transition_not_completed,
+// transition_height_loss, transition_height_gain, transition_motor_saturation.
 void registerTransition(SolverRegistry& reg);
 
 }  // namespace vtol::physics

@@ -285,6 +285,20 @@ int main() {
             T::truth("линии ts:phase и sim_trajectory", phaseLine && traj);
         }
 
+        VT_SECTION("Квадроплан: находка transition_height_gain (порог из опции)");
+        {
+            std::map<std::string, std::string> o{{"profile", "back"}, {"params", "AIRSPEED_MIN=13,AIRSPEED_CRUISE=16,Q_TRANSITION_MS=3000"},
+                                                 {"cruiseHold", "0.5"}, {"hoverAfter", "0.5"}, {"tMax", "25"},
+                                                 {"nSpanWing", "8"}, {"nSpanOther", "4"}, {"nChord", "2"}, {"nPsi", "6"}};
+            o["heightGainWarn"] = "0.05";
+            const PointResult pr = T::run("transition", qp, FlightCondition{}, o);
+            const double gain = T::scalar(pr, "trans_back_height_gain_m");
+            std::printf("     набор высоты при обратном переходе %.2f м\n", gain);
+            DesignFinding::Severity sev{};
+            T::truth("набор > 0,05 м → transition_height_gain", gain > 0.05 && T::hasFinding(pr, "transition_height_gain", &sev));
+            T::truth("уровень Warning", sev == DesignFinding::Severity::Warning);
+        }
+
         VT_SECTION("Tilt-tri ред. 7.4, параметры ArduPilot пользователя: переход вперёд");
         const Aircraft tt = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
         {
@@ -325,6 +339,29 @@ int main() {
             const SimSample* sh = at(r, 0.9);
             std::printf("     висение: автопилот %.0f Вт, балансировка %.0f Вт\n", sh->electricPower, th.eval.electricPower);
             T::rel("висение: мощность = балансировка висения (±3 %)", sh->electricPower, th.eval.electricPower, 0.03);
+        }
+
+        VT_SECTION("Tilt-tri: таймер Q_TRANSITION_MS истёк раньше наклона — DONE ждёт наклон (quadplane.cpp, TIMER)");
+        {
+            // ArduPilot (master и 4.x): DONE при «таймер истёк И tilt_angle_achieved()» или при fully_fwd —
+            // поэтому с Q_TRANSITION_MS 500 мс и Q_TILT_RATE_DN 10°/с TIMER длится 45°/10°/с = 4,5 с, не 0,5 с
+            TransitionOptions to;
+            to.ap = up;
+            to.ap.transitionMs = 500;
+            to.ap.tiltRateDnDegS = 10;
+            to.profile = "forward";
+            to.hoverHoldS = 0.5;
+            to.cruiseHoldS = 0.2;
+            to.tMaxS = 14;
+            to.sim.eval = coarse();
+            const TransitionResult r = simulateTransition(tt, FlightCondition{}, to);
+            std::printf("     TIMER %.2f с, DONE %.2f с\n", r.tTimer, r.tDone);
+            T::truth("переход вперёд завершён", r.forwardDone);
+            // остаток наклона в начале TIMER (в конце AIRSPEED_WAIT газ < 50 % уже вернул часть наклона к висению)
+            const double rest = at(r, r.tTimer)->tiltDeg.at("rear");
+            std::printf("     наклон заднего в начале TIMER %.2f° (от крейсера)\n", rest);
+            T::within("остаток наклона в начале TIMER, ° от крейсера (≥ 90 − Q_TILT_MAX)", rest, 45 - 1e-6, 50);
+            T::near("TIMER = остаток / Q_TILT_RATE_DN 10°/с (а не Q_TRANSITION_MS = 0,5 с)", r.tDone - r.tTimer, rest / 10.0, 0.041);
         }
 
         VT_SECTION("Tilt-tri: обратный переход с крейсера (параметры пользователя)");

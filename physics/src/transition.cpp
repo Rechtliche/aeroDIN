@@ -89,6 +89,31 @@ ArduTransitionParams arduTransitionParams(const std::map<std::string, double>& p
     return a;
 }
 
+std::map<std::string, double> arduParamsFromOptions(const std::map<std::string, std::string>& o) {
+    std::map<std::string, double> params;
+    const std::string pf = optStr(o, "paramFile", "");
+    if (!pf.empty()) {
+        std::FILE* f = std::fopen(pf.c_str(), "rb");
+        if (!f) throw std::invalid_argument("paramFile: не открыть «" + pf + "»");
+        std::string text;
+        char buf[4096];
+        for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+        std::fclose(f);
+        params = parseArduParamFile(text);
+    }
+    std::stringstream ss(optStr(o, "params", ""));
+    for (std::string kv; std::getline(ss, kv, ',');) {
+        const auto eq = kv.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+        k.erase(0, k.find_first_not_of(" \t"));
+        k.erase(k.find_last_not_of(" \t") + 1);
+        for (char& c : k) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        params[k] = std::stod(v);
+    }
+    return params;
+}
+
 const char* transitionPhaseName(TransitionPhase p) {
     switch (p) {
         case TransitionPhase::Hover: return "висение";
@@ -1072,6 +1097,8 @@ public:
                 makeOption("dt", "Шаг, с", "0.02", "Рунге–Кутта 4; с винтами ~4 расчёта сил на шаг"),
                 makeOption("outputEvery", "Вывод каждого n-го шага", "2", ""),
                 makeOption("heightLossWarn", "Допустимая потеря высоты, м", "3", "больше — находка transition_height_loss"),
+                makeOption("heightGainWarn", "Допустимый набор высоты, м", "5",
+                           "больше — находка transition_height_gain («вспухание» при обратном переходе)"),
                 makeOption("satWarn", "Допустимое время на пределе оборотов, с", "0.5", "больше — находка transition_motor_saturation"),
                 makeOption("windN", "Ветер на север, м/с", "0", "встречный при отрицательном (полёт на север)"),
                 makeOption("windE", "Ветер на восток, м/с", "0", ""),
@@ -1097,29 +1124,7 @@ public:
             oo["fields"] = "0";
             TransitionOptions to;
             to.sim.eval = evalOptionsFrom(oo, "trim");
-            std::map<std::string, double> params;
-            const std::string pf = optStr(o, "paramFile", "");
-            if (!pf.empty()) {
-                std::FILE* f = std::fopen(pf.c_str(), "rb");
-                if (!f) throw std::invalid_argument("paramFile: не открыть «" + pf + "»");
-                std::string text;
-                char buf[4096];
-                for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
-                std::fclose(f);
-                params = parseArduParamFile(text);
-            }
-            {
-                std::stringstream ss(optStr(o, "params", ""));
-                for (std::string kv; std::getline(ss, kv, ',');) {
-                    const auto eq = kv.find('=');
-                    if (eq == std::string::npos) continue;
-                    std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
-                    k.erase(0, k.find_first_not_of(" \t"));
-                    k.erase(k.find_last_not_of(" \t") + 1);
-                    for (char& c : k) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-                    params[k] = std::stod(v);
-                }
-            }
+            const std::map<std::string, double> params = arduParamsFromOptions(o);
             to.ap = arduTransitionParams(params);
             to.profile = optStr(o, "profile", "both");
             if (to.profile != "forward" && to.profile != "back" && to.profile != "both")
@@ -1139,7 +1144,7 @@ public:
             sink.report(0.02, "подготовка: роторы, балансировка крейсера, производные рулей");
             if (sink.isCancelled()) { pr.status = Status::Cancelled; return pr; }
             const TransitionResult r = simulateTransition(ac, fc, to);
-            fill(pr, r, to, optNum(o, "heightLossWarn", 3), optNum(o, "satWarn", 0.5));
+            fill(pr, r, to, optNum(o, "heightLossWarn", 3), optNum(o, "heightGainWarn", 5), optNum(o, "satWarn", 0.5));
         } catch (const std::exception& e) {
             pr.status = Status::Error;
             pr.messages.push_back(makeMessage(Message::Level::Error, std::string("transition: ") + e.what()));
@@ -1148,7 +1153,7 @@ public:
     }
 
 private:
-    static void fill(PointResult& pr, const TransitionResult& r, const TransitionOptions& to, double hWarn, double satWarn) {
+    static void fill(PointResult& pr, const TransitionResult& r, const TransitionOptions& to, double hWarn, double gainWarn, double satWarn) {
         const auto& smp = r.sim.samples;
         pr.scalars["trans_ok"] = r.ok;
         pr.scalars["sim_evaluations"] = r.sim.evaluations;
@@ -1266,11 +1271,23 @@ private:
             pr.findings.push_back(makeFinding(S::Warning, "transition_height_loss", "transition",
                                               "Потеря высоты при переходе " + std::to_string(loss) + " м", "", loss, hWarn, "м",
                                               "Начинайте переход выше; проверьте тягу VTOL в TIMER (Q_TRANSITION_MS) и тангаж"));
+        const double gainF = r.fwdHeightMax - to.height0, gainB = r.backHeightMax - to.height0;
+        const double gain = std::max(std::isfinite(gainF) ? gainF : 0.0, std::isfinite(gainB) ? gainB : 0.0);
+        if (gain > gainWarn)
+            pr.findings.push_back(makeFinding(
+                S::Warning, "transition_height_gain", "transition",
+                "Набор высоты при переходе " + std::to_string(gain) + " м" +
+                    (std::isfinite(gainB) && gainB >= gain - 1e-9 ? " (обратный переход: крыло несёт при тангаже торможения, роторы VTOL на Q_M_SPIN_MIN)" : ""),
+                "", gain, gainWarn, "м",
+                "Меньше Q_TRANS_DECEL или Q_BACKTRANS_MS побольше; сверить с логом (QTUN: высота и тангаж при обратном переходе)"));
         const double sat = std::max(std::isfinite(r.fwdRpmSatS) ? r.fwdRpmSatS : 0.0, std::isfinite(r.backRpmSatS) ? r.backRpmSatS : 0.0);
         if (sat > satWarn)
             pr.findings.push_back(makeFinding(S::Warning, "transition_motor_saturation", "transition",
-                                              "Моторы VTOL на пределе оборотов (Q_M_SPIN_MAX) " + std::to_string(sat) + " с", "",
-                                              sat, satWarn, "с", "Запас тяги в переходе мал: уменьшите Q_TILT_MAX или массу"));
+                                              "Моторы VTOL на пределе оборотов (Q_M_SPIN_MAX) " + std::to_string(sat) +
+                                                  " с. В конце наклона вперёд это свойство логики ArduPilot: tilt_compensate "
+                                                  "умножает тягу поворотных на 1/cos наклона",
+                                              "", sat, satWarn, "с",
+                                              "Сверить с логом полёта (RCOU, QTUN в конце перехода); запас тяги — Q_TILT_MAX, масса"));
         if (!r.ok && !r.sim.hitGround) pr.status = Status::Error;
     }
 };
