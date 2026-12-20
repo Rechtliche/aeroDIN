@@ -20,6 +20,10 @@
 //  - вектор рыскания Q_TILT_TYPE 2: дифференциальный наклон боковых поворотных роторов до ±Q_TILT_YAW_ANGLE
 //    (×cos наклона; выключен при наклоне больше Q_TILT_MAX);
 //  - обороты не выше Q_M_SPIN_MAX (доля хода оборотов по напряжению) и предела привода под нагрузкой.
+//  - помощь Q_ASSIST_SPEED (VTOL_Assist::should_assist — по скорости без задержки; Q_ASSIST_ANGLE и
+//    Q_ASSIST_ALT не моделируются): в самолёте и TIMER при V < Q_ASSIST_SPEED SLT_Transition::update возвращает
+//    AIRSPEED_WAIT — роторы VTOL снова держат высоту, пока V не станет > AIRSPEED_MIN;
+//  - отказ мотора (TransitionOptions::failRotor/failTimeS): ротор останавливается, автопилот этого не знает.
 //
 // Что упрощено (это модель автопилота, а не его код; физика аппарата — полная, как в sim6dof):
 //  - регуляторы: ПИД ориентации (угол → скорость → угловое ускорение × тензор инерции), высота и скорость —
@@ -91,6 +95,11 @@ struct TransitionOptions {
     double height0 = 30;           // м над землёй в начале
     double hoverStopSpeed = 0.5;   // м/с: обратный переход закончен, когда путевая скорость ниже
     double massOverride = 0;
+    // Отказ мотора по времени: ротор failRotor останавливается в failTimeS (с от начала) в любой фазе.
+    // Автопилот об отказе не знает (как ArduPilot без обнаружения отказа мотора) и продолжает распределять тягу.
+    // Расчёт прекращается при потере управления: |φ| > 90° или |θ| > 80° после отказа.
+    std::string failRotor;
+    double failTimeS = -1;
     SimOptions sim;                // dt, eval, ветер, влияние земли (tEnd и altitude0 задаются здесь)
 };
 
@@ -111,6 +120,13 @@ struct TransitionResult {
     double backDuration = nan, backDistance = nan, backHeightMin = nan, backHeightMax = nan, backAlphaMax = nan,
            backPitchMax = nan, backPowerMax = nan, backEnergyWh = nan, backRpmSatS = nan;
     double rollAbsMax = 0;                  // за весь расчёт, °
+    // после отказа мотора (TransitionOptions::failRotor)
+    double tFail = nan;                     // с
+    TransitionPhase failPhase = TransitionPhase::Hover;
+    bool lostControl = false;               // |φ| > 90° или |θ| > 80° после отказа
+    double failRollMax = nan, failPitchDev = nan, failHeightLoss = nan, failSpeedMin = nan;  // °, °, м, м/с
+    // помощь VTOL-моторов в самолёте (Q_ASSIST_SPEED): первое включение и суммарное время, с
+    double tAssist = nan, assistS = 0;
     double surfaceSatS = 0;                 // время с рулём на упоре, с
     std::vector<std::string> rotorsVtol, rotorsForward, rotorsTilt;  // классификация роторов
 };
