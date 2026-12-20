@@ -9,6 +9,7 @@
 #pragma once
 #include <array>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vtol/geometry.hpp"
@@ -36,6 +37,7 @@ struct BodyPanelMesh {
     std::vector<int> rootRing;     // узлы обрезанного корня (открытый край на теле)
     std::vector<std::string> pierced;   // тела, сквозь которые проходит крыло (станции по границам пересечения)
     bool piercedAtTE = false;           // такое тело доходит до задней кромки (стык не поддерживается)
+    std::vector<std::pair<std::string, double>> tailLimit;   // (id сетки тела, x, до которого надо укоротить его хвост)
 };
 
 struct BodyMeshOptions {

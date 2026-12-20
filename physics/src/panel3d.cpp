@@ -419,6 +419,7 @@ std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const Flight
         for (const auto& [mid, secs] : halves) {
             std::vector<std::string> m0Pierced;
             bool m0PiercedTE = false;
+            std::vector<std::pair<std::string, double>> m0TailLimit;
             // станции: на каждый отрезок — доля nSpan по длине (полуразмах = L)
             std::vector<WingStation> st;
             std::vector<std::vector<Pt2>> cont;
@@ -491,15 +492,26 @@ std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const Flight
                         // тело доходит до ЗК (ближе 3 % хорды): пересечение идёт вдоль тонкой ЗК под малым углом,
                         // панели крыла и тела почти совпадают — на густой сетке система вырождается (tilt-tri)
                         const auto& bm = (*bodies)[std::size_t(prev)];
-                        for (int k = 0; k <= 4 && !m0PiercedTE; ++k) {
+                        double teLim = 1e300, teMax = -1e300;
+                        bool atTE = false;
+                        for (int k = 0; k <= 4; ++k) {
                             const auto [w, es] = stationAt(sIn + (edge - sIn) * k / 4);
                             const Vec3 up = Vec3{1, 0, 0}.cross(es);
                             const double inc = deg2rad(w.incDeg);
                             const Vec3 cx = rotate({1, 0, 0}, es, inc), cz = rotate(up, es, inc);
                             const Vec3 teP = w.le + cx * (w.xy.front().x * w.chord) + cz * (w.xy.front().y * w.chord);
-                            if (insideMesh(bm, teP)) m0PiercedTE = true;
+                            if (insideMesh(bm, teP)) atTE = true;
                             for (const auto& q : bm.points)
-                                if ((q - teP).norm() < 0.03 * w.chord) m0PiercedTE = true;
+                                if ((q - teP).norm() < 0.03 * w.chord) atTE = true;
+                            teLim = std::min(teLim, teP.x - 0.1 * w.chord);
+                            teMax = std::max(teMax, teP.x + 0.05 * w.chord);
+                        }
+                        if (atTE) {
+                            m0PiercedTE = true;
+                            // укорачивать можно только хвост, кончающийся у самой ЗК (не дальше 5 % хорды за ней)
+                            double xEnd = -1e300;
+                            for (const auto& q : bm.points) xEnd = std::max(xEnd, q.x);
+                            if (xEnd <= teMax) m0TailLimit.push_back({bm.id, teLim});
                         }
                     }
                     sIn = h >= 0 ? edge : -1.0;
@@ -526,6 +538,7 @@ std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const Flight
             m.id = mid;
             m.pierced = m0Pierced;
             m.piercedAtTE = m0PiercedTE;
+            m.tailLimit = m0TailLimit;
             std::vector<Vec3> le(static_cast<std::size_t>(ns)), te(static_cast<std::size_t>(ns));
             for (int j = 0; j < ns; ++j) {
                 // направление размаха в плоскости yz (среднее соседних отрезков)
@@ -883,6 +896,7 @@ public:
                 makeOption("wings", "Крылья", "1", "0 — только тела"),
                 makeOption("bodies", "Тела", "1", "0 — только крылья"),
                 makeOption("ref", "Точка моментов", "ref", "ref — refPoint проекта, cg — центр масс"),
+                makeOption("shortenTail", "Укорачивать хвост тела у ЗК", "1", "хвост гондолы, кончающийся у задней кромки крыла, сжимается до 10 % хорды перед ней"),
                 makeOption("strict", "Строгая проверка", "1", "0 — выдать числа и при пересечениях частей (для исследования, результат ненадёжен)")});
         return i;
     }
@@ -898,11 +912,59 @@ public:
                 mo.nAxial = static_cast<int>(optNum(o, "nAxial", 36));
                 bodyMeshes = bodyPanelMeshes(ac, fc, mo);
             }
+            std::vector<std::string> shortened;
             if (optNum(o, "wings", 1) != 0) {
                 WingMeshOptions wo;
                 wo.nChord = static_cast<int>(optNum(o, "nChord", 16));
                 wo.nSpan = static_cast<int>(optNum(o, "nSpan", 12));
                 meshes = surfacePanelMeshes(ac, fc, wo, bodyMeshes.empty() ? nullptr : &bodyMeshes);
+                // хвост тела (гондолы), сквозь которое прошло крыло, у самой ЗК: стык вдоль тонкой ЗК метод не держит.
+                // Упрощение геометрии: хвост тела сжимается вдоль оси, чтобы кончаться на 10 % хорды впереди ЗК
+                // (tilt-tri: обтекатель гондолы 1,004…1,034 → 0,967…0,995). Влияние на CL — 2–3 % (сдвиг конца
+                // хвоста на ±3 см), сетка сходится. shortenTail=0 — без упрощения (тогда отказ)
+                if (optNum(o, "shortenTail", 1) != 0 && !bodyMeshes.empty()) {
+                    std::map<std::string, double> lim;   // id тела → предел x конца (в осях самолёта)
+                    for (const auto& m : meshes)
+                        for (const auto& [mid, x] : m.tailLimit) {
+                            for (const Body& b : ac.bodies)
+                                if (mid == b.id || mid == b.id + "_r" || mid == b.id + "_l")
+                                    lim[b.id] = lim.count(b.id) ? std::min(lim[b.id], x) : x;
+                        }
+                    if (!lim.empty()) {
+                        Aircraft a2 = ac;
+                        for (Body& b : a2.bodies) {
+                            auto it = lim.find(b.id);
+                            if (it == lim.end() || b.stations.size() < 2) continue;
+                            // только тело без поворота: ось x тела совпадает с осью x самолёта
+                            bool straight = false;
+                            for (const auto& bm : bodyMeshes)
+                                if (bm.id == b.id || bm.id == b.id + "_r" || bm.id == b.id + "_l") {
+                                    double lo = 1e300, hi = -1e300, x0 = 1e300, x1 = -1e300;
+                                    for (const auto& p : bm.points) { lo = std::min(lo, p.x); hi = std::max(hi, p.x); }
+                                    for (const auto& st : b.stations) { x0 = std::min(x0, st.x); x1 = std::max(x1, st.x); }
+                                    straight = std::abs(lo - (b.origin.x + x0)) < 1e-6 && std::abs(hi - (b.origin.x + x1)) < 1e-6;
+                                }
+                            if (!straight) continue;
+                            std::stable_sort(b.stations.begin(), b.stations.end(), [](const BodyStation& p, const BodyStation& q) { return p.x < q.x; });
+                            const double xe = b.stations.back().x, xl = it->second - b.origin.x;
+                            if (xe <= xl) continue;
+                            double xp = b.stations.front().x;
+                            for (const auto& st : b.stations)
+                                if (st.x <= xl - (xe - xl)) xp = st.x;
+                            if (xp >= xl) continue;
+                            for (auto& st : b.stations)
+                                if (st.x > xp) st.x = xp + (st.x - xp) * (xl - xp) / (xe - xp);
+                            shortened.push_back(b.id);
+                        }
+                        if (!shortened.empty()) {
+                            BodyMeshOptions mo;
+                            mo.nAround = static_cast<int>(optNum(o, "nAround", 20));
+                            mo.nAxial = static_cast<int>(optNum(o, "nAxial", 36));
+                            bodyMeshes = bodyPanelMeshes(a2, fc, mo);
+                            meshes = surfacePanelMeshes(a2, fc, wo, &bodyMeshes);
+                        }
+                    }
+                }
             }
             meshes.insert(meshes.end(), bodyMeshes.begin(), bodyMeshes.end());
             std::size_t removed = 0, junction = 0;
@@ -999,15 +1061,22 @@ public:
             for (const auto& m : meshes) lifting = lifting || !m.wake.empty();
             int atTE = 0;
             for (const auto& m : meshes) atTE += m.piercedAtTE ? 1 : 0;
-            // развал системы (почти совпадающие панели частей): |Cp| в сотни раз больше возможного — чисел не выдаём
-            const bool blown = cpMinSurf < -500;
+            // развал системы (почти совпадающие панели частей): |Cp| в тысячи раз больше возможного (на сшитых стыках местные пики до −500 бывают и при сошедшемся решении) — чисел не выдаём
+            const bool blown = cpMinSurf < -5000;
             pr.scalars["panel3d_pierced_at_te"] = atTE;
-            if (lifting && (r.wakeNear > 0 || removed > 0 || atTE > 0 || blown) && optNum(o, "strict", 1) != 0) {
+            pr.scalars["panel3d_tail_shortened"] = static_cast<double>(shortened.size());
+            for (const auto& id : shortened)
+                pr.messages.push_back(makeMessage(Message::Level::Warning,
+                                                  "panel3d: хвост тела " + id + " доходил до задней кромки крыла и укорочен до 10 % хорды перед ней "
+                                                  "(упрощение геометрии: стык вдоль тонкой ЗК метод не держит; влияние на CL порядка 2–3 %). "
+                                                  "shortenTail=0 — без упрощения"));
+            if (lifting && (r.wakeNear > 0 || r.wakeTrimmed > 0 || removed > 0 || atTE > 0 || blown) && optNum(o, "strict", 1) != 0) {
                 pr.status = Status::NotConverged;
                 pr.coeffs = Coefficients{};
                 pr.total = Wrench{};
                 std::string why;
                 if (r.wakeNear > 0) why += "след " + std::to_string(r.wakeNear) + " полос проходит вплотную к другой части или сквозь неё";
+                if (r.wakeTrimmed > 0) why += std::string(why.empty() ? "" : "; ") + "след " + std::to_string(r.wakeTrimmed) + " полос входит в другую часть";
                 if (removed > 0) why += std::string(why.empty() ? "" : "; ") + "части пересекаются (" + std::to_string(removed) + " панелей внутри других частей)";
                 if (atTE > 0) why += std::string(why.empty() ? "" : "; ") + "тело, сквозь которое проходит крыло (гондола), доходит до задней кромки — такой стык пока не поддерживается";
                 if (blown) why += std::string(why.empty() ? "" : "; ") + "система вырождена (Cp " + std::to_string(cpMinSurf) + ")";
@@ -1016,7 +1085,7 @@ public:
                     "panel3d: " + why + ". Крылья в этом решателе пока считаются только без пересечений и без следа, "
                     "задевающего другие части: силы и Cp здесь неверны. Для сил используйте vlm или coupled; давление на телах — "
                     "panel3d с wings=0"));
-            } else if (lifting && (r.wakeNear > 0 || removed > 0 || atTE > 0 || blown)) {
+            } else if (lifting && (r.wakeNear > 0 || r.wakeTrimmed > 0 || removed > 0 || atTE > 0 || blown)) {
                 pr.messages.push_back(makeMessage(Message::Level::Warning,
                                                   "panel3d: strict=0 — части пересекаются или след задевает другую часть; "
                                                   "числа только для исследования, ненадёжны"));
