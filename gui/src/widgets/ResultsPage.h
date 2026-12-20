@@ -34,6 +34,10 @@ using VarRows = std::vector<std::vector<std::pair<QString, double>>>;
 QStringList shownVariables(const VarRows& rows, bool showZeros, const QStringList& computed = {});
 // Число для таблицы: 5 значащих цифр; остаток округления решателя (|v| < 1e-10) показывается как 0.
 QString formatValue(double v);
+// Подпись коэффициента: при работающих роторах (есть scalars airframe_*) coeffs включают тягу винтов — «CL (с винтами)».
+QString coefficientLabel(const QString& name, bool withRotors);
+// Линии, которые не геометрия, а данные для графика (спектры noise: points.x = частота): в 3D не рисуются.
+bool isPlotOnlyLine(const std::string& name);
 // Коэффициенты, отмеченные посчитанными (пусто, если решатель до v0.4: filled == 0).
 QStringList computedVariables(const PointResult& p);
 

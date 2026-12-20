@@ -455,7 +455,6 @@ void registerSolvers(SolverRegistry& reg) {
     registerVrs(reg);          // вихревое кольцо при снижении (фаза C)
     registerOei(reg);          // отказ мотора (фаза C)
     registerTransition(reg);   // переход висение ↔ крейсер (фаза C)
-    registerVrs(reg);          // вихревое кольцо (фаза C)
 }
 
 }  // namespace vtol::physics
