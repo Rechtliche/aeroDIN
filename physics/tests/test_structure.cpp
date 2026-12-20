@@ -177,6 +177,11 @@ void testConventional() {
     const std::map<std::string, std::string> o{{"VC", "28"}, {"mode", "alpha"}};
     PointResult pr = run("structure", ac, fc, o);
     T::truth("structure: статус Ok", pr.status == Status::Ok);
+    T::truth("Warning: устойчивость сжатых элементов не проверена", [&] {
+        for (const auto& m : pr.messages)
+            if (m.level == Message::Level::Warning && m.text.find("устойчивость сжатых") != std::string::npos) return true;
+        return false;
+    }());
     printMessages(pr, "structure:");
     T::near("равновесие балки: реакция заделки = момент приложенных сил (крыло)", scalar(pr, "struct_check_root_bending_rel_err_wing_design"), 0, 1e-7);
     T::near("то же, левая половина", scalar(pr, "struct_check_root_bending_rel_err_wing_left_design"), 0, 1e-7);

@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "vtol/geometry.hpp"
+#include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/loads.hpp"
 #include "vtol/physics/util.hpp"
 #include "vtol/results.hpp"
@@ -43,17 +44,32 @@ struct MemberSection {
     double xc = 0;                   // центр (ЦТ массы) по хорде, доля
     double E = 0, G = 0;
     double zMax = 0, xMax = 0;       // крайнее волокно от своей оси: по нормали и по хорде, м (0 — не считать σ)
+    // положение в сечении для общей нейтральной оси: центр (ЦТ площади) по хорде от носка и по нормали от хорды, м;
+    // труба и прямоугольная труба — на средней линии профиля в xc; EA — осевая жёсткость (0 — не сдвигает ось)
+    double xM = 0, zM = 0, EA = 0;
+    std::vector<Pt2> fibres;         // крайние точки (м, те же оси) для σ: углы прямоугольной трубы, контур обшивки
     double area = 0;                 // площадь материала, м² (сдвиг от V)
     double tauPerTwistRate = 0;      // τ/φ', Па·м (0 — не считать τ)
+    // τ_max от поперечной силы Q, приходящейся на элемент: τ = shearPerForce·Q. Труба — 2/A (точно для тонкой);
+    // прямоугольная труба — поток в стенках S/(I·2t) (Q по высоте h); обшивка — 2/A по всему обводу (допущение:
+    // поток сдвига по контуру не считается, стенка у лонжерона может быть нагружена сильнее)
+    double shearPerForce = 0;
     double allowBending = 0, allowShear = 0;
 };
+// Наибольшее |σ| в элементе при кривизнах k1 (из плоскости, Н·м/EI) и k2 (в плоскости) относительно нейтральной оси
+// (xNA, zNA): σ = E·(k1·(z − zNA) + k2·(x − xNA)) в крайних точках; знак k2 относительно k1 берётся худший.
+double memberSigma(const MemberSection& ms, double k1, double k2, double xNA, double zNA);
 // Бросает std::runtime_error с понятным текстом при неверных данных (нет материала, размеры ≤ 0 …).
 MemberSection memberSection(const StructuralMember& m, const std::vector<StructuralMaterial>& materials, double chord,
                             const Airfoil& airfoil);
 
 // Сумма по элементам, действующим в сечении s (sStart ≤ s < sEnd; на конце половины — sStart < s ≤ sEnd).
+// EI, EIc — относительно общей нейтральной оси (по E·A) с членами Штейнера: EI = Σ(E_iI_i + E_iA_iΔz_i²).
+// xNA, zNA — нейтральная ось, м (по хорде от носка, по нормали от хорды). Центробежный член EIxz не учитывается
+// (изгиб из плоскости и в плоскости считаются раздельно).
 struct SectionTotals {
     double EI = 0, EIc = 0, GJ = 0, mass = 0, Icg = 0, xcCg = 0;
+    double xNA = 0, zNA = 0;
     std::vector<MemberSection> members;
 };
 

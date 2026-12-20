@@ -170,9 +170,10 @@ void stressAtStations(const LoadsHalf& h, const LiftingSurface& surf, const std:
             double sigma = 0, tau = 0;
             if (ms.bending && sec.EI > 0) {
                 const double k1 = L.bending / sec.EI, k2 = sec.EIc > 0 ? L.bendingInPlane / sec.EIc : 0;
-                sigma = ms.kind == StructuralMember::Kind::Tube ? ms.E * ms.zMax * std::hypot(k1, k2)
-                                                                : ms.E * (std::fabs(k1) * ms.zMax + std::fabs(k2) * ms.xMax);
-                if (ms.area > 0) tau += 2 * std::hypot(L.shear, L.shearChord) * (ms.EI / sec.EI) / ms.area;
+                sigma = memberSigma(ms, k1, k2, sec.xNA, sec.zNA);
+                // поперечная сила делится по доле изгибной жёсткости относительно общей оси (со Штейнером)
+                const double share = (ms.EI + ms.EA * std::pow(ms.zM - sec.zNA, 2)) / sec.EI;
+                tau += ms.shearPerForce * std::hypot(L.shear, L.shearChord) * share;
             }
             if (ms.torsion && sec.GJ > 0 && ms.tauPerTwistRate > 0) tau += ms.tauPerTwistRate * std::fabs(L.torsion) / sec.GJ;
             sigma *= sf;
@@ -390,10 +391,15 @@ private:
                 t += " — форм меньше " + std::to_string(nModes) + ": масса только в " + std::to_string(modes.size()) + " степенях свободы";
             pr.messages.push_back(makeMessage(Message::Level::Info, t));
         }
+        pr.messages.push_back(makeMessage(Message::Level::Warning,
+                                          "structure: устойчивость сжатых элементов не проверена (местная потеря устойчивости "
+                                          "тонкостенных труб и обшивки, смятие) — один допуск на растяжение и сжатие"));
         pr.messages.push_back(makeMessage(
             Message::Level::Info,
             "structure: допущения — корень заделан (фюзеляж и хвостовая балка жёсткие), элементы сечения работают "
-            "параллельно (каждый вокруг своей оси), сдвиг от перерезывающей силы 2V/A в запас, стыки и узлы (втулки, "
+            "совместно (общая нейтральная ось по E·A, без центробежного члена EIxz), сдвиг от поперечной силы: труба 2Q/A, "
+            "прямоугольная труба — поток в стенках, обшивка 2Q/A по обводу (поток по контуру не считается), ось — "
+            "развёрнутая ломаная, стыки и узлы (втулки, "
             "клей, штифты) не проверяются — их считать отдельно; при massFromMembers масса набора входит в частоты, "
             "но не в разгрузку статики (в запас); оперение — только в случаях V–n аппарата (свои расчётные случаи "
             "оперения: порыв на оперение, полное отклонение руля — не входят)"));

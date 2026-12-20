@@ -62,7 +62,38 @@ std::vector<Pt2> skinContour(const Airfoil& af, double xf, double xr) {
     for (std::size_t i = cl.size(); i-- > 0;) poly.push_back(cl[i]);  // низ xr → xf (стенка xr — отрезок между ними)
     return poly;                                   // замыкание (стенка xf) — последний отрезок к poly[0]
 }
+
+// Средняя линия профиля (доля хорды) в xc; без координат профиля — 0 (хорда).
+double camberAt(const Airfoil& af, double xc) {
+    const double x = std::min(std::max(xc, 0.001), 0.997);
+    try {
+        const std::vector<Pt2> p = skinContour(af, x, x + 0.002);
+        return 0.5 * (p.front().y + p.back().y);
+    } catch (const std::exception&) {
+        return 0;
+    }
+}
 }  // namespace
+
+double memberSigma(const MemberSection& ms, double k1, double k2, double xNA, double zNA) {
+    if (ms.zMax <= 0) return 0;
+    const double dx = ms.xM - xNA, dz = ms.zM - zNA;
+    double best = 0;
+    for (double sg : {1.0, -1.0}) {
+        const double kk2 = sg * k2;
+        double v;
+        if (ms.kind == StructuralMember::Kind::Tube) {
+            v = std::fabs(k1 * dz + kk2 * dx) + ms.zMax * std::hypot(k1, kk2);   // центр + радиус в направлении градиента
+        } else if (!ms.fibres.empty()) {
+            v = 0;
+            for (const Pt2& f : ms.fibres) v = std::max(v, std::fabs(k1 * (f.y - zNA) + kk2 * (f.x - xNA)));
+        } else {
+            v = std::fabs(k1 * dz + kk2 * dx) + std::fabs(k1) * ms.zMax + std::fabs(kk2) * ms.xMax;
+        }
+        best = std::max(best, v);
+    }
+    return ms.E * best;
+}
 
 MemberSection memberSection(const StructuralMember& m, const std::vector<StructuralMaterial>& materials, double chord,
                             const Airfoil& airfoil) {
@@ -95,6 +126,10 @@ MemberSection memberSection(const StructuralMember& m, const std::vector<Structu
         r.mass = rho * A;
         r.Icg = rho * 2 * I;
         r.zMax = r.xMax = D / 2;
+        r.xM = m.xc * chord;
+        r.zM = camberAt(airfoil, m.xc) * chord;
+        r.EA = r.E * A;
+        r.shearPerForce = 2 / A;
         r.tauPerTwistRate = r.G * D / 2;
         break;
     }
@@ -114,6 +149,17 @@ MemberSection memberSection(const StructuralMember& m, const std::vector<Structu
         r.Icg = rho * (I + Ic);
         r.zMax = h / 2;
         r.xMax = w / 2;
+        {
+            // поток сдвига тонкостенной коробки по средней линии: S половины относительно нейтральной оси
+            const double wm = w - t, hm = h - t;
+            const double Sh = wm * t * hm / 2 + 2 * t * (hm / 2) * (hm / 4), Im = wm * t * hm * hm / 2 + 2 * t * hm * hm * hm / 12;
+            r.shearPerForce = Sh / (Im * 2 * t);
+        }
+        r.xM = m.xc * chord;
+        r.zM = camberAt(airfoil, m.xc) * chord;
+        r.EA = r.E * r.area;
+        for (double sx : {-0.5, 0.5})
+            for (double sz : {-0.5, 0.5}) r.fibres.push_back({r.xM + sx * w, r.zM + sz * h});
         r.tauPerTwistRate = r.G * J / (2 * Am * t);
         break;
     }
@@ -155,6 +201,11 @@ MemberSection memberSection(const StructuralMember& m, const std::vector<Structu
         r.zMax = zm * c;
         r.xMax = xm * c;
         r.xc = xb;
+        r.xM = xb * c;
+        r.zM = zb * c;
+        r.EA = r.E * r.area;
+        r.shearPerForce = 2 / r.area;
+        for (const Pt2& p : poly) r.fibres.push_back({p.x * c, p.y * c});
         r.tauPerTwistRate = 2 * Aenc * r.G / Sper;
         break;
     }
@@ -166,9 +217,10 @@ MemberSection memberSection(const StructuralMember& m, const std::vector<Structu
         r.GJ = m.GJ;
         r.mass = m.massPerLength;
         r.Icg = m.inertiaPerLength;
+        r.xM = m.xc * chord;
         break;
     }
-    if (!m.bending) r.EI = r.EIc = 0;
+    if (!m.bending) r.EI = r.EIc = r.EA = 0;
     if (!m.torsion) r.GJ = 0;
     return r;
 }
@@ -198,16 +250,38 @@ SectionTotals sectionAt(const LiftingSurface& surf, const std::vector<Structural
         if (!in) continue;
         t.members.push_back(memberSection(m, materials, chord, af));
     }
+    // общая нейтральная ось по E·A (элементы, несущие изгиб); без EA (Explicit) — ось первого изгибного элемента
+    double ea = 0, eax = 0, eaz = 0;
+    for (const auto& ms : t.members) {
+        ea += ms.EA;
+        eax += ms.EA * ms.xM;
+        eaz += ms.EA * ms.zM;
+    }
+    if (ea > 0) {
+        t.xNA = eax / ea;
+        t.zNA = eaz / ea;
+    } else {
+        for (const auto& ms : t.members)
+            if (ms.EI > 0) {
+                t.xNA = ms.xM;
+                t.zNA = ms.zM;
+                break;
+            }
+    }
     double mx = 0;
     for (const auto& ms : t.members) {
-        t.EI += ms.EI;
-        t.EIc += ms.EIc;
+        t.EI += ms.EI + ms.EA * std::pow(ms.zM - t.zNA, 2);
+        t.EIc += ms.EIc + ms.EA * std::pow(ms.xM - t.xNA, 2);
         t.GJ += ms.GJ;
         t.mass += ms.mass;
         mx += ms.mass * ms.xc;
     }
     t.xcCg = t.mass > 0 ? mx / t.mass : 0;
-    for (const auto& ms : t.members) t.Icg += ms.Icg + ms.mass * std::pow((ms.xc - t.xcCg) * chord, 2);
+    double mz = 0;
+    for (const auto& ms : t.members) mz += ms.mass * ms.zM;
+    const double zCg = t.mass > 0 ? mz / t.mass : 0;
+    for (const auto& ms : t.members)
+        t.Icg += ms.Icg + ms.mass * (std::pow((ms.xc - t.xcCg) * chord, 2) + std::pow(ms.zM - zCg, 2));
     return t;
 }
 
@@ -459,6 +533,25 @@ BeamHalf buildBeam(const LoadsHalf& half, const LiftingSurface& surf, const std:
         std::snprintf(buf, sizeof buf, "%s: за концом изгибного элемента (s = %.3f м) %.1f мм консоли — жёсткая законцовка", half.key.c_str(),
                       b.node.back(), 1e3 * b.rigidTip);
         b.notes.push_back(buf);
+    }
+    {
+        // излом оси: модель «развёрнутая» — изгиб и кручение на изломе не перемешиваются (точно для прямой оси)
+        double worst = 0, sAt = 0;
+        for (std::size_t e = 1; e < b.el.size(); ++e) {
+            const double a = std::acos(std::min(1.0, std::max(-1.0, b.el[e - 1].eS.dot(b.el[e].eS)))) * 180 / kPi;
+            if (a > worst) {
+                worst = a;
+                sAt = b.el[e].s0;
+            }
+        }
+        if (worst > 5) {
+            char buf[300];
+            std::snprintf(buf, sizeof buf,
+                          "%s: излом упругой оси %.1f° на s = %.3f м — модель развёрнутая (изгиб и кручение на изломе не "
+                          "перемешиваются), результаты у излома приближённые",
+                          half.key.c_str(), worst, sAt);
+            b.notes.push_back(buf);
+        }
     }
     for (auto& E : b.el) {
         if (!(E.sec.EI > 0) || !(E.sec.GJ > 0)) {

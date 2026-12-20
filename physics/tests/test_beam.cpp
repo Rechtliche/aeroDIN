@@ -421,12 +421,149 @@ void testSections() {
     MemberSection rs = memberSection(rt, mats, c, af);
     T::rel("прямоугольная труба 20×10×1: J по Бредту", rs.GJ / 5e9, 4 * std::pow(19e-3 * 9e-3, 2) * 1e-3 / (2 * (28e-3)), 1e-12);
     T::rel("прямоугольная труба: I = (wh³ − wᵢhᵢ³)/12", rs.EI / 100e9, (0.02 * 1e-6 - 0.018 * 512e-9) / 12, 1e-12);
+    {
+        // поток сдвига коробки по средней линии 19×9, t 1: τ = Q·S/(I·2t), S = 19·1·4.5 + 2·1·4.5·2.25, I = 19·1·9²/2 + 2·1·9³/12 (мм)
+        const double S = 19 * 4.5 + 2 * 4.5 * 2.25, Im = 19 * 81 / 2.0 + 2 * 729 / 12.0;
+        T::rel("прямоугольная труба: τ от Q по потоку в стенках", rs.shearPerForce, S * 1e-9 / (Im * 1e-12 * 2e-3), 1e-12);
+    }
     // нет материала — понятная ошибка
     StructuralMember bad = t;
     bad.material = "steel";
     bool threw = false;
     try { memberSection(bad, mats, c, af); } catch (const std::exception&) { threw = true; }
     T::truth("нет материала — исключение с текстом", threw);
+}
+
+// Составное сечение: общая нейтральная ось по E·A и члены Штейнера, σ от общей оси (замечание проверяющего, PR 55).
+// Эталон считается здесь независимо: средняя линия NACA 4412 и обвод NACA 0012 — по формулам профиля.
+void testCompositeSection() {
+    VT_SECTION("Составное сечение: нейтральная ось, Штейнер, σ от общей оси");
+    std::vector<StructuralMaterial> mats(2);
+    mats[0].id = "cf";
+    mats[0].E = 100e9;
+    mats[0].G = 5e9;
+    mats[1].id = "lw";
+    mats[1].E = 0.8e9;
+    mats[1].G = 0.3e9;
+    const double c = 0.3;
+    auto surface = [&](const std::string& afName, std::vector<StructuralMember> members) {
+        LiftingSurface w;
+        w.id = "w";
+        WingSection a, b;
+        a.leadingEdge = {0, 0, 0};
+        b.leadingEdge = {0, 1, 0};
+        a.chord = b.chord = c;
+        a.airfoil.name = b.airfoil.name = afName;
+        w.sections = {a, b};
+        SurfaceStructure st;
+        st.members = std::move(members);
+        w.structure = st;
+        return w;
+    };
+    auto tube = [](double xc, double D, double t) {
+        StructuralMember m;
+        m.kind = StructuralMember::Kind::Tube;
+        m.material = "cf";
+        m.xc = xc;
+        m.outerDiameter = D;
+        m.wall = t;
+        m.sStart = 0;
+        m.sEnd = 1;
+        return m;
+    };
+    // 1) две трубы на NACA 4412: Ø25×1.5 в 0.25c и Ø16×1 в 0.6c; центры на средней линии y_c = m/p²(2px − x²) (x ≤ p),
+    //    m/(1−p)²(1 − 2p + 2px − x²) (x > p), m 0.04, p 0.4
+    {
+        const LiftingSurface w = surface("NACA 4412", {tube(0.25, 0.025, 0.0015), tube(0.6, 0.016, 0.001)});
+        const SectionTotals sec = sectionAt(w, mats, 0.5, c);
+        auto yc = [](double x) { return x <= 0.4 ? 0.04 / 0.16 * (0.8 * x - x * x) : 0.04 / 0.36 * (0.2 + 0.8 * x - x * x); };
+        const double xs[2] = {0.25 * c, 0.6 * c}, zs[2] = {yc(0.25) * c, yc(0.6) * c};
+        const double Ds[2] = {0.025, 0.016}, ds[2] = {0.022, 0.014};
+        double A[2], I[2], ea = 0, eax = 0, eaz = 0;
+        for (int i = 0; i < 2; ++i) {
+            A[i] = kPi / 4 * (Ds[i] * Ds[i] - ds[i] * ds[i]);
+            I[i] = kPi / 64 * (std::pow(Ds[i], 4) - std::pow(ds[i], 4));
+            ea += 100e9 * A[i];
+            eax += 100e9 * A[i] * xs[i];
+            eaz += 100e9 * A[i] * zs[i];
+        }
+        const double xn = eax / ea, zn = eaz / ea;
+        double EI = 0, EIc = 0, EIown = 0;
+        for (int i = 0; i < 2; ++i) {
+            EI += 100e9 * (I[i] + A[i] * std::pow(zs[i] - zn, 2));
+            EIc += 100e9 * (I[i] + A[i] * std::pow(xs[i] - xn, 2));
+            EIown += 100e9 * I[i];
+        }
+        T::rel("2 трубы: нейтральная ось по хорде x̄ = ΣEAx/ΣEA", sec.xNA, xn, 1e-9);
+        // модуль берёт середину между верхом и низом при том же x; у NACA толщина откладывается по нормали к средней
+        // линии, поэтому (y_в + y_н)/2 отличается от y_c на доли процента
+        T::rel("2 трубы: нейтральная ось по нормали z̄ (средняя линия NACA 4412)", sec.zNA, zn, 5e-3);
+        T::rel("2 трубы: EI с членом Штейнера", sec.EI, EI, 1e-3);
+        T::rel("2 трубы: EIc с членом Штейнера", sec.EIc, EIc, 1e-6);
+        std::printf("  EIc без Штейнера (как было) %.1f против %.1f Н·м² (%+.0f %%)\n", EIown, EIc, 100 * (EIown / EIc - 1));
+        T::truth("без Штейнера EIc занижен больше чем вдвое (старый код не прошёл бы)", EIown < 0.5 * EIc);
+        // σ: M 100 Н·м из плоскости, 30 Н·м в плоскости; в трубе — |k1Δz| + |k2Δx| + r·√(k1² + k2²)
+        const double k1 = 100 / sec.EI, k2 = 30 / sec.EIc;
+        for (int i = 0; i < 2; ++i) {
+            const double ref = 100e9 * (std::fabs(k1 * (zs[i] - zn)) + std::fabs(k2 * (xs[i] - xn)) + Ds[i] / 2 * std::hypot(k1, k2));
+            T::rel(i == 0 ? "2 трубы: σ передней трубы от общей оси" : "2 трубы: σ задней трубы от общей оси",
+                   memberSigma(sec.members[static_cast<std::size_t>(i)], k1, k2, sec.xNA, sec.zNA), ref, 5e-3);
+        }
+    }
+    // 2) труба Ø20×1 в 0.25c + обшивка LW-ASA 0.9 мм по всему контуру NACA 0012
+    {
+        StructuralMember sk;
+        sk.kind = StructuralMember::Kind::Skin;
+        sk.material = "lw";
+        sk.wall = 0.0009;
+        sk.xcFront = 0;
+        sk.xcRear = 1;
+        sk.sStart = 0;
+        sk.sEnd = 1;
+        const LiftingSurface w = surface("NACA 0012", {tube(0.25, 0.020, 0.001), sk});
+        const SectionTotals sec = sectionAt(w, mats, 0.5, c);
+        // обвод по формуле (замкнутая кромка), косинусный шаг: длина, центр, собственные I по нормали и по хорде
+        std::vector<Pt2> pts;
+        for (int i = 0; i <= 20000; ++i) {
+            const double x = 0.5 * (1 - std::cos(kPi * i / 20000.0));
+            pts.push_back({x * c, 5 * 0.12 * c * (0.2969 * std::sqrt(x) - 0.126 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1036 * x * x * x * x)});
+        }
+        double S = 0, Sx = 0, Iz = 0;
+        for (std::size_t i = 1; i < pts.size(); ++i) {
+            const double L = std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+            const double xm = 0.5 * (pts[i].x + pts[i - 1].x), zm = 0.5 * (pts[i].y + pts[i - 1].y);
+            S += 2 * L;          // верх и низ
+            Sx += 2 * L * xm;
+            Iz += 2 * L * zm * zm;
+        }
+        const double xb = Sx / S;
+        double Ix = 0;
+        for (std::size_t i = 1; i < pts.size(); ++i) {
+            const double L = std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+            Ix += 2 * L * std::pow(0.5 * (pts[i].x + pts[i - 1].x) - xb, 2);
+        }
+        const double t = 0.0009, As = t * S, Es = 0.8e9;
+        const double At = kPi / 4 * (0.02 * 0.02 - 0.018 * 0.018), It = kPi / 64 * (std::pow(0.02, 4) - std::pow(0.018, 4)), xt = 0.25 * c;
+        const double xn = (100e9 * At * xt + Es * As * xb) / (100e9 * At + Es * As);
+        const double EI = 100e9 * It + Es * t * Iz;   // симметричный профиль: z̄ = 0
+        const double EIc = 100e9 * (It + At * std::pow(xt - xn, 2)) + Es * (t * Ix + As * std::pow(xb - xn, 2));
+        T::near("труба + обшивка NACA 0012: z̄ = 0 (симметричный профиль)", sec.zNA, 0, 1e-9);
+        T::rel("труба + обшивка: x̄ по E·A", sec.xNA, xn, 3e-3);
+        T::rel("труба + обшивка: EI", sec.EI, EI, 3e-3);
+        T::rel("труба + обшивка: EIc с членами Штейнера", sec.EIc, EIc, 3e-3);
+        double own = 0;
+        for (const auto& ms : sec.members) own += ms.EIc;
+        std::printf("  EIc без Штейнера (как было) %.1f против %.1f Н·м² (%+.0f %%)\n", own, EIc, 100 * (own / EIc - 1));
+        T::truth("без Штейнера EIc занижен больше чем на 10 % (старый код не прошёл бы)", own < 0.9 * EIc);
+        // σ обшивки: max |k1·z + k2·(x − x̄)| по обводу; трубы — от общей оси
+        const double k1 = 100 / sec.EI, k2 = 30 / sec.EIc;
+        double vs = 0;
+        for (const Pt2& p : pts)
+            for (double zz : {p.y, -p.y}) vs = std::max({vs, std::fabs(k1 * zz + k2 * (p.x - xn)), std::fabs(k1 * zz - k2 * (p.x - xn))});
+        T::rel("труба + обшивка: σ обшивки в крайней точке контура", memberSigma(sec.members[1], k1, k2, sec.xNA, sec.zNA), Es * vs, 5e-3);
+        const double vt = std::fabs(k2 * (xt - xn)) + 0.01 * std::hypot(k1, k2);
+        T::rel("труба + обшивка: σ трубы от общей оси", memberSigma(sec.members[0], k1, k2, sec.xNA, sec.zNA), 100e9 * vt, 3e-3);
+    }
 }
 }  // namespace
 
@@ -435,5 +572,6 @@ int main() {
     testUniformCantilever();
     testGoland();
     testSections();
+    testCompositeSection();
     return T::finish("test_beam");
 }
