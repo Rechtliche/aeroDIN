@@ -3,8 +3,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 #include "vtol/physics/aero_eval.hpp"
+#include "vtol/physics/airfoil2d.hpp"
+#include "vtol/physics/wing_geometry.hpp"
 #include "vtol/physics/util.hpp"
 #include "vtol/physics/vlm.hpp"
 
@@ -87,6 +90,35 @@ Vec3 selfTangential(const Vec3* v, const Vec3& c, const Vec3& n) {
     return acc;
 }
 
+// Четырёхугольник в сетку: совпавшие узлы — треугольник (повтор последнего), вырожденный — пропуск,
+// нормаль — от точки ref наружу. Возвращает false, если панель не добавлена.
+bool addQuadTo(BodyPanelMesh& m, std::array<int, 4> q, const Vec3& ref) {
+    std::array<int, 4> u{};
+    int nu = 0;
+    for (int k : q) {
+        bool dup = false;
+        for (int t = 0; t < nu; ++t)
+            if ((m.points[std::size_t(k)] - m.points[std::size_t(u[std::size_t(t)])]).norm() < 1e-12) dup = true;
+        if (!dup) u[std::size_t(nu++)] = k;
+    }
+    if (nu < 3) return false;
+    if (nu == 3) u[3] = u[2];
+    q = u;
+    const Vec3 &A = m.points[std::size_t(q[0])], &B = m.points[std::size_t(q[1])], &C = m.points[std::size_t(q[2])],
+               &D = m.points[std::size_t(q[3])];
+    const Vec3 cr = (C - A).cross(D - B);
+    const double area = 0.5 * cr.norm();
+    const double scale = (C - A).dot(C - A) + (D - B).dot(D - B);
+    if (area <= 1e-9 * scale || area < 1e-14) return false;   // вырожденная (точка носка)
+    const Vec3 cen = q[2] == q[3] ? (A + B + C) / 3.0 : (A + B + C + D) * 0.25;
+    if (cr.dot(cen - ref) < 0) {   // нормаль наружу
+        if (q[2] == q[3]) q = {q[0], q[2], q[1], q[1]};
+        else std::reverse(q.begin(), q.end());
+    }
+    m.quads.push_back(q);
+    return true;
+}
+
 struct Panel {
     Vec3 v[4];
     Vec3 c, n;
@@ -165,36 +197,13 @@ std::vector<BodyPanelMesh> bodyPanelMeshes(const Aircraft& ac, const FlightCondi
             Vec3 mean;
             for (const auto& p : axisPts) mean += p;
             mean = mean / double(axisPts.size());
-            auto addQuad = [&](std::array<int, 4> q, const Vec3& ref) {
-                // совпавшие узлы (сечение-точка у носа) — треугольник с повтором последнего узла
-                std::array<int, 4> u{};
-                int nu = 0;
-                for (int k : q) {
-                    bool dup = false;
-                    for (int t = 0; t < nu; ++t)
-                        if ((m.points[std::size_t(k)] - m.points[std::size_t(u[std::size_t(t)])]).norm() < 1e-12) dup = true;
-                    if (!dup) u[std::size_t(nu++)] = k;
-                }
-                if (nu < 3) return;
-                if (nu == 3) u[3] = u[2];
-                q = u;
-                const Vec3 &A = m.points[std::size_t(q[0])], &B = m.points[std::size_t(q[1])], &C = m.points[std::size_t(q[2])],
-                           &D = m.points[std::size_t(q[3])];
-                const Vec3 cr = (C - A).cross(D - B);
-                const double area = 0.5 * cr.norm();
-                const double scale = (C - A).dot(C - A) + (D - B).dot(D - B);
-                if (area <= 1e-9 * scale || area < 1e-14) return;   // вырожденная (точка носка)
-                const Vec3 cen = q[2] == q[3] ? (A + B + C) / 3.0 : (A + B + C + D) * 0.25;
-                if (cr.dot(cen - ref) < 0) {   // нормаль наружу
-                    if (q[2] == q[3]) q = {q[0], q[2], q[1], q[1]};
-                    else std::reverse(q.begin(), q.end());
-                }
-                m.quads.push_back(q);
-            };
+            auto addQuad = [&](std::array<int, 4> q, const Vec3& ref) { addQuadTo(m, q, ref); };
+            // сечение-точка (нос, корма): все узлы кольца — один узел, чтобы треугольники веера были соседями (градиент μ)
+            auto id = [&](int i, int k) { return rmax[std::size_t(i)] <= 1e-12 ? i * na : i * na + k; };
             for (int i = 0; i < nx; ++i)
                 for (int k = 0; k < na; ++k) {
                     const int k1 = (k + 1) % na;
-                    addQuad({i * na + k, i * na + k1, (i + 1) * na + k1, (i + 1) * na + k}, (axisPts[std::size_t(i)] + axisPts[std::size_t(i + 1)]) * 0.5);
+                    addQuad({id(i, k), id(i, k1), id(i + 1, k1), id(i + 1, k)}, (axisPts[std::size_t(i)] + axisPts[std::size_t(i + 1)]) * 0.5);
                 }
             // крышки торцов
             for (int e = 0; e < 2; ++e) {
@@ -264,18 +273,419 @@ Panel3DResult solveSourcePanels(const std::vector<BodyPanelMesh>& meshes, const 
     return r;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Несущие поверхности: сетка по сечениям, след; метод Дирихле.
+
+namespace {
+
+struct WingStation {
+    Vec3 le;
+    double chord = 0, incDeg = 0;
+    std::vector<Pt2> xy;   // контур Selig (верх ЗК → носок → низ ЗК), ЗК замкнута
+};
+
+std::vector<Pt2> closedContour(const Airfoil& af, int n) {
+    std::vector<Pt2> p = airfoilCoordinates(af, n);
+    const Pt2 te{0.5 * (p.front().x + p.back().x), 0.5 * (p.front().y + p.back().y)};
+    p.front() = te;
+    p.back() = te;
+    return p;
+}
+
+// потенциал единичного источника: S(P) = −(1/4π) ∫ dA / |P − Q|
+void sourcePotential(const Vec3& v0, const Vec3& v1, const Vec3& v2, const Vec3& v3, const Vec3& P, int depth, double& acc) {
+    const Vec3 c = (v0 + v1 + v2 + v3) * 0.25;
+    const Vec3 d = P - c;
+    const double r2 = d.dot(d);
+    const double diag2 = std::max((v2 - v0).dot(v2 - v0), (v3 - v1).dot(v3 - v1));
+    if (r2 > 9 * diag2 || depth >= 7) {
+        const double A = 0.5 * (v2 - v0).cross(v3 - v1).norm();
+        if (r2 > 1e-30) acc -= A / (4 * kPi * std::sqrt(r2));
+        return;
+    }
+    const Vec3 m01 = (v0 + v1) * 0.5, m12 = (v1 + v2) * 0.5, m23 = (v2 + v3) * 0.5, m30 = (v3 + v0) * 0.5;
+    sourcePotential(v0, m01, c, m30, P, depth + 1, acc);
+    sourcePotential(m01, v1, m12, c, P, depth + 1, acc);
+    sourcePotential(c, m12, v2, m23, P, depth + 1, acc);
+    sourcePotential(m30, c, m23, v3, P, depth + 1, acc);
+}
+
+// собственный потенциал источника в центре плоской панели: −(1/4π) Σ h_k ln((r_a + r_b + d)/(r_a + r_b − d))
+double selfSourcePotential(const Vec3* v, const Vec3& c, const Vec3& n) {
+    double acc = 0;
+    for (int k = 0; k < 4; ++k) {
+        const Vec3& a = v[k];
+        const Vec3& b = v[(k + 1) % 4];
+        const double d = (b - a).norm();
+        if (d < 1e-14) continue;
+        const double ra = (a - c).norm(), rb = (b - c).norm();
+        const double den = ra + rb - d;
+        if (den <= 1e-300) continue;
+        const Vec3 m = (b - a).cross(n).normalized();
+        acc += (a - c).dot(m) * std::log((ra + rb + d) / den);
+    }
+    return -acc / (4 * kPi);
+}
+
+// потенциал единичного диполя: Ω/(4π), Ω — телесный угол панели, > 0 со стороны нормали (ван Устером–Страккее)
+double triSolid(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& P) {
+    const Vec3 R1 = a - P, R2 = b - P, R3 = c - P;
+    const double r1 = R1.norm(), r2 = R2.norm(), r3 = R3.norm();
+    const double num = R1.dot(R2.cross(R3));
+    const double den = r1 * r2 * r3 + R1.dot(R2) * r3 + R1.dot(R3) * r2 + R2.dot(R3) * r1;
+    if (std::abs(num) < 1e-300 && std::abs(den) < 1e-300) return 0;
+    return -2 * std::atan2(num, den);
+}
+double doubletPotential(const Vec3& v0, const Vec3& v1, const Vec3& v2, const Vec3& v3, const Vec3& P) {
+    return (triSolid(v0, v1, v2, P) + triSolid(v0, v2, v3, P)) / (4 * kPi);
+}
+
+// луч P + t·d (t > 0) и треугольник: t пересечения или −1 (Мёллер–Трумбор)
+double rayTri(const Vec3& P, const Vec3& d, const Vec3& a, const Vec3& b, const Vec3& c) {
+    const Vec3 e1 = b - a, e2 = c - a, h = d.cross(e2);
+    const double det = e1.dot(h);
+    if (std::abs(det) < 1e-300) return -1;
+    const Vec3 s = P - a;
+    const double u = s.dot(h) / det;
+    if (u < 0 || u > 1) return -1;
+    const Vec3 q = s.cross(e1);
+    const double v = d.dot(q) / det;
+    if (v < 0 || u + v > 1) return -1;
+    const double t = e2.dot(q) / det;
+    return t > 0 ? t : -1;
+}
+
+// точка внутри замкнутой сетки: Σ телесных углов панелей = −4π изнутри (нормали наружу), 0 снаружи
+bool insideMesh(const BodyPanelMesh& m, const Vec3& P) {
+    double s = 0;
+    for (const auto& q : m.quads)
+        s += doubletPotential(m.points[std::size_t(q[0])], m.points[std::size_t(q[1])], m.points[std::size_t(q[2])],
+                              m.points[std::size_t(q[3])], P);
+    return s < -0.5;
+}
+
+}  // namespace
+
+std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const FlightCondition& fc, const WingMeshOptions& o) {
+    std::vector<BodyPanelMesh> out;
+    const Aircraft ac = applySurfaceTilts(acIn, fc.controlsDeg);
+    const int nc = std::max(4, o.nChord);
+    for (const LiftingSurface& S : ac.surfaces) {
+        if (S.sections.size() < 2) continue;
+        double L = 0;
+        for (std::size_t k = 1; k < S.sections.size(); ++k) L += (S.sections[k].leadingEdge - S.sections[k - 1].leadingEdge).norm();
+        if (L <= 1e-9) continue;
+        // половины сшиваются через плоскость симметрии, если корень у неё (V-оперение: зазор 9 мм). Иначе толстые
+        // корневые сечения двух наклонных половин пересекаются, а пересечение тел для метода Дирихле некорректно.
+        const double yRoot = std::abs(S.sections.front().leadingEdge.y);
+        const bool joined = S.mirrorY && yRoot < std::max(1e-4 * L, 0.25 * S.sections.front().chord);
+        // зазор у корня закрывается: корень переносится на плоскость симметрии (у V-оперения на 9 мм). Перемычка через
+        // зазор с наклонными сечениями сама себя пересекает (толщина профиля больше зазора) — проверено, CL +70 %.
+        std::vector<WingSection> secsS = S.sections;
+        if (joined) secsS.front().leadingEdge.y = 0;
+        // половины: список сечений слева направо (по ходу +y у правой половины)
+        std::vector<std::pair<std::string, std::vector<WingSection>>> halves;
+        auto mirrored = [](std::vector<WingSection> v) {
+            for (auto& s : v) s.leadingEdge.y = -s.leadingEdge.y;
+            std::reverse(v.begin(), v.end());
+            return v;
+        };
+        if (joined) {
+            std::vector<WingSection> v = mirrored(secsS);
+            v.insert(v.end(), secsS.begin() + 1, secsS.end());
+            halves.push_back({S.id, v});
+        } else {
+            halves.push_back({S.id + (S.mirrorY ? "_r" : ""), S.sections});
+            if (S.mirrorY) halves.push_back({S.id + "_l", mirrored(S.sections)});
+        }
+        for (const auto& [mid, secs] : halves) {
+            // станции: на каждый отрезок — доля nSpan по длине (полуразмах = L)
+            std::vector<WingStation> st;
+            std::vector<std::vector<Pt2>> cont;
+            for (const auto& s : secs) cont.push_back(closedContour(s.airfoil, 2 * nc));
+            for (std::size_t k = 0; k + 1 < secs.size(); ++k) {
+                const double seg = (secs[k + 1].leadingEdge - secs[k].leadingEdge).norm();
+                const int n = std::max(1, static_cast<int>(std::lround(o.nSpan * seg / L)));
+                for (int i = (k == 0 ? 0 : 1); i <= n; ++i) {
+                    const double t = static_cast<double>(i) / n;
+                    WingStation w;
+                    w.le = secs[k].leadingEdge + (secs[k + 1].leadingEdge - secs[k].leadingEdge) * t;
+                    w.chord = secs[k].chord + (secs[k + 1].chord - secs[k].chord) * t;
+                    w.incDeg = secs[k].incidenceDeg + (secs[k + 1].incidenceDeg - secs[k].incidenceDeg) * t;
+                    for (std::size_t q = 0; q < cont[k].size(); ++q)
+                        w.xy.push_back({cont[k][q].x + (cont[k + 1][q].x - cont[k][q].x) * t, cont[k][q].y + (cont[k + 1][q].y - cont[k][q].y) * t});
+                    st.push_back(w);
+                }
+            }
+            const int ns = static_cast<int>(st.size());
+            const int np = static_cast<int>(st.front().xy.size());
+            BodyPanelMesh m;
+            m.id = mid;
+            std::vector<Vec3> le(static_cast<std::size_t>(ns)), te(static_cast<std::size_t>(ns));
+            for (int j = 0; j < ns; ++j) {
+                // направление размаха в плоскости yz (среднее соседних отрезков)
+                Vec3 es;
+                if (j > 0) es += (st[std::size_t(j)].le - st[std::size_t(j - 1)].le);
+                if (j + 1 < ns) es += (st[std::size_t(j + 1)].le - st[std::size_t(j)].le);
+                es.x = 0;
+                es = es.normalized();
+                if (es.norm() < 0.5) es = {0, 1, 0};
+                const Vec3 up = Vec3{1, 0, 0}.cross(es);
+                const double inc = deg2rad(st[std::size_t(j)].incDeg);
+                const Vec3 cx = rotate({1, 0, 0}, es, inc), cz = rotate(up, es, inc);
+                const auto& w = st[std::size_t(j)];
+                for (const auto& p : w.xy) m.points.push_back(w.le + cx * (p.x * w.chord) + cz * (p.y * w.chord));
+                le[std::size_t(j)] = w.le;
+                te[std::size_t(j)] = w.le + cx * w.chord;
+            }
+            auto chordRef = [&](int j, const Vec3& c) {
+                const Vec3 a = (le[std::size_t(j)] + le[std::size_t(j + 1)]) * 0.5, b = (te[std::size_t(j)] + te[std::size_t(j + 1)]) * 0.5;
+                const double t = clampd((c - a).dot(b - a) / std::max((b - a).dot(b - a), 1e-30), 0.0, 1.0);
+                return a + (b - a) * t;
+            };
+            for (int j = 0; j + 1 < ns; ++j) {
+                int upper = -1, lower = -1;
+                for (int k = 0; k + 1 < np; ++k) {
+                    const std::array<int, 4> q{j * np + k, j * np + k + 1, (j + 1) * np + k + 1, (j + 1) * np + k};
+                    const Vec3 c = (m.points[std::size_t(q[0])] + m.points[std::size_t(q[1])] + m.points[std::size_t(q[2])] + m.points[std::size_t(q[3])]) * 0.25;
+                    if (addQuadTo(m, q, chordRef(j, c))) {
+                        m.spanStrip.push_back(j);
+                        if (k == 0) upper = static_cast<int>(m.quads.size()) - 1;
+                        if (k == np - 2) lower = static_cast<int>(m.quads.size()) - 1;
+                    }
+                }
+                if (upper >= 0 && lower >= 0) m.wake.push_back({upper, lower, j * np, (j + 1) * np});
+            }
+            // крышки законцовок (и корня, если половины не сшиты)
+            for (int e = 0; e < 2; ++e) {
+                const int j = e == 0 ? 0 : ns - 1, jin = e == 0 ? 1 : ns - 2;
+                if (st[std::size_t(j)].chord <= 1e-9) continue;
+                const Vec3 ref = (le[std::size_t(jin)] + te[std::size_t(jin)]) * 0.5;
+                for (int k = 0; k < (np - 1) / 2; ++k)
+                    if (addQuadTo(m, {j * np + k, j * np + k + 1, j * np + np - 2 - k, j * np + np - 1 - k}, ref)) m.spanStrip.push_back(-1);
+            }
+            out.push_back(std::move(m));
+        }
+    }
+    return out;
+}
+
+std::vector<BodyPanelMesh> trimIntersections(const std::vector<BodyPanelMesh>& in, std::size_t* removed) {
+    std::vector<BodyPanelMesh> out = in;
+    std::size_t nrem = 0;
+    for (std::size_t b = 0; b < in.size(); ++b) {
+        std::vector<char> drop(in[b].quads.size(), 0);
+        for (std::size_t q = 0; q < in[b].quads.size(); ++q) {
+            Vec3 c, n;
+            double A;
+            quadGeometry(in[b], q, c, n, A);
+            for (std::size_t o = 0; o < in.size() && !drop[q]; ++o)
+                if (o != b && insideMesh(in[o], c)) drop[q] = 1;
+        }
+        std::vector<int> remap(in[b].quads.size(), -1);
+        BodyPanelMesh& m = out[b];
+        m.quads.clear();
+        m.spanStrip.clear();
+        for (std::size_t q = 0; q < in[b].quads.size(); ++q) {
+            if (drop[q]) { ++nrem; continue; }
+            remap[q] = static_cast<int>(m.quads.size());
+            m.quads.push_back(in[b].quads[q]);
+            if (q < in[b].spanStrip.size()) m.spanStrip.push_back(in[b].spanStrip[q]);
+        }
+        m.wake.clear();
+        for (const auto& w : in[b].wake) {
+            const int u = remap[std::size_t(w.upper)], l = remap[std::size_t(w.lower)];
+            if (u >= 0 && l >= 0) m.wake.push_back({u, l, w.a, w.b});
+        }
+    }
+    if (removed) *removed = nrem;
+    return out;
+}
+
+Panel3DResult solveDirichletPanels(const std::vector<BodyPanelMesh>& meshes, const Vec3& vInfIn, double wakeLength, const Vec3& wakeDirIn) {
+    Panel3DResult r;
+    std::vector<Panel> P;
+    std::vector<std::size_t> off;
+    for (std::size_t b = 0; b < meshes.size(); ++b) {
+        off.push_back(P.size());
+        for (std::size_t q = 0; q < meshes[b].quads.size(); ++q) {
+            Panel p;
+            for (int k = 0; k < 4; ++k) p.v[k] = meshes[b].points[std::size_t(meshes[b].quads[q][std::size_t(k)])];
+            quadGeometry(meshes[b], q, p.c, p.n, p.area);
+            p.body = static_cast<int>(b);
+            P.push_back(p);
+        }
+    }
+    const std::size_t n = P.size();
+    if (n == 0) return r;
+    const Vec3 vInf = vInfIn.normalized();
+    const Vec3 wd = wakeDirIn.norm() > 0 ? wakeDirIn.normalized() : vInf;
+    // размер модели — для длины следа
+    Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+    for (const auto& p : P) {
+        lo = {std::min(lo.x, p.c.x), std::min(lo.y, p.c.y), std::min(lo.z, p.c.z)};
+        hi = {std::max(hi.x, p.c.x), std::max(hi.y, p.c.y), std::max(hi.z, p.c.z)};
+    }
+    const double Lw = wakeLength > 0 ? wakeLength : 50 * std::max((hi - lo).norm(), 1e-6);
+    struct WakeP { Vec3 v[4]; std::size_t up, lowr; };
+    std::vector<WakeP> W;
+    for (std::size_t b = 0; b < meshes.size(); ++b)
+        for (const auto& w : meshes[b].wake) {
+            WakeP wp;
+            const Vec3 a = meshes[b].points[std::size_t(w.a)], c = meshes[b].points[std::size_t(w.b)];
+            // след, попадающий в другую часть (V-оперение, хвост фюзеляжа), обрывается в её середине: диполь,
+            // пересекающий замкнутую часть, ломает условие φ = 0 внутри неё (CL tilt-tri был −47)
+            // лучи от обоих концов полосы и от середины: полоса задевает часть и краем (у корня V-оперения)
+            double len = Lw;
+            for (const double f : {0.02, 0.5, 0.98}) {
+                const Vec3 o0 = a + (c - a) * f;
+                for (std::size_t o = 0; o < meshes.size(); ++o) {
+                    if (o == b) continue;
+                    std::vector<double> ts;
+                    for (const auto& q : meshes[o].quads) {
+                        const Vec3 &A = meshes[o].points[std::size_t(q[0])], &B = meshes[o].points[std::size_t(q[1])],
+                                   &C = meshes[o].points[std::size_t(q[2])], &D = meshes[o].points[std::size_t(q[3])];
+                        for (double t : {rayTri(o0, wd, A, B, C), q[2] == q[3] ? -1.0 : rayTri(o0, wd, A, C, D)})
+                            if (t > 0) ts.push_back(t);
+                    }
+                    if (ts.empty()) continue;
+                    std::sort(ts.begin(), ts.end());
+                    const double tin = ts.front(), tout = ts.size() > 1 ? ts[1] : ts.front();
+                    len = std::min(len, 0.5 * (tin + tout));
+                }
+            }
+            if (len < Lw) ++r.wakeTrimmed;
+            // след вплотную к другой части (ближе 25 % ширины полосы на первых трёх размерах модели): в невязком
+            // методе с жёстким следом это даёт большую ошибку (tilt-tri: след крыла в 1 мм под корнем V-оперения)
+            {
+                const double near = 0.25 * (c - a).norm();
+                const double lc = std::min(len, 3 * (hi - lo).norm());
+                const Vec3 e1 = (c - a), e2 = wd * lc, nw = e1.cross(e2).normalized();
+                bool close = false;
+                for (std::size_t o = 0; o < meshes.size() && !close; ++o) {
+                    if (o == b) continue;
+                    for (const auto& p : meshes[o].points) {
+                        const Vec3 dpt = p - a;
+                        const double h = std::abs(dpt.dot(nw));
+                        if (h > near) continue;
+                        const double u = dpt.dot(e1) / e1.dot(e1), v = dpt.dot(e2) / e2.dot(e2);
+                        if (u >= -0.25 && u <= 1.25 && v >= 0 && v <= 1) { close = true; break; }
+                    }
+                }
+                if (close) ++r.wakeNear;
+            }
+            wp.v[0] = a; wp.v[1] = c; wp.v[2] = c + wd * len; wp.v[3] = a + wd * len;
+            wp.up = off[b] + std::size_t(w.upper);
+            wp.lowr = off[b] + std::size_t(w.lower);
+            // нормаль следа — как у панели верха у ЗК
+            if ((wp.v[2] - wp.v[0]).cross(wp.v[3] - wp.v[1]).dot(P[wp.up].n) < 0) { std::swap(wp.v[0], wp.v[1]); std::swap(wp.v[2], wp.v[3]); }
+            W.push_back(wp);
+        }
+    std::vector<double> sigma(n);
+    for (std::size_t j = 0; j < n; ++j) sigma[j] = -P[j].n.dot(vInf);
+    Matrix A(n, n);
+    std::vector<double> rhs(n, 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3& X = P[i].c;
+        double s = 0;
+        for (std::size_t j = 0; j < n; ++j) {
+            if (i == j) {
+                A(i, j) = -0.5;
+                s += sigma[j] * selfSourcePotential(P[j].v, P[j].c, P[j].n);
+                continue;
+            }
+            A(i, j) = doubletPotential(P[j].v[0], P[j].v[1], P[j].v[2], P[j].v[3], X);
+            double sp = 0;
+            sourcePotential(P[j].v[0], P[j].v[1], P[j].v[2], P[j].v[3], X, 0, sp);
+            s += sigma[j] * sp;
+        }
+        for (const auto& w : W) {
+            const double d = doubletPotential(w.v[0], w.v[1], w.v[2], w.v[3], X);
+            A(i, w.up) += d;
+            A(i, w.lowr) -= d;
+        }
+        rhs[i] = -s;
+    }
+    LU lu(std::move(A));
+    r.mu = lu.solve(rhs);
+    r.sigma = sigma;
+    for (const auto& w : W) r.wakeMu.push_back(r.mu[w.up] - r.mu[w.lowr]);
+    // градиент μ: МНК по соседям через общее ребро (верх и низ у ЗК не соседи: у них разные узлы)
+    r.velocity.resize(n);
+    r.cp.resize(n);
+    r.body.resize(n);
+    r.force.assign(meshes.size(), Vec3{});
+    double sumS = 0, sumAbs = 0, sumA = 0;
+    Vec3 F;
+    for (std::size_t b = 0; b < meshes.size(); ++b) {
+        const auto& m = meshes[b];
+        std::map<std::pair<int, int>, std::vector<std::size_t>> edges;
+        for (std::size_t q = 0; q < m.quads.size(); ++q)
+            for (int k = 0; k < 4; ++k) {
+                const int a = m.quads[q][std::size_t(k)], c = m.quads[q][std::size_t((k + 1) % 4)];
+                if (a == c) continue;
+                edges[{std::min(a, c), std::max(a, c)}].push_back(q);
+            }
+        std::vector<std::vector<std::size_t>> nb(m.quads.size());
+        for (const auto& [e, qs] : edges)
+            for (std::size_t x : qs)
+                for (std::size_t y : qs)
+                    if (x != y) nb[x].push_back(y);
+        for (std::size_t q = 0; q < m.quads.size(); ++q) {
+            const std::size_t i = off[b] + q;
+            const Vec3 nn = P[i].n;
+            Vec3 t1 = (P[i].v[1] - P[i].v[0]);
+            t1 = (t1 - nn * t1.dot(nn)).normalized();
+            const Vec3 t2 = nn.cross(t1);
+            double a11 = 0, a12 = 0, a22 = 0, b1 = 0, b2 = 0;
+            for (std::size_t j : nb[q]) {
+                const Vec3 d = P[off[b] + j].c - P[i].c;
+                const double dx = d.dot(t1), dy = d.dot(t2), w = 1 / std::max(dx * dx + dy * dy, 1e-30);
+                const double dm = r.mu[off[b] + j] - r.mu[i];
+                a11 += w * dx * dx; a12 += w * dx * dy; a22 += w * dy * dy;
+                b1 += w * dx * dm; b2 += w * dy * dm;
+            }
+            const double det = a11 * a22 - a12 * a12;
+            Vec3 g;
+            if (std::abs(det) > 1e-12 * std::max(a11 * a22, 1e-300)) g = t1 * ((a22 * b1 - a12 * b2) / det) + t2 * ((a11 * b2 - a12 * b1) / det);
+            Vec3 V = vInf - nn * vInf.dot(nn) + g;
+            r.velocity[i] = V;
+            r.cp[i] = 1 - V.dot(V);
+            r.body[i] = static_cast<int>(b);
+            // плоские торцы законцовок в силу не входят: в невязком течении на их острых кромках ложный подсос
+            // (у крыла с V 44° он давал +16 % CL против циркуляции следа); Cp на них показывается
+            const bool cap = q < m.spanStrip.size() && m.spanStrip[q] < 0;
+            const Vec3 f = cap ? Vec3{} : nn * (-r.cp[i] * P[i].area);
+            r.force[b] += f;
+            F += f;
+            sumS += sigma[i] * P[i].area;
+            sumAbs += std::abs(sigma[i]) * P[i].area;
+            sumA += P[i].area;
+        }
+    }
+    r.sourceSum = sumAbs > 0 ? sumS / sumAbs : 0;
+    r.forceCoef = sumA > 0 ? F / sumA : Vec3{};
+    return r;
+}
+
 namespace {
 
 class Panel3DSolver final : public ISolver {
 public:
     const SolverInfo& info() const override {
         static const SolverInfo i = makeInfo(
-            "panel3d", "Тела 3D (панели-источники)",
-            "Хесс–Смит: постоянные источники на панелях поверхности тел, невязкое несжимаемое течение без подъёмной силы",
-            CapBody | CapFieldOutput, "0.1.0",
+            "panel3d", "Панели 3D (крылья и тела)",
+            "Метод Дирихле (Морино): источники и диполи на поверхности крыльев с толщиной и тел, плоский след из диполей "
+            "по потоку, условие Кутты; невязкое несжимаемое течение",
+            CapSurface3D | CapBody | CapFieldOutput, "0.2.0",
             std::vector<SolverInfo::Option>{
-                makeOption("nAround", "Панелей по окружности", "20", "панелей по контуру сечения тела"),
-                makeOption("nAxial", "Панелей по длине", "36", "у самого длинного тела; у других — пропорционально длине")});
+                makeOption("nAround", "Панелей по окружности тела", "20", "панелей по контуру сечения тела"),
+                makeOption("nAxial", "Панелей по длине тела", "36", "у самого длинного тела; у других — пропорционально длине"),
+                makeOption("nChord", "Панелей по хорде", "16", "на каждую сторону профиля"),
+                makeOption("nSpan", "Панелей по размаху", "12", "на половину поверхности"),
+                makeOption("wings", "Крылья", "1", "0 — только тела"),
+                makeOption("bodies", "Тела", "1", "0 — только крылья"),
+                makeOption("ref", "Точка моментов", "ref", "ref — refPoint проекта, cg — центр масс")});
         return i;
     }
     PointResult solvePoint(const Aircraft& ac, const FlightCondition& fc, const std::map<std::string, std::string>& o,
@@ -283,25 +693,40 @@ public:
         PointResult pr;
         pr.condition = fc;
         try {
-            BodyMeshOptions mo;
-            mo.nAround = static_cast<int>(optNum(o, "nAround", 20));
-            mo.nAxial = static_cast<int>(optNum(o, "nAxial", 36));
-            const auto meshes = bodyPanelMeshes(ac, fc, mo);
+            std::vector<BodyPanelMesh> meshes;
+            if (optNum(o, "wings", 1) != 0) {
+                WingMeshOptions wo;
+                wo.nChord = static_cast<int>(optNum(o, "nChord", 16));
+                wo.nSpan = static_cast<int>(optNum(o, "nSpan", 12));
+                meshes = surfacePanelMeshes(ac, fc, wo);
+            }
+            if (optNum(o, "bodies", 1) != 0) {
+                BodyMeshOptions mo;
+                mo.nAround = static_cast<int>(optNum(o, "nAround", 20));
+                mo.nAxial = static_cast<int>(optNum(o, "nAxial", 36));
+                auto b = bodyPanelMeshes(ac, fc, mo);
+                meshes.insert(meshes.end(), b.begin(), b.end());
+            }
+            std::size_t removed = 0;
+            if (meshes.size() > 1) meshes = trimIntersections(meshes, &removed);
             std::size_t n = 0;
             for (const auto& m : meshes) n += m.quads.size();
             if (n == 0) {
                 pr.status = Status::InvalidInput;
-                pr.messages.push_back(makeMessage(Message::Level::Error, "panel3d: в проекте нет тел с сечениями"));
+                pr.messages.push_back(makeMessage(Message::Level::Error, "panel3d: в проекте нет поверхностей и тел с сечениями"));
                 return pr;
             }
             if (n > 6000) {
                 pr.status = Status::InvalidInput;
-                pr.messages.push_back(makeMessage(Message::Level::Error, "panel3d: больше 6000 панелей — уменьшите nAround или nAxial"));
+                pr.messages.push_back(makeMessage(Message::Level::Error, "panel3d: больше 6000 панелей — уменьшите nChord, nSpan, nAround или nAxial"));
                 return pr;
             }
-            const Panel3DResult r = solveSourcePanels(meshes, freestreamDir(deg2rad(fc.alphaDeg), deg2rad(fc.betaDeg)));
+            const Vec3 d = freestreamDir(deg2rad(fc.alphaDeg), deg2rad(fc.betaDeg));
+            const Panel3DResult r = solveDirichletPanels(meshes, d);
+            const Vec3 ref = momentRef(ac, fc, optStr(o, "ref", "ref"));
             std::size_t off = 0;
             double cpMin = 1e300;
+            Vec3 F, M;
             for (const auto& m : meshes) {
                 FieldMesh f;
                 f.name = "panel3d:" + m.id;
@@ -318,6 +743,10 @@ public:
                     Vec3 c, nrm;
                     double area;
                     quadGeometry(m, q, c, nrm, area);
+                    const bool cap = q < m.spanStrip.size() && m.spanStrip[q] < 0;   // торец законцовки (см. solveDirichletPanels)
+                    const Vec3 fq = cap ? Vec3{} : nrm * (-cp * area);
+                    F += fq;
+                    M += (c - ref).cross(fq);
                     for (int v : cell) { pc[std::size_t(v)] += cp * area; pw[std::size_t(v)] += area; }
                 }
                 for (std::size_t v = 0; v < pc.size(); ++v) pc[v] = pw[v] > 0 ? pc[v] / pw[v] : 0.0;
@@ -326,12 +755,64 @@ public:
                 off += m.quads.size();
                 pr.fields.push_back(std::move(f));
             }
+            // след: линии по ЗК (для 3D-полей), scalar — циркуляция полосы
+            {
+                std::size_t w = 0;
+                for (const auto& m : meshes)
+                    for (const auto& s : m.wake) {
+                        Polyline l;
+                        l.name = "wake_" + m.id;
+                        const Vec3 a = m.points[std::size_t(s.a)];
+                        l.points = {a, a + d * (2 * std::max(ac.refChord, 0.1))};
+                        l.scalar = {r.wakeMu[w], r.wakeMu[w]};
+                        ++w;
+                        pr.lines.push_back(std::move(l));
+                    }
+            }
+            const double S = ac.refArea > 0 ? ac.refArea : 1.0, c = ac.refChord > 0 ? ac.refChord : 1.0,
+                         b = ac.refSpan > 0 ? ac.refSpan : 1.0;
+            Vec3 lift = d.cross({0, 1, 0}).normalized();
+            const Vec3 side = lift.cross(d);
+            pr.coeffs.CL = F.dot(lift) / S;
+            pr.coeffs.CD = F.dot(d) / S;
+            pr.coeffs.CY = F.dot(side) / S;
+            // моменты в осях AVL: Cl > 0 — правое крыло вниз (−x), Cm — носок вверх (+y), Cn — нос вправо (−z)
+            pr.coeffs.Cl = -M.x / (S * b);
+            pr.coeffs.Cm = M.y / (S * c);
+            pr.coeffs.Cn = -M.z / (S * b);
+            for (auto bit : {Coefficients::kCL, Coefficients::kCD, Coefficients::kCY, Coefficients::kCl, Coefficients::kCm, Coefficients::kCn})
+                pr.coeffs.set(bit);
+            const double q = 0.5 * fc.atm.rho * fc.airspeed * fc.airspeed;
+            pr.total.force = F * q;
+            pr.total.moment = M * q;
+            pr.total.ref = ref;
             pr.scalars["panel3d_panels"] = static_cast<double>(n);
             pr.scalars["panel3d_cp_min"] = cpMin;
             pr.scalars["panel3d_source_sum"] = r.sourceSum;
-            pr.scalars["panel3d_force_coef"] = r.forceCoef.norm();
+            pr.scalars["panel3d_removed_inside"] = static_cast<double>(removed);
+            pr.scalars["panel3d_wake_trimmed"] = r.wakeTrimmed;
+            pr.scalars["panel3d_wake_near"] = r.wakeNear;
+            // Несущие поверхности вместе с пересекающимися частями или со следом вплотную к другой части: жёсткий след
+            // и несшитые части дают неверный результат (tilt-tri: CL от −17 до 0.3 против VLM 0.85). Чисел не выдаём.
+            bool lifting = false;
+            for (const auto& m : meshes) lifting = lifting || !m.wake.empty();
+            if (lifting && (r.wakeNear > 0 || removed > 0)) {
+                pr.status = Status::NotConverged;
+                pr.coeffs = Coefficients{};
+                pr.total = Wrench{};
+                std::string why;
+                if (r.wakeNear > 0) why += "след " + std::to_string(r.wakeNear) + " полос проходит вплотную к другой части или сквозь неё";
+                if (removed > 0) why += std::string(why.empty() ? "" : "; ") + "части пересекаются (" + std::to_string(removed) + " панелей внутри других частей)";
+                pr.messages.push_back(makeMessage(
+                    Message::Level::Error,
+                    "panel3d: " + why + ". Крылья в этом решателе пока считаются только без пересечений и без следа, "
+                    "задевающего другие части: силы и Cp здесь неверны. Для сил используйте vlm или coupled; давление на телах — "
+                    "panel3d с wings=0"));
+            }
             pr.messages.push_back(makeMessage(Message::Level::Info,
-                                              "panel3d: невязкое течение около тел без крыльев и винтов; силы не считаются (без подъёмной силы и трения)"));
+                                              "panel3d: невязкое течение, без трения и винтов; CD — только сопротивление давления (грубо); "
+                                              "рули не отклоняются; части не сшиты по линии пересечения: панели внутри другой части убраны, "
+                                              "след, попавший в другую часть, обрывается в ней"));
         } catch (const std::exception& e) {
             pr.status = Status::Error;
             pr.messages.push_back(makeMessage(Message::Level::Error, std::string("panel3d: ") + e.what()));

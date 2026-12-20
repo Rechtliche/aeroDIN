@@ -19,10 +19,19 @@ namespace vtol::physics {
 
 // Сетка поверхности одного тела: узлы и четырёхугольники (треугольник — повтор последнего узла),
 // обход против часовой при взгляде снаружи (нормаль наружу).
+// Полоса следа у задней кромки: панели верха и низа у ЗК (номера четырёхугольников этой сетки) и узлы ЗК a → b.
+// След — плоская панель-диполь от ЗК по потоку, μ_w = μ_верх − μ_низ (условие Кутты).
+struct WakeStrip {
+    int upper = -1, lower = -1;
+    int a = -1, b = -1;
+};
+
 struct BodyPanelMesh {
     std::string id;
     std::vector<Vec3> points;
     std::vector<std::array<int, 4>> quads;
+    std::vector<WakeStrip> wake;   // пусто у тел; у несущих поверхностей — по полосе размаха
+    std::vector<int> spanStrip;    // несущие поверхности: номер полосы размаха для каждой панели (−1 — торец)
 };
 
 struct BodyMeshOptions {
@@ -33,6 +42,15 @@ struct BodyMeshOptions {
 // Сетки всех тел проекта в осях геометрии (м) с учётом поворота гондол и зеркала mirrorY.
 std::vector<BodyPanelMesh> bodyPanelMeshes(const Aircraft& ac, const FlightCondition& fc, const BodyMeshOptions& o = {});
 
+struct WingMeshOptions {
+    int nChord = 16;    // панелей по хорде на каждой стороне профиля
+    int nSpan = 12;     // панелей по размаху на половину поверхности
+};
+
+// Сетки несущих поверхностей (толстые профили сечений, крышки законцовок, полосы следа). Поверхность
+// с mirrorY и корнем на плоскости симметрии — одна сетка на обе половины (без крышки у корня).
+std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& ac, const FlightCondition& fc, const WingMeshOptions& o = {});
+
 struct Panel3DResult {
     std::vector<double> sigma;    // интенсивность источников, доли V∞
     std::vector<Vec3> velocity;   // скорость в центре панели, доли V∞
@@ -40,7 +58,22 @@ struct Panel3DResult {
     std::vector<int> body;        // номер сетки для панели
     double sourceSum = 0;         // Σσ·A / Σ|σ|·A (у замкнутого тела → 0)
     Vec3 forceCoef;               // −Σ Cp·n·A / Σ A (у замкнутого тела → 0, парадокс Даламбера)
+    std::vector<double> mu;       // интенсивность диполей (Дирихле), доли V∞·м
+    std::vector<double> wakeMu;   // по полосам следа всех сеток подряд: циркуляция Γ = μ_w, доли V∞·м
+    std::vector<Vec3> force;      // по сеткам: −Σ Cp·n·A, м² (умножить на q — сила, Н); без торцов законцовок
+    int wakeTrimmed = 0;          // полос следа, оборванных внутри другой части
+    int wakeNear = 0;             // полос следа вплотную к другой части (результат ненадёжен)
 };
+
+// Метод Дирихле (Морино): источники σ = −n·V∞ и диполи μ на всех панелях, диполи следа, φ = 0 внутри тел.
+// Скорость на поверхности: V∞ (касательная) + ∇μ (МНК по соседним панелям; через ЗК не связаны).
+// Пересечения частей: панели, центр которых внутри другой замкнутой сетки (корень крыла в фюзеляже,
+// мотор в гондоле), убираются вместе с их полосами следа; внутренности частей при этом сливаются (φ = 0).
+std::vector<BodyPanelMesh> trimIntersections(const std::vector<BodyPanelMesh>& meshes, std::size_t* removed = nullptr);
+
+// wakeDir — направление следа (нулевой вектор — по потоку vInf).
+Panel3DResult solveDirichletPanels(const std::vector<BodyPanelMesh>& meshes, const Vec3& vInf, double wakeLength = 0,
+                                   const Vec3& wakeDir = {});
 
 // Решение для набегающего потока vInf (единичный или любой; результат в долях |vInf|).
 Panel3DResult solveSourcePanels(const std::vector<BodyPanelMesh>& meshes, const Vec3& vInf);
