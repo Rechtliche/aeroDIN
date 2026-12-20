@@ -60,6 +60,16 @@ jobs:
           $p = Start-Process -FilePath "aeroDIN-windows/vtol_gui.exe" -ArgumentList "aeroDIN-windows/examples/vtol_tilt_tri_rev7.4.vtol.json","--screenshots","gui-shots" -PassThru
           if (-not $p.WaitForExit(600000)) { $p.Kill(); throw "vtol_gui не завершился за 10 мин" }
           Get-ChildItem gui-shots | Select-Object Name, Length
+          # пустое окно = почти один цвет: считаем число разных цветов и долю пикселей не цвета фона
+          Add-Type -AssemblyName System.Drawing
+          foreach ($f in Get-ChildItem gui-shots -Filter *.png) {
+            $bmp = [System.Drawing.Bitmap]::FromFile($f.FullName)
+            $bg = $bmp.GetPixel(2, 2).ToArgb(); $colors = @{}; $other = 0; $n = 0
+            for ($y = 0; $y -lt $bmp.Height; $y += 4) { for ($x = 0; $x -lt $bmp.Width; $x += 4) {
+              $c = $bmp.GetPixel($x, $y).ToArgb(); $colors[$c] = 1; $n++; if ($c -ne $bg) { $other++ } } }
+            "{0,-26} {1}x{2}  цветов {3,5}  не фон {4:P1}" -f $f.Name, $bmp.Width, $bmp.Height, $colors.Count, ($other / $n)
+            $bmp.Dispose()
+          }
           if ($p.ExitCode -ne 0) { throw "vtol_gui --screenshots: код $($p.ExitCode)" }
       - uses: actions/upload-artifact@v4
         if: always()
