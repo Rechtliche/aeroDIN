@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 
+#include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/polardb.hpp"
 #include "vtol/physics/wing_geometry.hpp"
 
@@ -110,6 +111,36 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
     ev.V = vAir.norm();
     ev.q = 0.5 * rho * ev.V * ev.V;
     ev.ref = momentRef(acIn, fc, opt.refMode);
+    if (opt.viscous) {
+        // толстые сечения без внешних поляр: airfoil2d завышает Cl (см. kAirfoil2dThickLimit)
+        std::map<std::string, double> thick;
+        for (const auto& s : ac.surfaces)
+            for (const auto& sec : s.sections)
+                if (sec.airfoil.polars.empty()) {
+                    const double t = airfoilThickness(sec.airfoil);
+                    if (t > kAirfoil2dThickLimit) thick[sec.airfoil.name.empty() ? "контур " + s.id : sec.airfoil.name] = t;
+                }
+        if (opt.rotors)
+            for (const auto& r : ac.rotors)
+                for (const auto& b : r.blade)
+                    if (!b.airfoil.empty()) {
+                        Airfoil a;
+                        a.name = b.airfoil;
+                        const double t = airfoilThickness(a);
+                        if (t > kAirfoil2dThickLimit) thick[b.airfoil] = t;
+                    }
+        if (!thick.empty()) {
+            std::string list;
+            for (const auto& [n, t] : thick)
+                list += (list.empty() ? "" : ", ") + n + " (t/c " + std::to_string(static_cast<int>(std::lround(100 * t))) + " %)";
+            ev.pr.messages.push_back(makeMessage(
+                Message::Level::Warning,
+                "толстые профили без внешних поляр: " + list +
+                    ". Встроенный расчёт профиля против XFOIL: Cd занижен (t/c 18 %: −16…−26 %, 24 %: −29…−45 %; при Re ≈ 3·10⁵ "
+                    "ошибка Cd больше, чем Cl), Cl завышен (t/c 18 %: до +10 %, 24 %: до +26 % при Re 1e6). "
+                    "Задайте поляры XFOIL или продувки (Airfoil.polars)"));
+        }
+    }
     const Vec3 Om = omegaToGeom(fc.omega);
     OnsetField on;
     on.vInf = vAir;
@@ -307,8 +338,9 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
         if (ev.vlm.stalledStrips > 0)
             ev.pr.messages.push_back(makeMessage(
                 Message::Level::Info, "VLM: " + std::to_string(ev.vlm.stalledStrips) +
-                                          " полос за срывом (|α| > 25°): нагрузка по поляре ±180°, точность ±0.2 по Cl; невязка " +
-                                          std::to_string(ev.vlm.maxResidualClStalled)));
+                                          " полос за срывом (|α| > 25°): нагрузка по поляре ±180°; при геометрическом угле местного потока > 40° — "
+                                          "по поляре от этого угла без собственной индукции полосы (решение точное), 30…40° — плавный переход; "
+                                          "невязка " + std::to_string(ev.vlm.maxResidualClStalled)));
         ev.pr.scalars["vlm_unconverged_strips"] = ev.vlm.unconvergedStrips;
         // и при общей несходимости: число несошедшихся полос — отдельный признак (раньше терялся, если
         // итерации не сошлись и по мягкому критерию — так было на MSVC в висении tilt-tri)

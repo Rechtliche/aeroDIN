@@ -306,6 +306,28 @@ TEST(rotor_inertia_units_v07) {
     CHECK_NEAR(s.at("aircraft").at("rotors")[0].at("inertiaKgM2").asNumber(), 1.6e-3, 1e-15);
 }
 
+TEST(structure_units_v08) {
+    // Размеры сечения — в единицах файла (мм), материалы и жёсткости Explicit — в СИ
+    fs::path p = tmp() / "struct_mm.vtol.json";
+    std::ofstream(p, std::ios::binary) << R"({"format":"vtol-project","formatVersion":"0.2","units":{"length":"mm"},
+      "aircraft":{"name":"t","refArea":950000,"refChord":322,"refSpan":3000,"refPoint":[0,0,0],
+        "materials":[{"id":"cf","E":1.2e11,"G":4.5e9,"density":1550}],
+        "surfaces":[{"id":"w","sections":[{"leadingEdge":[0,0,0],"chord":384,"airfoil":{"name":"NACA 4412"}},
+                                           {"leadingEdge":[0,1500,0],"chord":250,"airfoil":{"name":"NACA 4412"}}],
+          "structure":{"members":[{"kind":"Tube","material":"cf","sStart":0,"sEnd":1200,"outerDiameter":25,"wall":1},
+                                  {"kind":"Explicit","sStart":1200,"sEnd":1500,"EI":300,"GJ":150}]}}]}})";
+    auto d = loadProjectDocument(p.string());
+    const auto& m = d.project.aircraft.surfaces[0].structure->members;
+    CHECK_NEAR(m[0].sEnd, 1.2, 1e-12);
+    CHECK_NEAR(m[0].outerDiameter, 0.025, 1e-12);
+    CHECK_NEAR(m[0].wall, 0.001, 1e-12);
+    CHECK_NEAR(m[1].EI, 300, 0);
+    CHECK_NEAR(d.project.aircraft.materials[0].E, 1.2e11, 0);
+    CHECK_NEAR(d.project.aircraft.surfaces[0].structure->elasticAxisXc, -1, 0);
+    auto eng = createEngine(testRegistry());
+    CHECK(eng->validate(d.project.aircraft).empty());
+}
+
 TEST(project_units_bom_errors_v01) {
     fs::path p = tmp() / "mm.vtol.json";
     std::ofstream(p, std::ios::binary) << "\xEF\xBB\xBF" << R"({"format":"vtol-project","formatVersion":"0.1","units":{"length":"mm"},
@@ -354,6 +376,24 @@ TEST(project_v03_fields_roundtrip) {
     p.aircraft.rotors[0].mountedOn = p.aircraft.surfaces[0].id;  // v0.6
     p.aircraft.rotors[0].mountedSide = -1;
     p.aircraft.rotors[1].inertiaKgM2 = 1.6e-3;  // v0.7
+    {  // v0.8: материалы и силовой набор
+        StructuralMaterial cf;
+        cf.id = "cf"; cf.E = 1.2e11; cf.G = 4.5e9; cf.density = 1550; cf.allowBending = 6e8; cf.source = "тест";
+        p.aircraft.materials = {cf};
+        SurfaceStructure ss;
+        ss.elasticAxisXc = 0.3;
+        StructuralMember tube;
+        tube.name = "лонжерон"; tube.kind = StructuralMember::Kind::Tube; tube.material = "cf";
+        tube.sStart = 0; tube.sEnd = 1.2; tube.outerDiameter = 0.025; tube.wall = 0.001;
+        StructuralMember ex;
+        ex.name = "законцовка"; ex.kind = StructuralMember::Kind::Explicit; ex.sStart = 1.2; ex.sEnd = 1.5;
+        ex.EI = 300; ex.EIchord = 2000; ex.GJ = 150; ex.massPerLength = 0.2; ex.inertiaPerLength = 1e-3; ex.torsion = true;
+        StructuralMember skin;
+        skin.kind = StructuralMember::Kind::Skin; skin.material = "cf"; skin.sStart = 0; skin.sEnd = 1.5;
+        skin.wall = 3e-4; skin.xcFront = 0.0; skin.xcRear = 0.6; skin.bending = false;
+        ss.members = {tube, ex, skin};
+        p.aircraft.surfaces[0].structure = ss;
+    }
     p.aircraft.bodies[0].shape = SectionShape::SuperEllipse;
     p.aircraft.bodies[0].superEllipseExponent = 3.5;
     p.aircraft.masses[0].inertiaOwn = Mat3{{{1e-4, 0, 0}, {0, 2e-4, 0}, {0, 0, 3e-4}}};
@@ -376,6 +416,11 @@ TEST(project_v03_fields_roundtrip) {
     CHECK(d.project.aircraft.rotors[0].mountedOn == p.aircraft.surfaces[0].id);
     CHECK(d.project.aircraft.rotors[0].mountedSide == -1);
     CHECK_NEAR(d.project.aircraft.rotors[1].inertiaKgM2, 1.6e-3, 0);
+    CHECK(d.project.aircraft.materials.size() == 1 && d.project.aircraft.materials[0].E == 1.2e11);
+    CHECK(d.project.aircraft.surfaces[0].structure && d.project.aircraft.surfaces[0].structure->members.size() == 3);
+    CHECK(d.project.aircraft.surfaces[0].structure->members[1].kind == StructuralMember::Kind::Explicit);
+    CHECK_NEAR(d.project.aircraft.surfaces[0].structure->members[1].GJ, 150, 0);
+    CHECK(!d.project.aircraft.surfaces[0].structure->members[2].bending);
     CHECK_NEAR(d.project.aircraft.rotors[0].inertiaKgM2, 0, 0);  // не задан — 0 и не пишется
     CHECK(d.project.aircraft.bodies[0].shape == SectionShape::SuperEllipse);
     CHECK_NEAR(d.project.cases[0].base.rotors.at("p1").collectiveDeg, 2.5, 0);
@@ -1212,6 +1257,22 @@ TEST(validate_messages) {
     a.rotors[0].mountedOn = "нет-крыла";
     a.rotors[1].mountedSide = 2;
     a.rotors[2].inertiaKgM2 = -1e-3;
+    {
+        StructuralMaterial bad;
+        bad.id = "al";  // E и G не заданы
+        a.materials = {bad, bad};
+        SurfaceStructure ss;
+        StructuralMember t1;
+        t1.kind = StructuralMember::Kind::Tube; t1.material = "нет-материала"; t1.sStart = 1; t1.sEnd = 0.5;
+        t1.outerDiameter = 0.02; t1.wall = 0.015;
+        StructuralMember ex;
+        ex.kind = StructuralMember::Kind::Explicit; ex.sStart = 0; ex.sEnd = 1;  // EI, GJ = 0
+        StructuralMember sk;
+        sk.kind = StructuralMember::Kind::Skin; sk.material = "al"; sk.sStart = 0; sk.sEnd = 1; sk.wall = 1e-3;
+        sk.xcFront = 0.7; sk.xcRear = 0.2;
+        ss.members = {t1, ex, sk};
+        a.surfaces[0].structure = ss;
+    }
     a.rotors[3].ducted = true;                    // без ductChord
     a.bodies[0].tiltWithRotor = "нет";
     a.masses[1].attachedTo = "surface:нет";
@@ -1223,6 +1284,14 @@ TEST(validate_messages) {
     CHECK(has("mountedOn"));
     CHECK(has("mountedSide"));
     CHECK(has("inertiaKgM2"));
+    CHECK(has("материал \"al\": повторяющийся id"));
+    CHECK(has("E должен быть > 0"));
+    CHECK(has("нет такого материала"));
+    CHECK(has("sStart < sEnd"));
+    CHECK(has("wall ≤ outerDiameter/2"));
+    CHECK(has("EI должна быть > 0"));
+    CHECK(has("GJ должна быть > 0"));
+    CHECK(has("xcFront < xcRear"));
     CHECK(has("ductChord"));
     CHECK(has("tiltWithRotor"));
     CHECK(has("нет такой поверхности"));

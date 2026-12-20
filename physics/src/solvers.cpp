@@ -15,6 +15,7 @@
 #include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/polardb.hpp"
+#include "vtol/physics/sim6dof.hpp"
 #include "vtol/physics/stability.hpp"
 #include "vtol/physics/trim.hpp"
 #include "vtol/physics/wing_geometry.hpp"
@@ -286,6 +287,8 @@ public:
              makeOption("freeControls", "Свободные рули", "", "через запятую; пусто — все"),
              makeOption("allocation", "Распределение тяги лишних роторов", "minpower",
                         "minpower — минимум P_эл при тяге ≥ 0; minnorm — шаг минимальной нормы (зависит от начального приближения)"),
+             makeOption("allocTol", "Точность распределения по мощности", "1e-3",
+                        "доля P: остановка спуска; 1e-4 — без шума по гладким параметрам (σ 0.002 Вт против 0.06…0.2), но примерно вдвое дольше"),
              makeOption("rotorSet", "Работающие роторы", "all",
                         "all — все включённые; auto — при V ≥ 5 м/с набор с наименьшей мощностью (пары вместе, остановленные с сопротивлением stoppedRotorCd); или id через запятую"),
              makeOption("nSpanWing", "Панелей по размаху (крыло)", "16", ""),
@@ -309,6 +312,7 @@ public:
             TrimOptions to;
             to.allocation = optStr(o, "allocation", "minpower") == "minnorm" ? TrimOptions::Allocation::MinNorm
                                                                              : TrimOptions::Allocation::MinPower;
+            to.allocTolRel = optNum(o, "allocTol", 1e-3);
             to.full6 = optNum(o, "full6", 0) != 0;
             to.massOverride = optNum(o, "mass", 0);
             std::string fcs = optStr(o, "freeControls", "");
@@ -450,6 +454,7 @@ void registerSolvers(SolverRegistry& reg) {
     reg.add(TrimSolver().info(), [] { return std::make_unique<TrimSolver>(); });
     registerLoads(reg);  // модуль loads (PR 17, тред ядра)
     registerNoise(reg);  // модуль noise (тред GUI)
+    registerSim6dof(reg);  // движение по времени (для GUI)
     registerPerformance(reg);  // модуль performance (PR 18): до сих пор был только в собственном тесте
     registerUncertainty(reg);  // модуль uncertainty (PR 19): базовые решатели берёт из своего реестра
     registerVrs(reg);          // вихревое кольцо при снижении (фаза C)
