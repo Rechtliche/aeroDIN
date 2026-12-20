@@ -34,6 +34,8 @@ struct BodyPanelMesh {
     std::vector<int> spanStrip;    // несущие поверхности: номер полосы размаха для каждой панели (−1 — торец)
     std::string attachedTo;        // корень обрезан по поверхности этого тела (крыло сквозь фюзеляж)
     std::vector<int> rootRing;     // узлы обрезанного корня (открытый край на теле)
+    std::vector<std::string> pierced;   // тела, сквозь которые проходит крыло (станции по границам пересечения)
+    bool piercedAtTE = false;           // такое тело доходит до задней кромки (стык не поддерживается)
 };
 
 struct BodyMeshOptions {

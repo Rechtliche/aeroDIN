@@ -317,6 +317,53 @@ void configurations() {
         T::within("крыло сквозь фюзеляж, сетка гуще: CL(крыло+тело) / CL(крыло)", wf.coeffs.CL / wff.coeffs.CL, 0.94, 1.02);
         T::rel("крыло сквозь фюзеляж: отношение при сгущении сетки", wf.coeffs.CL / wff.coeffs.CL, wb.coeffs.CL / w.coeffs.CL, 0.02);
     }
+    {
+        // мотогондола-эллипсоид (радиус 0,15 хорды) на полуразмахе 2 проходит сквозь крыло λ 8: станции крыла ставятся
+        // по границам гондолы. Тонкое тело почти не меняет подъёмную силу (d/b 0,04): CL ≈ CL крыла без гондолы.
+        // Гондола, выходящая за ЗК, — стык по ЗК не поддерживается: отказ без чисел
+        auto wingNacelle = [](double len) {
+            Aircraft ac;
+            LiftingSurface s;
+            s.id = "wing";
+            s.mirrorY = true;
+            WingSection a, b;
+            a.chord = 1;
+            a.airfoil.name = "NACA 0012";
+            b = a;
+            b.leadingEdge.y = 4;
+            s.sections = {a, b};
+            ac.surfaces = {s};
+            Body bd;
+            bd.id = "nac";
+            bd.mirrorY = true;
+            bd.shape = SectionShape::Revolution;
+            for (int i = 0; i <= 40; ++i) {
+                const double x = len * (1 - std::cos(kPi * i / 40)) / 2;
+                const double r = 0.15 * std::sqrt(std::max(0.0, 1 - std::pow(2 * x / len - 1, 2)));
+                BodyStation st;
+                st.x = x;
+                st.halfWidth = st.zTop = r;
+                st.zBottom = -r;
+                bd.stations.push_back(st);
+            }
+            bd.origin = {-0.5, 2, 0};
+            ac.bodies = {bd};
+            ac.refArea = 8; ac.refChord = 1; ac.refSpan = 8;
+            return ac;
+        };
+        const Aircraft ac = wingNacelle(1.3);   // гондола от −0,5 до 0,8 хорды
+        const PointResult p = T::run("panel3d", ac, f4, {}), w = T::run("panel3d", ac, f4, {{"bodies", "0"}});
+        const PointResult pf = T::run("panel3d", ac, f4, {{"nSpan", "18"}, {"nAround", "28"}, {"nAxial", "48"}}),
+                          wf = T::run("panel3d", ac, f4, {{"bodies", "0"}, {"nSpan", "18"}});
+        T::truth("гондола сквозь крыло: статус Ok, пересечений и следа у частей нет, стык построен",
+                 p.status == Status::Ok && T::scalar(p, "panel3d_removed_inside") == 0 && T::scalar(p, "panel3d_wake_near") == 0 &&
+                     T::scalar(p, "panel3d_junction_removed") > 0);
+        T::within("гондола сквозь крыло: CL(крыло+гондолы) / CL(крыло)", p.coeffs.CL / w.coeffs.CL, 0.97, 1.03);
+        T::within("гондола сквозь крыло, сетка гуще: CL(крыло+гондолы) / CL(крыло)", pf.coeffs.CL / wf.coeffs.CL, 0.97, 1.03);
+        const PointResult pl = T::run("panel3d", wingNacelle(1.7), f4, {});   // до 1,2 хорды: за ЗК
+        T::truth("гондола за задней кромкой: NotConverged, коэффициентов нет",
+                 pl.status == Status::NotConverged && pl.coeffs.filled == 0 && T::scalar(pl, "panel3d_pierced_at_te") > 0);
+    }
 }
 
 void project() {
@@ -349,10 +396,22 @@ void project() {
     T::near("panel3d эллипсоид 4:1: панелей 16×24", T::scalar(ps, "panel3d_panels"), 16 * 24, 0);
     PointResult pq = T::run("panel3d", T::quadX(), fc, {});
     T::truth("panel3d квадрокоптер без тел и крыльев: InvalidInput", pq.status == Status::InvalidInput);
-    // полная модель: крылья + тела. Корень крыла внутри фюзеляжа, след крыла в 1 мм под корнем V-оперения —
-    // это вне возможностей шага 3: решатель обязан отказаться от чисел, а не выдать неверные
+    // крыло + фюзеляж: корень обрезан по фюзеляжу, статус Ok; CL против VLM (без толщины и фюзеляжа) — согласие ±10 %
+    {
+        Aircraft a = ac;
+        a.surfaces.resize(1);
+        a.bodies.resize(1);
+        const PointResult p = T::run("panel3d", a, fc, {}), v = T::run("vlm", a, fc, {{"viscous", "0"}});
+        T::truth("panel3d tilt-tri, крыло + фюзеляж: статус Ok, стык построен",
+                 p.status == Status::Ok && T::scalar(p, "panel3d_junction_removed") > 0);
+        T::rel("panel3d tilt-tri, крыло + фюзеляж: CL против VLM", p.coeffs.CL, v.coeffs.CL, 0.10);
+    }
+    // полная модель: гондолы tilt-tri доходят до задней кромки крыла (хвост в 1 мм за ЗК), след крыла в 1 мм под
+    // корнем V-оперения — это вне возможностей шага 4: решатель обязан отказаться от чисел, а не выдать неверные
+    // (на густой сетке без отказа CL −7000)
     PointResult pf = T::run("panel3d", ac, fc, {});
-    T::truth("panel3d tilt-tri, крылья + тела: NotConverged (пересечения, след у V-оперения)", pf.status == Status::NotConverged);
+    T::truth("panel3d tilt-tri, крылья + тела: NotConverged (гондолы у ЗК, след у V-оперения)",
+             pf.status == Status::NotConverged && T::scalar(pf, "panel3d_pierced_at_te") > 0);
     bool err = false;
     for (const auto& m : pf.messages) err = err || m.level == Message::Level::Error;
     T::truth("panel3d tilt-tri, крылья + тела: сообщение об ошибке, коэффициентов нет", err && pf.coeffs.filled == 0);
