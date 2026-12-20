@@ -58,7 +58,9 @@ public:
              makeOption("Mach", "Mach", "", "пусто — по скорости и скорости звука"),
              makeOption("nCrit", "nCrit", "9", "критический N перехода"),
              makeOption("viscous", "Вязкость", "1", "0 — невязкий расчёт"),
-             makeOption("panels", "Панелей", "160", "160 — поляры; 400 и больше — точное Cp у носка")});
+             makeOption("panels", "Панелей", "160", "160 — поляры; 400 и больше — точное Cp у носка"),
+             makeOption("field", "Поле течения", "1", "1 — невязкое поле Cp и скорости вокруг профиля и линии тока (3D-поля)"),
+             makeOption("fieldRadius", "Размер области поля", "1", "радиус области от середины хорды, хорд")});
         return i;
     }
     PointResult solvePoint(const Aircraft& ac, const FlightCondition& fc, const std::map<std::string, std::string>& o,
@@ -104,6 +106,43 @@ public:
             for (int i = 0; i + 1 < static_cast<int>(r.x.size()); ++i) fm.cells.push_back({i, i + 1});
             fm.pointScalars["Cp"] = r.cp;
             pr.fields.push_back(fm);
+            if (optNum(o, "field", 1) != 0) {
+                // поле невязкого течения (то же панельное решение без пограничного слоя), Cp — с Прандтлем–Глауэртом, как у контура
+                FlowFieldOptions fo;
+                fo.radius = optNum(o, "fieldRadius", 1);
+                const FlowField2D ff = pa.flowField(deg2rad(fc.alphaDeg), fo);
+                const double beta = std::sqrt(1 - std::pow(std::clamp(vo.Mach, 0.0, 0.7), 2));
+                FieldMesh fl;
+                fl.name = "flow_field";
+                std::vector<double> cpv, vmag;
+                std::vector<Vec3> vv;
+                for (std::size_t q = 0; q < ff.pts.size(); ++q) {
+                    fl.points.push_back({ff.pts[q].x * chord, 0, ff.pts[q].y * chord});
+                    cpv.push_back(ff.cp[q] / beta);
+                    vmag.push_back(std::hypot(ff.vel[q].x, ff.vel[q].y));
+                    vv.push_back({ff.vel[q].x, 0, ff.vel[q].y});
+                }
+                const int na = ff.nAround;
+                for (int j = 0; j < ff.nRings; ++j)
+                    for (int i = 0; i < na; ++i) {
+                        if (i + 1 == na && ff.closedTE) continue;   // замкнутая ЗК: последний столбец совпадает с первым
+                        const int i1 = (i + 1) % na;
+                        fl.cells.push_back({j * na + i, j * na + i1, (j + 1) * na + i1, (j + 1) * na + i});
+                    }
+                fl.pointScalars["Cp"] = std::move(cpv);
+                fl.pointScalars["V/V∞"] = std::move(vmag);
+                fl.pointVectors["V/V∞"] = std::move(vv);
+                pr.fields.push_back(std::move(fl));
+                for (std::size_t l = 0; l < ff.streamlines.size(); ++l) {
+                    Polyline pl;
+                    pl.name = "streamline";
+                    for (std::size_t q = 0; q < ff.streamlines[l].size(); ++q) {
+                        pl.points.push_back({ff.streamlines[l][q].x * chord, 0, ff.streamlines[l][q].y * chord});
+                        pl.scalar.push_back(ff.streamCp[l][q] / beta);
+                    }
+                    pr.lines.push_back(std::move(pl));
+                }
+            }
             if (!r.converged) { pr.status = Status::NotConverged; pr.messages.push_back(makeMessage(Message::Level::Warning, "пограничный слой: нет точки торможения")); }
         } catch (const std::exception& e) {
             fail(pr, Status::Error, std::string("panel2d: ") + e.what());
