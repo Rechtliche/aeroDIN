@@ -3,7 +3,8 @@
 //  2) Вращение без моментов: осесимметричное тело — прецессия ω_x = ω0 cos λt, λ = (Iz − Ix)/Ix·ωz (Эйлер);
 //     несимметричное — сохранение энергии и вектора момента импульса в NED.
 //  3) Обычный самолёт: балансировка держится; фугоида и короткопериодика по времени и по линеаризации
-//     против линейной модели computeModes (Этkin) и формулы Ланчестера.
+//     против линейной модели computeModes (Этkin) и формулы Ланчестера; моды против AVL без присоединённой
+//     массы (сетка 8×24, ref/avl_modes): короткопериодика, частота фугоиды, крен ±3 %.
 //  4) Tilt-tri ред. 7.4: крейсер по балансировке держится.
 //  5) Решатель "sim6dof" (ISolver): разбор программы входов, тот же результат, что simulate6dof напрямую;
 //     крейсер tilt-tri из start=trim держится.
@@ -582,6 +583,42 @@ int main() {
                 const PointResult pb = solver->solvePoint(ac, fc, ob, sink);
                 T::truth("неверная программа: статус Error и сообщение", pb.status == Status::Error && !pb.messages.empty());
             }
+        }
+
+        VT_SECTION("Обычный самолёт против AVL без присоединённой массы (сетка 8×24, ref/avl_modes)");
+        {
+            // AVL по умолчанию добавляет присоединённую массу воздуха (+20 % инерции); эталон — без неё.
+            // Голландский шаг и спираль зависят от ядра вихря на стыке ГО и киля у самого AVL — только печать.
+            const Aircraft ac = conventional();
+            FlightCondition base;
+            base.airspeed = 15;
+            SimOptions so;
+            so.eval.viscous = false;
+            so.eval.rotors = false;
+            so.eval.vlm.nChord = 8;
+            so.eval.vlm.nSpanWing = 24;
+            so.eval.vlm.nSpanOther = 12;
+            const Trim3 tr = trimLevel(ac, base, so);
+            T::truth("8×24: балансировка сошлась", tr.ok);
+            SimInputs in;
+            in.controlsDeg["elevator"] = tr.elevDeg;
+            in.extraForceBody = {tr.thrust, 0, 0};
+            const auto evLon = eigenvalues(linearize(ac, base, so, in, tr.alphaDeg, true));
+            const auto evLat = eigenvalues(linearize(ac, base, so, in, tr.alphaDeg, false));
+            const auto ph = pickPair(evLon, true), sp = pickPair(evLon, false), dr = pickPair(evLat, false);
+            double roll = 0, spiral = -1e9;
+            for (const auto& l : evLat)
+                if (std::abs(l.imag()) < 1e-9) {
+                    if (l.real() < roll) roll = l.real();
+                    if (std::abs(l.real()) < 5) spiral = l.real();
+                }
+            T::rel("короткопериодика σ / AVL −8.147", sp.real(), -8.147, 0.03);
+            T::rel("короткопериодика ω / AVL 10.502", sp.imag(), 10.502, 0.03);
+            T::rel("фугоида ω / AVL 0.7997", ph.imag(), 0.7997, 0.03);
+            T::rel("крен / AVL −26.77", roll, -26.77, 0.03);
+            std::printf("     без допуска (стык ГО–киль): голл. шаг %.3f%+.3fi (AVL −0.619+3.673i), спираль %+.3f (AVL +0.093); "
+                        "фугоида σ %+.4f (AVL −0.0075, другая модель тяги); руль %.2f° (AVL 32×32 −6.84°)\n",
+                        dr.real(), dr.imag(), spiral, ph.real(), tr.elevDeg);
         }
 
         VT_SECTION("Округление углов поворотных гондол в VLM (jointQuantDeg)");
