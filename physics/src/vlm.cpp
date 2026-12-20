@@ -530,6 +530,74 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
     const double vDead = std::max(0.2, 0.02 * vMaxStrip);
     constexpr double kVtMax = 1.9;  // рад: допускает местный α до ±(90° + запас)
     const double kAttached = deg2rad(25.0);
+    // Глубокий срыв (|α_геом| > 30…40°, струя винта на крыле в висении и переходе): у cl(α) там отрицательный наклон,
+    // и связанная задача «полоса ↔ индукция соседей» неединственна — простая итерация ходит по циклу (невязка Cl
+    // 0.02…0.15 не убывает), и силы зависят от того, на какой итерации она остановилась. Там нагрузку полосы
+    // берём по поляре от геометрического угла местного потока (с отклонением руля по тонкому профилю), без
+    // собственной индукции: полоса за глубоким срывом слабо связана с соседями (вихревая пелена отрывается).
+    // Между 30° и 40° — плавный переход весом w (без скачка нагрузки при смене режима).
+    std::vector<double> stripAlphaGeo(ns, 0.0), stripW(ns, 0.0);
+    {
+        const Vec3 ex{1, 0, 0};
+        for (std::size_t si = 0; si < ns; ++si) {
+            const VlmStrip& st = strips_[si];
+            Vec3 v = on.at(st.qc);
+            v = v - st.sHat * v.dot(st.sHat);
+            const Vec3 nc = rotate(st.n0, st.sAxis, st.incidence), tc = rotate(ex, st.sAxis, st.incidence);
+            double a = std::atan2(v.dot(nc), v.dot(tc));
+            // руль: Δα = Σ δ_j·[(θ_b − θ_a) − (sin θ_b − sin θ_a)]/π по панелям (тонкий профиль)
+            double x0 = 0;
+            for (int pi : st.panels) {
+                const double x1 = std::min(1.0, 2 * panels_[pi].xc - x0);
+                if (extra[pi] != 0) {
+                    const double ta = std::acos(clampd(1 - 2 * x0, -1.0, 1.0)), tb = std::acos(clampd(1 - 2 * x1, -1.0, 1.0));
+                    a += extra[pi] * ((tb - ta) - (std::sin(tb) - std::sin(ta))) / kPi;
+                }
+                x0 = x1;
+            }
+            stripAlphaGeo[si] = a;
+            const double u = clampd((std::abs(a) - deg2rad(30.0)) / deg2rad(10.0), 0.0, 1.0);
+            stripW[si] = u * u * (3 - 2 * u);
+        }
+    }
+    // Полосы с w = 1 решаются точно: циркуляция полосы задаётся (Γ = ½·V·c·cl(α_геом)) добавкой нормальной
+    // скорости, одинаковой по панелям полосы; добавки всех таких полос — из одной малой линейной системы
+    // (отклики на единичную добавку — обратные ходы той же LU). Без итераций, поэтому без цикла.
+    std::vector<int> fixedStrips;
+    std::vector<int> fixedPos(ns, -1);
+    std::vector<double> fixedTarget, fixedCl, fixedCd, fixedCm;
+    std::vector<std::vector<double>> fixedResp;
+    LU fixedLU;
+    if (viscous) {
+        auto& db0 = PolarDB::instance();
+        for (std::size_t si = 0; si < ns; ++si) {
+            if (stripV[si] < vDead || stripW[si] < 1 - 1e-12) continue;
+            double gl, gd, gm;
+            db0.eval(strips_[si].airfoil, stripRe[si], stripV[si] / aSound, stripAlphaGeo[si], gl, gd, gm);
+            fixedPos[si] = static_cast<int>(fixedStrips.size());
+            fixedStrips.push_back(static_cast<int>(si));
+            fixedTarget.push_back(0.5 * stripV[si] * strips_[si].chord * gl);
+            fixedCl.push_back(gl);
+            fixedCd.push_back(gd);
+            fixedCm.push_back(gm);
+        }
+        const std::size_t nf = fixedStrips.size();
+        if (nf > 0) {
+            Matrix G(nf, nf);
+            fixedResp.resize(nf);
+            for (std::size_t j = 0; j < nf; ++j) {
+                std::vector<double> r(n_, 0.0);
+                for (int pi : strips_[fixedStrips[j]].panels) r[pi] = 1.0;
+                fixedResp[j] = lu_.solve(r);
+                for (std::size_t i = 0; i < nf; ++i) {
+                    double g = 0;
+                    for (int pi : strips_[fixedStrips[i]].panels) g += fixedResp[j][pi];
+                    G(i, j) = g;
+                }
+            }
+            fixedLU.factor(std::move(G));
+        }
+    }
     std::vector<double> vt(ns, 0.0);  // виртуальная крутка полос
     std::vector<double> vtPrev(ns, 0.0), resPrev(ns, 0.0);
     sol.stripCl.assign(ns, 0); sol.stripCd.assign(ns, 0); sol.stripCm.assign(ns, 0); sol.stripClInv.assign(ns, 0);
@@ -547,6 +615,17 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
         }
         sol.gamma = lu_.solve(rhs);
         if (!viscous) break;
+        if (!fixedStrips.empty()) {
+            std::vector<double> b(fixedStrips.size());
+            for (std::size_t i = 0; i < fixedStrips.size(); ++i) {
+                double g = 0;
+                for (int pi : strips_[fixedStrips[i]].panels) g += sol.gamma[pi];
+                b[i] = fixedTarget[i] - g;
+            }
+            const std::vector<double> d = fixedLU.solve(b);
+            for (std::size_t j = 0; j < fixedStrips.size(); ++j)
+                for (std::size_t k = 0; k < n_; ++k) sol.gamma[k] += d[j] * fixedResp[j][k];
+        }
         double maxRes = 0, maxResSt = 0;
         int nSt = 0, nUnc = 0;
         for (std::size_t si = 0; si < ns; ++si) {
@@ -559,15 +638,31 @@ VlmSolution VlmModel::solve(const OnsetField& on, const VlmControls& ctl, double
             double G = 0;
             for (int pi : st.panels) G += sol.gamma[pi];
             const double clv = 2 * G / (stripV[si] * st.chord);
+            if (fixedPos[si] >= 0) {  // глубокий срыв: нагрузка задана точно
+                const int f = fixedPos[si];
+                sol.stripCl[si] = fixedCl[f]; sol.stripCd[si] = fixedCd[f]; sol.stripCm[si] = fixedCm[f];
+                sol.stripClInv[si] = clv;
+                sol.stripAlphaEff[si] = stripAlphaGeo[si];
+                ++nSt;
+                continue;
+            }
             // эффективный угол сечения: Cl_VLM = 2π(α_эфф + вирт. крутка − α0_тонк)
             const double aEff = clv / (2 * kPi) + st.alpha0Thin - vt[si];
             double c_l, c_d, c_m;
             db.eval(st.airfoil, stripRe[si], stripV[si] / aSound, aEff, c_l, c_d, c_m);
+            const double w = stripW[si];
+            if (w > 0) {
+                double gl, gd, gm;
+                db.eval(st.airfoil, stripRe[si], stripV[si] / aSound, stripAlphaGeo[si], gl, gd, gm);
+                c_l = (1 - w) * c_l + w * gl;
+                c_d = (1 - w) * c_d + w * gd;
+                c_m = (1 - w) * c_m + w * gm;
+            }
             const double res = c_l - clv;
             // невязка в долях наибольшего скоростного напора: в висении и переходе полосы вне струи
             // и в слабом подсосе несут малую нагрузку и не должны держать итерации
             const double wq = (stripV[si] / vMaxStrip) * (stripV[si] / vMaxStrip);
-            if (std::abs(aEff) <= kAttached) {
+            if (std::abs(aEff) <= kAttached && w == 0) {
                 maxRes = std::max(maxRes, std::abs(res) * wq);
                 if (std::abs(res) * wq >= 2e-3) ++nUnc;
             } else {
