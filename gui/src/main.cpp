@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 
+#include "HelpTips.h"
 #include "MainWindow.h"
 #include "ProjectModel.h"
 #include "widgets/AirfoilPage.h"
@@ -61,6 +62,7 @@ int main(int argc, char** argv) {
 #else
     ProjectModel model(createStubEngine(), true);
 #endif
+    installHelpTips();  // справка для новичков во всплывающих подсказках
     MainWindow w(&model);
 
     QString project, shots;
@@ -148,6 +150,33 @@ int main(int argc, char** argv) {
         QTimer::singleShot(600, [&, done] { snap("11_findings"); done(); });
     });
     sc.steps.push_back([&](auto done) { w.tabs()->setCurrentIndex(0); QTimer::singleShot(400, [&, done] { snap("12_geometry_tree"); done(); }); });
+    // Шум винтов (решатель noise физики, если зарегистрирован): висение второго кейса.
+    auto haveNoise = [&] {
+        for (const auto& si : model.engine().solvers()) if (si.id == "noise") return true;
+        return false;
+    };
+    sc.steps.push_back([&](auto done) {
+        if (!haveNoise() || model.project().cases.size() < 2) { done(); return; }
+        vtol::RunCase rc = model.project().cases[1];
+        rc.id += "_noise";
+        rc.solverId = "noise";
+        rc.sweeps.clear();
+        rc.options = {{"distance", "10"}};
+        waitRun(done);
+        model.runCase(rc);
+    });
+    sc.steps.push_back([&](auto done) {
+        if (!haveNoise()) { done(); return; }
+        w.tabs()->setCurrentIndex(3);
+        w.resultsPage()->setPlotMode(3);
+        snap("13_noise_spectrum");
+        w.resultsPage()->setPlotMode(4);
+        snap("14_noise_directivity");
+        const int last = int(model.results().size()) - 1;
+        if (last >= 0) w.fieldsPage()->showPoint(last, 0);
+        w.tabs()->setCurrentIndex(4);
+        QTimer::singleShot(600, [&, done] { snap("15_noise_ground"); done(); });
+    });
     sc.next();
     return app.exec();
 }
