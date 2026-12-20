@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "vtol/physics/trim.hpp"
+#include "vtol/solver.hpp"
 
 namespace vtol::physics {
 
@@ -105,5 +106,16 @@ std::array<double, 13> stateDerivative(const Aircraft& ac, const SimState& s, co
 
 SimResult simulate6dof(const Aircraft& ac, const FlightCondition& base, const SimState& s0, const SimInputs& in0,
                        const InputSchedule* schedule, const SimController* controller, const SimOptions& opt);
+
+// Программа входов строкой (опция inputs решателя "sim6dof"): каналы через ';', в канале
+// "<ключ>=t:значение,t:значение,…", t в секундах по возрастанию; ключи как в InputSchedule:
+// ctl:<руль>, rpm:<ротор>, tilt:<ротор>, on:<ротор>, fx, fz. Пример: "ctl:elevator=0:0,1:-5,1.5:0;rpm:rear=0:4000".
+// Ошибка формата — std::invalid_argument с описанием.
+InputSchedule parseInputSchedule(const std::string& text);
+
+// Решатель "sim6dof": балансировка в точке (или условие как есть) → движение по времени по программе входов.
+// Выход: линии "ts:<величина>" (точки (t, значение, 0); график, не геометрия) и "sim_trajectory" в осях геометрии
+// (x = −север, y = восток от точки старта, z = высота над землёй; scalar = t).
+void registerSim6dof(SolverRegistry& reg);
 
 }  // namespace vtol::physics

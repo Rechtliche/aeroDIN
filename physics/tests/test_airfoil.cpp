@@ -10,6 +10,7 @@
 
 #include "support/check.hpp"
 #include "support/project_json.hpp"
+#include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/polardb.hpp"
 
@@ -199,6 +200,40 @@ void xfoilCase(const std::string& af, const std::string& reTag, double Re, const
     }
 }
 
+// Толстые профили: отношение Cl наш / XFOIL, среднее по α 2…8° (известное завышение — фиксируем границы).
+double thickClRatio(const std::string& af, const std::string& reTag, double Re) {
+    Pol x = readPol(std::string(VTOL_PHYSICS_REF_DIR) + "/xfoil/naca" + af + "_" + reTag + ".pol");
+    PanelAirfoil pa(nacaCoordinates("NACA " + af, 160));
+    ViscousOptions o;
+    o.Re = Re;
+    double sum = 0;
+    int n = 0;
+    for (int a = 2; a <= 8; ++a) {
+        auto it = x.pts.find(a);
+        if (it == x.pts.end()) continue;
+        sum += pa.solve(deg2rad(a), o).cl / it->second[0];
+        ++n;
+    }
+    return n ? sum / n : std::nan("");
+}
+
+// То же для Cd, среднее по α 0…8° (занижение Cd толстых сечений — главная ошибка на малых Re).
+double thickCdRatio(const std::string& af, const std::string& reTag, double Re) {
+    Pol x = readPol(std::string(VTOL_PHYSICS_REF_DIR) + "/xfoil/naca" + af + "_" + reTag + ".pol");
+    PanelAirfoil pa(nacaCoordinates("NACA " + af, 160));
+    ViscousOptions o;
+    o.Re = Re;
+    double sum = 0;
+    int n = 0;
+    for (int a = 0; a <= 8; ++a) {
+        auto it = x.pts.find(a);
+        if (it == x.pts.end()) continue;
+        sum += pa.solve(deg2rad(a), o).cd / it->second[1];
+        ++n;
+    }
+    return n ? sum / n : std::nan("");
+}
+
 }  // namespace
 
 int main() {
@@ -235,6 +270,65 @@ int main() {
         xfoilCase("23012", "2e5", 2e5, {0.06, 0.11, 0.20, 0.02, 0, true, 0.66, 0.77});
         xfoilCase("0009", "3e5", 3e5, {0.04, 0.07, 0.22, 0.02, 0, true, 0.82, 0.92});
         xfoilCase("0009", "2e5", 2e5, {0.05, 0.09, 0.25, 0.02, 0, true, 0.80, 0.90});
+
+        VT_SECTION("Толстые профили против XFOIL (известное ограничение: Cl завышен, Cd занижен)");
+        {
+            T::near("t/c NACA 0012", airfoilThickness(Airfoil{"NACA 0012", {}, {}}), 0.12, 0.002);
+            T::near("t/c NACA 4424", airfoilThickness(Airfoil{"NACA 4424", {}, {}}), 0.24, 0.003);
+            // границы: нынешнее значение ± 0.03 (сдвиг в любую сторону — пересмотреть README и порог предупреждения)
+            struct C { const char* af; const char* re; double Re, lo, hi; };
+            const C cases[] = {{"0012", "1e6", 1e6, 1.025, 1.085},
+                               {"0018", "1e6", 1e6, 1.087, 1.147},
+                               {"0018", "3e5", 3e5, 0.997, 1.057},
+                               {"0024", "1e6", 1e6, 1.148, 1.208},
+                               {"0024", "3e5", 3e5, 1.110, 1.170},
+                               {"4412", "1e6", 1e6, 1.005, 1.065},
+                               {"4418", "1e6", 1e6, 1.051, 1.111},
+                               {"4418", "3e5", 3e5, 0.979, 1.039},
+                               {"4424", "1e6", 1e6, 1.212, 1.272},
+                               {"4424", "3e5", 3e5, 1.065, 1.125}};
+            for (const auto& c : cases)
+                T::within(std::string("NACA ") + c.af + " Re " + c.re + ": Cl наш / XFOIL, α 2…8°", thickClRatio(c.af, c.re, c.Re), c.lo, c.hi);
+            // Cd: занижен у толстых сечений, сильнее при малом Re (сопротивление давления почти не растёт с толщиной)
+            const std::map<std::string, double> cdNow{{"0012 1e6", 1.031}, {"0018 1e6", 0.930}, {"0018 3e5", 0.765},
+                                                      {"0024 1e6", 0.713}, {"0024 3e5", 0.584}, {"4412 1e6", 1.037},
+                                                      {"4418 1e6", 0.842}, {"4418 3e5", 0.739}, {"4424 1e6", 0.647},
+                                                      {"4424 3e5", 0.551}};
+            for (const auto& c : cases) {
+                const double r0 = cdNow.at(std::string(c.af) + " " + c.re);
+                T::within(std::string("NACA ") + c.af + " Re " + c.re + ": Cd наш / XFOIL, α 0…8°", thickCdRatio(c.af, c.re, c.Re),
+                          r0 - 0.04, r0 + 0.04);
+            }
+            // предупреждение для толстых сечений без внешних поляр
+            auto warns = [](const std::string& afName) {
+                Aircraft ac;
+                ac.refArea = 1;
+                ac.refChord = 0.5;
+                ac.refSpan = 2;
+                LiftingSurface w;
+                w.id = "wing";
+                w.role = SurfaceRole::Wing;
+                WingSection a;
+                a.chord = 0.5;
+                a.airfoil.name = afName;
+                WingSection b = a;
+                b.leadingEdge = {0, 1, 0};
+                w.sections = {a, b};
+                ac.surfaces.push_back(w);
+                FlightCondition fc;
+                fc.airspeed = 20;
+                fc.alphaDeg = 4;
+                EvalOptions eo;
+                eo.rotors = false;
+                eo.vlm.nSpanWing = 8;
+                const AircraftEval ev = evaluateAircraft(ac, fc, eo);
+                for (const auto& m : ev.pr.messages)
+                    if (m.text.find("толстые профили") != std::string::npos) return true;
+                return false;
+            };
+            T::truth("крыло NACA 4424 без поляр: предупреждение", warns("NACA 4424"));
+            T::truth("крыло NACA 4412: без предупреждения", !warns("NACA 4412"));
+        }
 
         VT_SECTION("Внешние поляры в базе");
         {
