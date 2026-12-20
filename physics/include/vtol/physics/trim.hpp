@@ -22,6 +22,18 @@ struct TrimOptions {
     double alphaMinDeg = -10, alphaMaxDeg = 20;
     std::vector<std::string> freeControls;  // пусто — все входы рулей с ненулевым коэффициентом
     double massOverride = 0;     // кг, если нет aircraft.masses
+    // Наклон траектории γ, град (+ подъём, − снижение): тангаж θ = α + γ, вес в связанных осях по θ.
+    // 0 — горизонтальный полёт. Нужен для установившегося планирования (отказ мотора в крейсере).
+    double gammaDeg = 0;
+    // γ — неизвестная (установившееся планирование или подъём при заданных оборотах): ищется в пределах
+    // gammaMinDeg…gammaMaxDeg вместо gammaDeg. Результат — TrimResult::gammaDeg.
+    bool freeGamma = false;
+    double gammaMinDeg = -30, gammaMaxDeg = 30;
+    // Крен φ — неизвестная (только с full6): прямолинейный полёт с креном и без скольжения — боковую силу
+    // руля направления при несимметричной тяге (отказ мотора) парирует составляющая веса. |φ| ≤ bankMaxDeg
+    // (FAR 25.149 допускает до 5°). Результат — TrimResult::bankDeg.
+    bool freeBank = false;
+    double bankMaxDeg = 10;
     // Лишние неизвестные (роторов больше, чем уравнений): MinPower — минимум P_эл при тяге работающих
     // роторов ≥ 0 (по умолчанию; обороты не ниже нулевой тяги в набегающем потоке); MinNorm — решение шага
     // минимальной нормы от начального приближения (прежнее). Многообразие баланса пологое: мощность найдена
@@ -40,6 +52,8 @@ struct TrimOptions {
 struct TrimResult {
     bool converged = false, feasible = false;
     double alphaDeg = 0;
+    double gammaDeg = 0;                         // наклон траектории (TrimOptions::gammaDeg или найденный)
+    double bankDeg = 0;                          // крен (если TrimOptions::freeBank)
     std::map<std::string, double> controlsDeg;   // "<руль>_sym/_anti"
     std::map<std::string, double> rpm;           // по роторам
     std::vector<double> residual;               // Fx, Fz, My [, Fy, Mx, Mz] — Н и Н·м

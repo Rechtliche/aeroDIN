@@ -9,11 +9,13 @@
 #include "vtol/physics/loads.hpp"
 #include "vtol/physics/noise.hpp"
 #include "vtol/physics/performance.hpp"
+#include "vtol/physics/oei.hpp"
 #include "vtol/physics/uncertainty.hpp"
 #include "vtol/physics/vrs.hpp"
 #include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/airfoil2d.hpp"
 #include "vtol/physics/polardb.hpp"
+#include "vtol/physics/sim6dof.hpp"
 #include "vtol/physics/stability.hpp"
 #include "vtol/physics/trim.hpp"
 #include "vtol/physics/wing_geometry.hpp"
@@ -377,6 +379,8 @@ private:
     static void oeiCheck(const Aircraft& ac, const FlightCondition& fc, const EvalOptions& eo, TrimOptions to,
                          PointResult& pr, const ProgressSink& sink) {
         to.full6 = true;
+        to.freeBank = true;  // несимметричная тяга: боковую силу руля держит крен (без него баланса почти никогда нет)
+        to.bankMaxDeg = 5;
         for (const auto& r : ac.rotors) {
             if (sink.isCancelled()) return;
             FlightCondition f = fc;
@@ -451,10 +455,11 @@ void registerSolvers(SolverRegistry& reg) {
     registerLoads(reg);  // модуль loads (PR 17, тред ядра)
     registerStructure(reg);  // structure и flutter (балка, фаза E)
     registerNoise(reg);  // модуль noise (тред GUI)
+    registerSim6dof(reg);  // движение по времени (для GUI)
     registerPerformance(reg);  // модуль performance (PR 18): до сих пор был только в собственном тесте
     registerUncertainty(reg);  // модуль uncertainty (PR 19): базовые решатели берёт из своего реестра
     registerVrs(reg);          // вихревое кольцо при снижении (фаза C)
-    registerVrs(reg);          // вихревое кольцо (фаза C)
+    registerOei(reg);          // отказ мотора (фаза C)
 }
 
 }  // namespace vtol::physics
