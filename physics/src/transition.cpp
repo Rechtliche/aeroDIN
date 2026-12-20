@@ -67,6 +67,8 @@ ArduTransitionParams arduTransitionParams(const std::map<std::string, double>& p
     get("Q_TRANS_DECEL", a.transDecel);
     get("Q_TRANS_FAIL", a.transFailS);
     get("Q_ASSIST_SPEED", a.assistSpeed);
+    get("Q_ASSIST_ANGLE", a.assistAngleDeg);
+    get("Q_ASSIST_DELAY", a.assistDelayS);
     get("Q_TRAN_PIT_MAX", a.tranPitMaxDeg);
     get("Q_ANGLE_MAX", a.angleMaxDeg, 0.01);
     get("Q_A_ANGLE_MAX", a.angleMaxDeg, 0.01);
@@ -124,6 +126,23 @@ const char* transitionPhaseName(TransitionPhase p) {
         case TransitionPhase::HoverAfter: return "висение после";
     }
     return "";
+}
+
+bool AssistHysteresis::update(bool trigger, double t, double delayS, double clearS) {
+    bool ret = false;
+    if (trigger) {
+        lastS = t;
+        if (startS < 0) startS = t;
+        if (t - startS > delayS) {
+            ret = !active;
+            active = true;
+        }
+    } else if (active) {
+        if (lastS < 0 || t - lastS > clearS) reset();
+    } else {
+        reset();
+    }
+    return ret;
 }
 
 namespace {
@@ -248,7 +267,10 @@ struct Autopilot {
     double evForward = TransitionResult::nan, evTimer = TransitionResult::nan, evDone = TransitionResult::nan,
            evFail = TransitionResult::nan, evBack = TransitionResult::nan, evHover = TransitionResult::nan;
     bool finished = false;
-    double evRotorFail = TransitionResult::nan, evAssist = TransitionResult::nan;
+    double evRotorFail = TransitionResult::nan, evAssist = TransitionResult::nan, evAngleAssist = TransitionResult::nan;
+    // VTOL_Assist::Assist_Hysteresis для помощи по углу; заданные углы прошлого вызова (ошибка регулятора)
+    AssistHysteresis angleError;
+    double lastPhiC = 0, lastThetaC = 0;
     TransitionPhase failPhase = TransitionPhase::Hover;
     // журнал по вызовам (t, фаза, газ, насыщения)
     struct Log { double t; TransitionPhase ph; double thrPct; bool rpmSat, ctlSat; };
@@ -299,10 +321,29 @@ struct Autopilot {
 
         // ---------------- автомат фаз
         auto enter = [&](TransitionPhase p) { phase = p; tPhase = t; };
-        // Q_ASSIST_SPEED (VTOL_Assist::should_assist, без задержки): в самолёте и TIMER при V < Q_ASSIST_SPEED
-        // SLT_Transition::update возвращает состояние в AIRSPEED_WAIT — моторы VTOL снова держат высоту и углы,
-        // пока V не станет > AIRSPEED_MIN (тогда TIMER → DONE, как при переходе вперёд)
-        if ((phase == TransitionPhase::FixedWing || phase == TransitionPhase::Timer) && ap.assistSpeed > 0 && V < ap.assistSpeed) {
+        // помощь VTOL (VTOL_Assist::should_assist): по скорости — сразу; по углу — с Q_ASSIST_DELAY и гистерезисом.
+        // Считается в режимах самолёта (AIRSPEED_WAIT, TIMER, DONE), только при Q_ASSIST_SPEED > 0.
+        bool assist = false;
+        {
+            const bool fwMode = phase == TransitionPhase::AirspeedWait || phase == TransitionPhase::Timer ||
+                                phase == TransitionPhase::FixedWing;
+            if (fwMode && ap.assistSpeed > 0) {
+                const bool speedAssist = V < ap.assistSpeed;
+                bool angleTrig = false;
+                if (ap.assistAngleDeg > 0) {
+                    const double phD = rad2deg(phi), thD = rad2deg(theta);
+                    const bool insideEnv = std::abs(phD) <= ap.rollMaxDeg + 5 && thD < ap.pitchMaxDeg + 5 && thD > ap.pitchMinDeg - 5;
+                    const bool insideErr = std::abs(rad2deg(wrapPi(lastPhiC - phi))) < ap.assistAngleDeg &&
+                                           std::abs(rad2deg(wrapPi(lastThetaC - theta))) < ap.assistAngleDeg;
+                    angleTrig = !insideEnv && !insideErr;
+                }
+                if (angleError.update(angleTrig, t, ap.assistDelayS, 2 * ap.assistDelayS) && std::isnan(evAngleAssist)) evAngleAssist = t;
+                assist = speedAssist || angleError.active;
+            } else {
+                angleError.reset();
+            }
+        }
+        if ((phase == TransitionPhase::FixedWing || phase == TransitionPhase::Timer) && assist) {
             if (phase == TransitionPhase::FixedWing) {  // моторы VTOL стояли: начинают с тяги висения по весу
                 iVz = 0;
                 initVtolThrust(0.0);
@@ -321,8 +362,8 @@ struct Autopilot {
                 break;
             case TransitionPhase::AirspeedWait:
                 if (ap.transFailS > 0 && t - tTransStart > ap.transFailS && std::isnan(evFail)) evFail = t;
-                // SLT_Transition: V > AIRSPEED_MIN и помощь не нужна (V ≥ Q_ASSIST_SPEED)
-                if (V > ap.airspeedMin && !(ap.assistSpeed > 0 && V < ap.assistSpeed)) {
+                // SLT_Transition: V > AIRSPEED_MIN и помощь не нужна (ни по скорости, ни по углу)
+                if (V > ap.airspeedMin && !assist) {
                     enter(TransitionPhase::Timer);
                     if (std::isnan(evTimer)) evTimer = t;
                     tTimerStart = t;
@@ -522,6 +563,8 @@ struct Autopilot {
 
         // ---------------- роторы
         in.controlsDeg = ctl;
+        lastPhiC = phiC;
+        lastThetaC = thetaC;
         bool rpmSat = false;
         const bool timer = phase == TransitionPhase::Timer;
         // наклоны
@@ -1045,6 +1088,7 @@ TransitionResult simulateTransition(const Aircraft& ac, const FlightCondition& b
     res.backDone = !std::isnan(res.tHoverReached);
     res.transFail = !std::isnan(A.evFail);
     res.tAssist = A.evAssist;
+    res.tAngleAssist = A.evAngleAssist;
     if (!std::isnan(res.tAssist))
         for (std::size_t i = 1; i < A.log.size(); ++i)
             if (A.log[i - 1].t >= res.tAssist - 1e-9 && A.log[i - 1].ph == TransitionPhase::AirspeedWait) res.assistS += A.log[i].t - A.log[i - 1].t;
@@ -1277,6 +1321,7 @@ private:
         pr.scalars["trans_back_done"] = r.backDone;
         pr.scalars["trans_fail_timeout"] = r.transFail;
         put("trans_t_assist_s", r.tAssist);
+        put("trans_t_angle_assist_s", r.tAngleAssist);
         pr.scalars["trans_assist_s"] = r.assistS;
         if (r.forwardDone) {
             put("trans_fwd_duration_s", r.tDone - r.tForwardStart);

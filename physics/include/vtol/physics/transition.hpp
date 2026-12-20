@@ -20,9 +20,12 @@
 //  - вектор рыскания Q_TILT_TYPE 2: дифференциальный наклон боковых поворотных роторов до ±Q_TILT_YAW_ANGLE
 //    (×cos наклона; выключен при наклоне больше Q_TILT_MAX);
 //  - обороты не выше Q_M_SPIN_MAX (доля хода оборотов по напряжению) и предела привода под нагрузкой.
-//  - помощь Q_ASSIST_SPEED (VTOL_Assist::should_assist — по скорости без задержки; Q_ASSIST_ANGLE и
-//    Q_ASSIST_ALT не моделируются): в самолёте и TIMER при V < Q_ASSIST_SPEED SLT_Transition::update возвращает
-//    AIRSPEED_WAIT — роторы VTOL снова держат высоту, пока V не станет > AIRSPEED_MIN;
+//  - помощь VTOL (VTOL_Assist::should_assist, ArduPlane/VTOL_Assist.cpp master): по скорости V < Q_ASSIST_SPEED —
+//    сразу, без задержки и гистерезиса (как в коде); по углу — аппарат вне огибающей (|φ| > ROLL_LIMIT_DEG + 5° или
+//    θ вне PTCH_LIM_MIN/MAX ± 5°) и ошибка крена или тангажа регулятора ≥ Q_ASSIST_ANGLE дольше Q_ASSIST_DELAY,
+//    снятие — через 2·Q_ASSIST_DELAY без условия; обе — только при Q_ASSIST_SPEED > 0. Помощь в самолёте и TIMER
+//    возвращает AIRSPEED_WAIT (SLT_Transition::update): роторы VTOL держат высоту, тангаж ±Q_TRAN_PIT_MAX
+//    (set_FW_roll_pitch, режимы с автогазом), TIMER — когда V > AIRSPEED_MIN и помощь снята. Q_ASSIST_ALT нет;
 //  - отказ мотора (TransitionOptions::failRotor/failTimeS): ротор останавливается, автопилот этого не знает.
 //
 // Что упрощено (это модель автопилота, а не его код; физика аппарата — полная, как в sim6dof):
@@ -57,6 +60,8 @@ struct ArduTransitionParams {
     double transDecel = 2.0;       // Q_TRANS_DECEL, м/с²
     double transFailS = 0;         // Q_TRANS_FAIL, с (0 — нет)
     double assistSpeed = 0;        // Q_ASSIST_SPEED, м/с (0 — помощь выключена)
+    double assistAngleDeg = 30;    // Q_ASSIST_ANGLE, ° (0 — по углу выключена; работает только при Q_ASSIST_SPEED > 0)
+    double assistDelayS = 0.5;     // Q_ASSIST_DELAY, с (задержка включения помощи по углу и высоте; снятие — 2×)
     double tranPitMaxDeg = 3;      // Q_TRAN_PIT_MAX, °
     double angleMaxDeg = 30;       // Q_A_ANGLE_MAX / 100, °
     double airspeedMin = 9;        // AIRSPEED_MIN, м/с
@@ -70,6 +75,16 @@ struct ArduTransitionParams {
     double spinMax = 0.95;         // Q_M_SPIN_MAX — верхний предел
     double wpSpdUp = 2.5;          // Q_WP_SPD_UP, м/с — предел подъёма роторами VTOL (позиционное управление)
     double wpSpdDn = 1.5;          // Q_WP_SPD_DN, м/с — предел снижения
+};
+
+// Гистерезис помощи VTOL как VTOL_Assist::Assist_Hysteresis (ArduPlane/VTOL_Assist.cpp): включается, когда условие
+// держится дольше delayS (строго больше), снимается, когда условия нет дольше clearS; update возвращает true
+// в момент включения.
+struct AssistHysteresis {
+    double startS = -1, lastS = -1;
+    bool active = false;
+    bool update(bool trigger, double t, double delayS, double clearS);
+    void reset() { startS = lastS = -1; active = false; }
 };
 
 // Файл параметров ArduPilot (.param Mission Planner «ИМЯ,значение» или QGC «ИМЯ значение» / с табуляцией;
@@ -127,6 +142,7 @@ struct TransitionResult {
     double failRollMax = nan, failPitchDev = nan, failHeightLoss = nan, failSpeedMin = nan;  // °, °, м, м/с
     // помощь VTOL-моторов в самолёте (Q_ASSIST_SPEED): первое включение и суммарное время, с
     double tAssist = nan, assistS = 0;
+    double tAngleAssist = nan;              // первое включение помощи по углу (Q_ASSIST_ANGLE), с
     double surfaceSatS = 0;                 // время с рулём на упоре, с
     std::vector<std::string> rotorsVtol, rotorsForward, rotorsTilt;  // классификация роторов
 };

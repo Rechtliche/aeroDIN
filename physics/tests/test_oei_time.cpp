@@ -7,6 +7,7 @@
 //  3) Самолёт: начальное торможение после отказа толкающего = (T_балансировки + сопротивление остановленного
 //     винта) / m — T из балансировки trim (независимый решатель); Q_ASSIST_SPEED возвращает AIRSPEED_WAIT
 //     (VTOL_Assist::should_assist, SLT_Transition::update ArduPilot) — моторы VTOL держат высоту.
+//     Помощь по углу: гистерезис — ручная трассировка VTOL_Assist::Assist_Hysteresis; ложных включений нет.
 //  4) Tilt-tri в крейсере без переднего левого: горизонт держится (как oei_level_feasible_front_l статики).
 //  5) Опции решателя: величины oei_*, ошибка failRotor без failTime, неизвестный ротор — предупреждение.
 #include <cmath>
@@ -204,6 +205,37 @@ int main() {
             T::within("через ≥ 3 с помощи высота у h0 (±1,5 м)", e.height - to.height0, -1.5, 1.5);
         }
 
+        VT_SECTION("Гистерезис помощи по углу = VTOL_Assist::Assist_Hysteresis (Q_ASSIST_DELAY, снятие 2×)");
+        {
+            // ручная трассировка кода ArduPilot (VTOL_Assist.cpp, update): шаг 0,1 с, задержка 0,5 с, снятие 1,0 с
+            AssistHysteresis h;
+            const double d = 0.5, c = 1.0;
+            int onAt = -1;
+            for (int i = 0; i <= 5; ++i) if (h.update(true, 0.1 * i, d, c)) onAt = i;
+            T::truth("0…0,5 с с условием: ещё не включена (нужно строго > задержки)", !h.active && onAt < 0);
+            T::truth("0,6 с: включена, update вернул true", h.update(true, 0.6, d, c) && h.active);
+            T::truth("повторный вызов с условием — true не повторяется", !h.update(true, 0.7, d, c) && h.active);
+            T::truth("условие пропало на 1,0 с (до 1,7 с): ещё активна", !h.update(false, 1.2, d, c) && !h.update(false, 1.7, d, c) && h.active);
+            h.update(false, 1.71, d, c);
+            T::truth("1,71 с (> 1,0 с без условия): снята", !h.active);
+            AssistHysteresis g;
+            g.update(true, 0.0, d, c);
+            g.update(true, 0.3, d, c);
+            g.update(false, 0.4, d, c);  // неактивна + нет условия → сброс начала
+            g.update(true, 0.5, d, c);
+            T::truth("короткое условие с перерывом: отсчёт задержки заново (0,9 с — нет, 1,01 с — да)",
+                     !g.update(true, 0.9, d, c) && g.update(true, 1.01, d, c));
+        }
+
+        VT_SECTION("Помощь по углу в полёте: Q_ASSIST_ANGLE из .param, ложных включений нет");
+        {
+            const ArduTransitionParams up = arduTransitionParams(parseArduParamFile(T::readFile(T::dataDir() + "/params/VTOL_rev7_ArduPilot.param")));
+            T::near("Q_ASSIST_ANGLE по умолчанию ArduPilot (в файле нет) = 30°", up.assistAngleDeg, 30, 0);
+            T::near("Q_ASSIST_DELAY по умолчанию = 0,5 с", up.assistDelayS, 0.5, 0);
+            const ArduTransitionParams q = arduTransitionParams(parseArduParamFile("Q_ASSIST_ANGLE,15\nQ_ASSIST_DELAY,1.5\n"));
+            T::truth("Q_ASSIST_ANGLE и Q_ASSIST_DELAY читаются", q.assistAngleDeg == 15 && q.assistDelayS == 1.5);
+        }
+
         VT_SECTION("Tilt-tri ред. 7.4 (параметры пользователя): висение, отказ заднего — ACAI ≤ 0 → потеря управления");
         const Aircraft tt = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
         const std::string paramFile = T::dataDir() + "/params/VTOL_rev7_ArduPilot.param";
@@ -252,6 +284,8 @@ int main() {
             T::within("крен после отказа, °", roll, 0, 10);
             T::within("потеря высоты, м", dh, -1e9, 1.0);
             T::within("V не ниже Q_ASSIST_SPEED 16 (помощь не нужна)", T::scalar(pr, "oei_fail_airspeed_min_mps"), 16, 1e9);
+            T::truth("помощь не включалась (крен < ROLL_LIMIT_DEG 35 + 5°, Q_ASSIST_ANGLE 30° по умолчанию)",
+                     !pr.scalars.count("trans_t_assist_s"));
         }
 
         VT_SECTION("Опции решателя: failRotor без failTime — ошибка; неизвестный ротор — предупреждение");
