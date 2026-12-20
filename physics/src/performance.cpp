@@ -255,6 +255,8 @@ public:
                 makeOption("mass", "Масса, кг", "", "если в проекте нет масс"),
                 makeOption("allocation", "Распределение тяги лишних роторов", "minpower",
                            "minpower — минимум P_эл при тяге ≥ 0; minnorm — шаг минимальной нормы (зависит от начального приближения)"),
+                makeOption("allocTol", "Точность распределения по мощности", "1e-3",
+                           "доля P: остановка спуска; 1e-4 — без шума по гладким параметрам (σ 0.002 Вт против 0.06…0.2), но примерно вдвое дольше"),
                 makeOption("rotorSet", "Работающие роторы", "all", "all — все; auto — набор с наименьшей мощностью; id через запятую"),
                 makeOption("motorPowerMaxW", "Макс. эл. мощность мотора, Вт", "",
                            "пусто — паспортный maxCurrent мотора (ток); без него — только предел оборотов модели electric"),
@@ -281,6 +283,7 @@ public:
             TrimOptions to;
             to.allocation = optStr(o, "allocation", "minpower") == "minnorm" ? TrimOptions::Allocation::MinNorm
                                                                              : TrimOptions::Allocation::MinPower;
+            to.allocTolRel = optNum(o, "allocTol", 1e-3);
             to.massOverride = optNum(o, "mass", 0);
 
             const double m = totalMass(ac, fc, to.massOverride);
