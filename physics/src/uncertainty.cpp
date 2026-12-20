@@ -565,11 +565,12 @@ void scalePolarRows(std::vector<std::array<double, 4>>& rows, double kClMax, dou
 // Решатель
 namespace {
 
-const char* kVersion = "0.1.5";
+const char* kVersion = "0.1.6";
 // σ шума мощности балансировки (замер МНК по 21 trim по массе ±0,4 кг, tilt-tri, test_uncertainty): с точным решением
 // глубокого срыва полос VLM (physics PR 56) висение с обдувом σ < 0,005 Вт, max 0,01 Вт (было σ 1,9–2,6 Вт, max 5 Вт);
-// крейсер 20 м/с σ 0,23 Вт, max 0,44 Вт (2026-12-20)
-constexpr double kCruiseTrimPowerNoiseW = 0.3;
+// крейсер 20 м/с σ 0,23 Вт, max 0,44 Вт при allocTol 1e-3; с allocTol 1e-4 (trimOptions, physics PR 61) σ 0,031 Вт,
+// max 0,07 Вт (test_uncertainty, 2026-12-20)
+constexpr double kCruiseTrimPowerNoiseW = 0.05;
 constexpr double kHoverTrimPowerNoiseW = 0.01;
 constexpr double kNoSlipPowerNoiseW = 0.01;
 
@@ -615,6 +616,13 @@ PointResult runSolver(const std::string& id, const Aircraft& ac, const FlightCon
         throw std::runtime_error(t);
     }
     return pr;
+}
+
+// trim для конечных разностей: допуск остановки распределения MinPower 1e-4 (шум крейсера σ 0,23 → 0,002 Вт,
+// physics PR 61; 3e-4 немонотонен), если не задан пользователем
+std::map<std::string, std::string> trimOptions(std::map<std::string, std::string> o) {
+    if (!o.count("allocTol")) o["allocTol"] = "1e-4";
+    return o;
 }
 
 double scalarOr(const PointResult& pr, const std::string& k) {
@@ -732,7 +740,7 @@ UncertaintyOutputs quantities(const Context& c, const Aircraft& ac, const Flight
         PointResult d;
         bool ok = true;
         if (c.base == "trim") {
-            PointResult t = runSolver("trim", ac, fc, o);
+            PointResult t = runSolver("trim", ac, fc, trimOptions(o));
             if (scalarOr(t, "trim_converged") == 1 && scalarOr(t, "trim_feasible") == 1) {
                 put("power_cruise_W", scalarOr(t, "power_electric_W"));
                 put("trim_alpha_deg", scalarOr(t, "trim_alpha_deg"));
@@ -760,7 +768,7 @@ UncertaintyOutputs quantities(const Context& c, const Aircraft& ac, const Flight
         FlightCondition fh = hoverCondition(ac, fc);
         auto oh = o;
         if (c.hoverNoSlip) oh["slipstream"] = "0";
-        PointResult t = runSolver("trim", ac, fh, oh);
+        PointResult t = runSolver("trim", ac, fh, trimOptions(oh));
         if (scalarOr(t, "trim_converged") == 1 && scalarOr(t, "trim_feasible") == 1) {
             put("power_hover_W", scalarOr(t, "power_electric_W") * (c.hoverNoSlip ? c.hoverSlipRatio : 1.0));
             PointResult b = runSolver("bemt", ac, t.condition, o);
@@ -872,7 +880,7 @@ public:
                 makeOption("step", "Шаг разности, доля σ", "0.5", ""),
                 makeOption("noiseRatio", "Разность мощности ≥ шумов trim", "60",
                            "для мощностей шаг по входу растёт (до 2σ), пока разность не станет ≥ стольких σ шума балансировки "
-                           "(крейсер 0,3 Вт, висение 0,01 Вт); погрешность производной (95 %) 2√2/noiseRatio, при 60 — 4,7 %; линейность сверяется с половинным шагом"),
+                           "(trim с allocTol 1e-4: висение 0,01 Вт, крейсер 0,05 Вт); погрешность производной (95 %) 2√2/noiseRatio, при 60 — 4,7 %; линейность сверяется с половинным шагом"),
                 makeOption("threads", "Потоков", "0", "0 — по числу ядер (до 8)"),
                 makeOption("check.static_margin_p05_min", "Порог запаса при p05", "0", "доля САХ")});
         return i;
