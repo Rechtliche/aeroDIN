@@ -136,8 +136,9 @@ AircraftEval evaluateAircraft(const Aircraft& acIn, const FlightCondition& fc, c
             ev.pr.messages.push_back(makeMessage(
                 Message::Level::Warning,
                 "толстые профили без внешних поляр: " + list +
-                    ". Встроенный расчёт профиля завышает Cl толстых сечений (против XFOIL при α 4°, Re 1e6: t/c 18 % "
-                    "+10 %, 24 % +26 %) и занижает Cd; задайте поляры XFOIL или продувки (Airfoil.polars)"));
+                    ". Встроенный расчёт профиля против XFOIL: Cd занижен (t/c 18 %: −16…−26 %, 24 %: −29…−45 %; при Re ≈ 3·10⁵ "
+                    "ошибка Cd больше, чем Cl), Cl завышен (t/c 18 %: до +10 %, 24 %: до +26 % при Re 1e6). "
+                    "Задайте поляры XFOIL или продувки (Airfoil.polars)"));
         }
     }
     const Vec3 Om = omegaToGeom(fc.omega);
