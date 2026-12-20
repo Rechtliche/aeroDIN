@@ -67,6 +67,8 @@ ArduTransitionParams arduTransitionParams(const std::map<std::string, double>& p
     get("Q_TRANS_DECEL", a.transDecel);
     get("Q_TRANS_FAIL", a.transFailS);
     get("Q_ASSIST_SPEED", a.assistSpeed);
+    get("Q_ASSIST_ANGLE", a.assistAngleDeg);
+    get("Q_ASSIST_DELAY", a.assistDelayS);
     get("Q_TRAN_PIT_MAX", a.tranPitMaxDeg);
     get("Q_ANGLE_MAX", a.angleMaxDeg, 0.01);
     get("Q_A_ANGLE_MAX", a.angleMaxDeg, 0.01);
@@ -124,6 +126,23 @@ const char* transitionPhaseName(TransitionPhase p) {
         case TransitionPhase::HoverAfter: return "висение после";
     }
     return "";
+}
+
+bool AssistHysteresis::update(bool trigger, double t, double delayS, double clearS) {
+    bool ret = false;
+    if (trigger) {
+        lastS = t;
+        if (startS < 0) startS = t;
+        if (t - startS > delayS) {
+            ret = !active;
+            active = true;
+        }
+    } else if (active) {
+        if (lastS < 0 || t - lastS > clearS) reset();
+    } else {
+        reset();
+    }
+    return ret;
 }
 
 namespace {
@@ -248,6 +267,11 @@ struct Autopilot {
     double evForward = TransitionResult::nan, evTimer = TransitionResult::nan, evDone = TransitionResult::nan,
            evFail = TransitionResult::nan, evBack = TransitionResult::nan, evHover = TransitionResult::nan;
     bool finished = false;
+    double evRotorFail = TransitionResult::nan, evAssist = TransitionResult::nan, evAngleAssist = TransitionResult::nan;
+    // VTOL_Assist::Assist_Hysteresis для помощи по углу; заданные углы прошлого вызова (ошибка регулятора)
+    AssistHysteresis angleError;
+    double lastPhiC = 0, lastThetaC = 0;
+    TransitionPhase failPhase = TransitionPhase::Hover;
     // журнал по вызовам (t, фаза, газ, насыщения)
     struct Log { double t; TransitionPhase ph; double thrPct; bool rpmSat, ctlSat; };
     std::vector<Log> log;
@@ -297,6 +321,37 @@ struct Autopilot {
 
         // ---------------- автомат фаз
         auto enter = [&](TransitionPhase p) { phase = p; tPhase = t; };
+        // помощь VTOL (VTOL_Assist::should_assist): по скорости — сразу; по углу — с Q_ASSIST_DELAY и гистерезисом.
+        // Считается в режимах самолёта (AIRSPEED_WAIT, TIMER, DONE), только при Q_ASSIST_SPEED > 0.
+        bool assist = false;
+        {
+            const bool fwMode = phase == TransitionPhase::AirspeedWait || phase == TransitionPhase::Timer ||
+                                phase == TransitionPhase::FixedWing;
+            if (fwMode && ap.assistSpeed > 0) {
+                const bool speedAssist = V < ap.assistSpeed;
+                bool angleTrig = false;
+                if (ap.assistAngleDeg > 0) {
+                    const double phD = rad2deg(phi), thD = rad2deg(theta);
+                    const bool insideEnv = std::abs(phD) <= ap.rollMaxDeg + 5 && thD < ap.pitchMaxDeg + 5 && thD > ap.pitchMinDeg - 5;
+                    const bool insideErr = std::abs(rad2deg(wrapPi(lastPhiC - phi))) < ap.assistAngleDeg &&
+                                           std::abs(rad2deg(wrapPi(lastThetaC - theta))) < ap.assistAngleDeg;
+                    angleTrig = !insideEnv && !insideErr;
+                }
+                if (angleError.update(angleTrig, t, ap.assistDelayS, 2 * ap.assistDelayS) && std::isnan(evAngleAssist)) evAngleAssist = t;
+                assist = speedAssist || angleError.active;
+            } else {
+                angleError.reset();
+            }
+        }
+        if ((phase == TransitionPhase::FixedWing || phase == TransitionPhase::Timer) && assist) {
+            if (phase == TransitionPhase::FixedWing) {  // моторы VTOL стояли: начинают с тяги висения по весу
+                iVz = 0;
+                initVtolThrust(0.0);
+            }
+            enter(TransitionPhase::AirspeedWait);
+            if (std::isnan(evAssist)) evAssist = t;
+            tTransStart = t;
+        }
         switch (phase) {
             case TransitionPhase::Hover:
                 if (opt.profile != "back" && t >= opt.hoverHoldS) {
@@ -307,10 +362,10 @@ struct Autopilot {
                 break;
             case TransitionPhase::AirspeedWait:
                 if (ap.transFailS > 0 && t - tTransStart > ap.transFailS && std::isnan(evFail)) evFail = t;
-                // SLT_Transition: V > AIRSPEED_MIN и помощь не нужна (V ≥ Q_ASSIST_SPEED)
-                if (V > ap.airspeedMin && !(ap.assistSpeed > 0 && V < ap.assistSpeed)) {
+                // SLT_Transition: V > AIRSPEED_MIN и помощь не нужна (ни по скорости, ни по углу)
+                if (V > ap.airspeedMin && !assist) {
                     enter(TransitionPhase::Timer);
-                    evTimer = t;
+                    if (std::isnan(evTimer)) evTimer = t;
                     tTimerStart = t;
                     airspeedReachedTilt = apTiltCur;
                     double sumT = 0, sumMax = 0;
@@ -326,7 +381,7 @@ struct Autopilot {
                 const bool tiltDone = rotorsTiltCount() > 0 && tiltAchievedForward();
                 if (tiltDone || (rotorsTiltCount() == 0 && t - tTimerStart > tt)) {
                     enter(TransitionPhase::FixedWing);
-                    evDone = t;
+                    if (std::isnan(evDone)) evDone = t;
                     doneFlag = true;
                     // TECS: минимальный газ = газ роторов вперёд (без провала)
                     iThr = thr - thrCruise;
@@ -508,6 +563,8 @@ struct Autopilot {
 
         // ---------------- роторы
         in.controlsDeg = ctl;
+        lastPhiC = phiC;
+        lastThetaC = thetaC;
         bool rpmSat = false;
         const bool timer = phase == TransitionPhase::Timer;
         // наклоны
@@ -575,6 +632,10 @@ struct Autopilot {
             if (on && ri.vtol && (vtolActive || timer)) wcmd = std::max(wcmd, ri.wMin);
             if (wcmd >= ri.wLim * (1 - 1e-6)) { wcmd = ri.wLim; if (on) rpmSat = true; }
             st.enabled = on && wcmd > 0;
+            if (!opt.failRotor.empty() && opt.failTimeS >= 0 && t >= opt.failTimeS - 1e-9 && ri.r->id == opt.failRotor) {
+                st.enabled = false;  // отказ: мотор остановлен, винт с сопротивлением (stoppedRotorCd)
+                if (std::isnan(evRotorFail)) { evRotorFail = t; failPhase = phase; }
+            }
             st.rpm = st.enabled ? wcmd * 60 / (2 * kPi) : 0;
             in.rotors[ri.r->id] = st;
             in.tiltRateDegS[ri.r->id] = 0;
@@ -993,6 +1054,14 @@ TransitionResult simulateTransition(const Aircraft& ac, const FlightCondition& b
         }
         s = r.samples.back().s;
         tNow += chunk;
+        if (!std::isnan(A.evRotorFail)) {
+            const SimSample& l = r.samples.back();
+            if (std::abs(l.phiDeg) > 90 || std::abs(l.thetaDeg) > 80) {
+                res.lostControl = true;
+                res.note = "потеря управления после отказа " + opt.failRotor;
+                break;
+            }
+        }
         in0 = A.last;  // следующий отрезок начинается с последних входов
     }
     res.sim.ok = !res.sim.samples.empty();
@@ -1018,6 +1087,11 @@ TransitionResult simulateTransition(const Aircraft& ac, const FlightCondition& b
     res.forwardDone = opt.profile != "back" && !std::isnan(res.tDone);
     res.backDone = !std::isnan(res.tHoverReached);
     res.transFail = !std::isnan(A.evFail);
+    res.tAssist = A.evAssist;
+    res.tAngleAssist = A.evAngleAssist;
+    if (!std::isnan(res.tAssist))
+        for (std::size_t i = 1; i < A.log.size(); ++i)
+            if (A.log[i - 1].t >= res.tAssist - 1e-9 && A.log[i - 1].ph == TransitionPhase::AirspeedWait) res.assistS += A.log[i].t - A.log[i - 1].t;
 
     // ---------- показатели
     auto window = [&](double t0, double t1, double& dist, double& hMin, double& hMax, double& aMax, double& thMin,
@@ -1065,6 +1139,30 @@ TransitionResult simulateTransition(const Aircraft& ac, const FlightCondition& b
         res.backDuration = t1 - res.tBackStart;
     }
     for (const auto& smp : res.sim.samples) res.rollAbsMax = std::max(res.rollAbsMax, std::abs(smp.phiDeg));
+    if (!opt.failRotor.empty() && opt.failTimeS >= 0 && std::isnan(A.evRotorFail)) {
+        bool known = false;
+        for (const auto& ri : A.rotors) known |= ri.r->id == opt.failRotor;
+        if (!known) res.note = "failRotor: нет работающего ротора «" + opt.failRotor + "»";
+    }
+    if (!std::isnan(A.evRotorFail)) {
+        res.tFail = A.evRotorFail;
+        res.failPhase = A.failPhase;
+        const SimSample* s0 = nullptr;
+        for (const auto& smp : res.sim.samples) {
+            if (smp.t < res.tFail - 1e-9) continue;
+            if (!s0) {
+                s0 = &smp;
+                res.failRollMax = 0;
+                res.failPitchDev = 0;
+                res.failHeightLoss = 0;
+                res.failSpeedMin = smp.airspeed;
+            }
+            res.failRollMax = std::max(res.failRollMax, std::abs(smp.phiDeg));
+            res.failPitchDev = std::max(res.failPitchDev, std::abs(smp.thetaDeg - s0->thetaDeg));
+            res.failHeightLoss = std::max(res.failHeightLoss, s0->height - smp.height);
+            res.failSpeedMin = std::min(res.failSpeedMin, smp.airspeed);
+        }
+    }
     for (std::size_t i = 1; i < A.log.size(); ++i)
         if (A.log[i].ctlSat && A.log[i].ph != TransitionPhase::Hover && A.log[i].ph != TransitionPhase::HoverAfter)
             res.surfaceSatS += A.log[i].t - A.log[i - 1].t;
@@ -1074,6 +1172,15 @@ TransitionResult simulateTransition(const Aircraft& ac, const FlightCondition& b
 
 // ------------------------------------------------------------------ решатель
 namespace {
+
+// число для текста находки: 2 знака после запятой (std::to_string даёт 6)
+std::string num(double v, int prec = 2) {
+    std::ostringstream os;
+    os.setf(std::ios::fixed);
+    os.precision(prec);
+    os << v;
+    return os.str();
+}
 
 class TransitionSolver final : public ISolver {
 public:
@@ -1104,6 +1211,8 @@ public:
                 makeOption("windE", "Ветер на восток, м/с", "0", ""),
                 makeOption("groundEffect", "Влияние земли", "0", ""),
                 makeOption("jointQuantDeg", "Шаг углов поворотных узлов, °", "1", ""),
+                makeOption("failRotor", "Отказ мотора: ротор", "", "id ротора; пусто — без отказа"),
+                makeOption("failTime", "Отказ мотора: время, с", "", "от начала расчёта (в любой фазе)"),
                 makeOption("mass", "Масса, кг", "", "если в проекте нет масс"),
                 makeOption("nSpanWing", "Панелей по размаху (крыло)", "12", ""),
                 makeOption("nChord", "Панелей по хорде", "3", ""),
@@ -1135,6 +1244,9 @@ public:
             to.hoverAfterS = optNum(o, "hoverAfter", 3);
             to.tMaxS = optNum(o, "tMax", 90);
             to.massOverride = optNum(o, "mass", 0);
+            to.failRotor = optStr(o, "failRotor", "");
+            to.failTimeS = optNum(o, "failTime", -1);
+            if (!to.failRotor.empty() && to.failTimeS < 0) throw std::invalid_argument("failRotor задан без failTime");
             to.sim.dt = optNum(o, "dt", 0.02);
             to.sim.outputEvery = static_cast<int>(optNum(o, "outputEvery", 2));
             to.sim.windNED = {optNum(o, "windN", 0), optNum(o, "windE", 0), 0};
@@ -1208,6 +1320,9 @@ private:
         pr.scalars["trans_forward_done"] = r.forwardDone;
         pr.scalars["trans_back_done"] = r.backDone;
         pr.scalars["trans_fail_timeout"] = r.transFail;
+        put("trans_t_assist_s", r.tAssist);
+        put("trans_t_angle_assist_s", r.tAngleAssist);
+        pr.scalars["trans_assist_s"] = r.assistS;
         if (r.forwardDone) {
             put("trans_fwd_duration_s", r.tDone - r.tForwardStart);
             put("trans_fwd_airspeed_wait_s", r.tTimer - r.tForwardStart);
@@ -1244,8 +1359,10 @@ private:
 
         // находки
         using S = DesignFinding::Severity;
-        const bool wantFwd = to.profile != "back", wantBack = to.profile != "forward";
-        if (r.sim.hitGround)
+        // при отказе мотора исход описывает находка oei_* ниже, «переход не завершён» не дублируется
+        const bool failed = !std::isnan(r.tFail);
+        const bool wantFwd = to.profile != "back" && !failed, wantBack = to.profile != "forward" && !failed;
+        if (r.sim.hitGround && !failed)
             pr.findings.push_back(makeFinding(S::Critical, "transition_not_completed", "transition",
                                               "Аппарат коснулся земли во время перехода", "", to.height0, 0, "м",
                                               "Увеличьте высоту перехода, запас тяги VTOL или Q_TRANSITION_MS"));
@@ -1253,7 +1370,7 @@ private:
             pr.findings.push_back(makeFinding(
                 S::Critical, "transition_not_completed", "transition",
                 std::isnan(r.tTimer) ? "Переход вперёд не завершён: воздушная скорость не достигла AIRSPEED_MIN = " +
-                                           std::to_string(to.ap.airspeedMin) + " м/с"
+                                           num(to.ap.airspeedMin) + " м/с"
                                      : "Переход вперёд не завершён за отведённое время",
                 "", std::isnan(r.tTimer) ? 0.0 : 1.0, 0, "",
                 "Проверьте Q_TILT_MAX, запас тяги и AIRSPEED_MIN; при Q_TRANS_FAIL > 0 ArduPilot прервёт переход"));
@@ -1269,26 +1386,50 @@ private:
         const double loss = std::max(std::isfinite(lossF) ? lossF : 0.0, std::isfinite(lossB) ? lossB : 0.0);
         if (loss > hWarn)
             pr.findings.push_back(makeFinding(S::Warning, "transition_height_loss", "transition",
-                                              "Потеря высоты при переходе " + std::to_string(loss) + " м", "", loss, hWarn, "м",
+                                              "Потеря высоты при переходе " + num(loss) + " м", "", loss, hWarn, "м",
                                               "Начинайте переход выше; проверьте тягу VTOL в TIMER (Q_TRANSITION_MS) и тангаж"));
         const double gainF = r.fwdHeightMax - to.height0, gainB = r.backHeightMax - to.height0;
         const double gain = std::max(std::isfinite(gainF) ? gainF : 0.0, std::isfinite(gainB) ? gainB : 0.0);
         if (gain > gainWarn)
             pr.findings.push_back(makeFinding(
                 S::Warning, "transition_height_gain", "transition",
-                "Набор высоты при переходе " + std::to_string(gain) + " м" +
+                "Набор высоты при переходе " + num(gain) + " м" +
                     (std::isfinite(gainB) && gainB >= gain - 1e-9 ? " (обратный переход: крыло несёт при тангаже торможения, роторы VTOL на Q_M_SPIN_MIN)" : ""),
                 "", gain, gainWarn, "м",
                 "Меньше Q_TRANS_DECEL или Q_BACKTRANS_MS побольше; сверить с логом (QTUN: высота и тангаж при обратном переходе)"));
         const double sat = std::max(std::isfinite(r.fwdRpmSatS) ? r.fwdRpmSatS : 0.0, std::isfinite(r.backRpmSatS) ? r.backRpmSatS : 0.0);
         if (sat > satWarn)
             pr.findings.push_back(makeFinding(S::Warning, "transition_motor_saturation", "transition",
-                                              "Моторы VTOL на пределе оборотов (Q_M_SPIN_MAX) " + std::to_string(sat) +
+                                              "Моторы VTOL на пределе оборотов (Q_M_SPIN_MAX) " + num(sat) +
                                                   " с. В конце наклона вперёд это свойство логики ArduPilot: tilt_compensate "
                                                   "умножает тягу поворотных на 1/cos наклона",
                                               "", sat, satWarn, "с",
                                               "Сверить с логом полёта (RCOU, QTUN в конце перехода); запас тяги — Q_TILT_MAX, масса"));
-        if (!r.ok && !r.sim.hitGround) pr.status = Status::Error;
+        if (!std::isnan(r.tFail)) {
+            put("oei_t_fail_s", r.tFail);
+            pr.scalars["oei_fail_phase"] = static_cast<double>(r.failPhase);
+            pr.scalars["oei_lost_control"] = r.lostControl;
+            put("oei_fail_roll_max_deg", r.failRollMax);
+            put("oei_fail_pitch_dev_deg", r.failPitchDev);
+            put("oei_fail_height_loss_m", r.failHeightLoss);
+            put("oei_fail_airspeed_min_mps", r.failSpeedMin);
+            if (r.lostControl || r.sim.hitGround)
+                pr.findings.push_back(makeFinding(
+                    S::Critical, "oei_uncontrollable", "control",
+                    "Отказ мотора " + to.failRotor + " в фазе «" + transitionPhaseName(r.failPhase) + "» (t = " + num(r.tFail) +
+                        " с): " + (r.lostControl ? "потеря управления" : "касание земли") + ", крен до " + num(r.failRollMax) + "°",
+                    "rotor:" + to.failRotor, r.failRollMax, 60, "°",
+                    "запас тяги и момента у остальных роторов (решатель oei), высота над землёй, обнаружение отказа в автопилоте"));
+            else if (r.failHeightLoss > hWarn)
+                pr.findings.push_back(makeFinding(
+                    S::Warning, "transition_height_loss", "transition",
+                    "После отказа мотора " + to.failRotor + " потеря высоты " + num(r.failHeightLoss) + " м", "rotor:" + to.failRotor,
+                    r.failHeightLoss, hWarn, "м", "запас тяги остальных роторов; высота, на которой выполняется режим"));
+        } else if (!to.failRotor.empty()) {
+            pr.messages.push_back(makeMessage(Message::Level::Warning, "transition: отказ " + to.failRotor + " не наступил (" + r.note + ")"));
+        }
+        if (r.lostControl) pr.status = Status::Ok;
+        if (!r.ok && !r.sim.hitGround && !r.lostControl) pr.status = Status::Error;
     }
 };
 
