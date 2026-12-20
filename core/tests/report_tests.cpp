@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -251,6 +252,13 @@ TEST(avl_st_references_real_file) {
     r = get("Xnp_m");
     CHECK(r && r->value == 0.834031 && r->tolerance == 0.003 && !r->relative);
     CHECK(refs[0].caseId == "cruise_20" && refs[0].source == "AVL st_full_20.txt");
+    // шапка: условия эталона
+    const auto& c = refs[0].conditions;
+    CHECK(c && c->Sref == 0.951 && c->Cref == 0.322 && c->Bref == 3.0 && c->Xref == 0.79414 && c->Zref == 0.12238);
+    CHECK(c && c->Yref == -0.15639E-05 && c->alphaDeg == 2.86518 && c->betaDeg == 0.0 && c->mach == 0.0);
+    CHECK(c && c->controlsDeg.size() == 3 && c->controlsDeg.at("elevator") == -4.80131 && c->controlsDeg.at("aileron") == -0.00007);
+    CHECK(c && c->configuration.rfind("VTOL tilt-tri rev7.2", 0) == 0);
+    for (const auto& x : refs) CHECK(x.conditions == c);  // одна шапка на все величины файла
     // не ST-файл
     const fs::path ft = fs::path(VTOL_DATA_DIR) / "avl/results/ft_cl064_20ms.txt";
     if (fs::exists(ft)) CHECK_THROWS(referencesFromAvlSt(ft.string(), "x", 0));
@@ -289,6 +297,86 @@ TEST(read_references_json) {
     }
     CHECK_THROWS(readReferences((d / "bad2.json").string()));
     CHECK_THROWS(readReferences((d / "нет.json").string()));
+}
+
+static const ReportBlock* findBlock(const ReportDocument& d, ReportBlock::Kind k, const std::string& textPart);
+
+// Вывод ST AVL с заданной шапкой (тот же вид, что у AVL 3.5x)
+static std::string writeSt(const std::string& name, double sref, double alpha, double mach, double elev) {
+    char buf[2048];
+    std::snprintf(buf, sizeof buf,
+                  " ---------------------------------------------------------------\n"
+                  " Vortex Lattice Output -- Total Forces\n\n"
+                  " Configuration: Test plane\n"
+                  "     # Surfaces =   2\n\n"
+                  "  Sref = %.5f       Cref = 0.25000       Bref =  2.0000    \n"
+                  "  Xref = 0.00000       Yref = 0.00000       Zref = 0.00000    \n\n"
+                  " Run case:  -unnamed-\n\n"
+                  "  Alpha =   %.5f     pb/2V =  -0.00000     p'b/2V =  -0.00000\n"
+                  "  Beta  =   0.00000     qc/2V =   0.00000\n"
+                  "  Mach  =     %.3f     rb/2V =  -0.00000     r'b/2V =  -0.00000\n\n"
+                  "  CLtot =   0.40000\n"
+                  "  CLff  =   0.39000     CDff  = 0.0100000    | Trefftz\n"
+                  "  CYff  =  -0.00000         e =    0.9000    | Plane  \n\n"
+                  "   elevator        =  %.5f\n\n"
+                  " ---------------------------------------------------------------\n\n"
+                  " Stability-axis derivatives...\n\n"
+                  " z' force CL |    CLa =   5.100000    CLb =   0.000000\n"
+                  " Neutral point  Xnp =   0.300000\n",
+                  sref, alpha, mach, elev);
+    const fs::path f = tmp() / name;
+    std::ofstream(f) << buf;
+    return f.string();
+}
+
+TEST(avl_conditions_mismatch_verdict) {
+    Aircraft ac = plane();
+    std::vector<CaseResult> res = {alphaResult()};  // точка 2: α 1°, V 20 м/с (M 0,059), рулей нет
+    auto first = [&](const std::string& f, const std::map<std::string, std::string>& m = {}) {
+        auto refs = referencesFromAvlSt(f, "polar", 1, m);
+        return compare(refs[0], res, &ac);  // CLa 5,1 против нашего 5,0: −1,96 % при допуске 3 %
+    };
+    using V = ReportComparison::Verdict;
+    // те же условия (Mach 0 против 0,059: множитель П–Г отличается на 0,17 % < 0,5 %) — обычный вердикт
+    ReportComparison c = first(writeSt("st_same.txt", 0.5, 1.0, 0.0, 0.0));
+    CHECK(c.ref.quantity == "CLa_rad" && c.verdict == V::Pass);
+    // без аппарата условия не проверяются (старое поведение)
+    CHECK(compare(referencesFromAvlSt(writeSt("st_s.txt", 0.52, 1.0, 0.0, 0.0), "polar", 1)[0], res).verdict == V::Pass);
+    // другой Sref (+4 %), другой α (+0,2°), Mach 0,3, руль −2° — «условия не совпадают» вместо Pass
+    CHECK(first(writeSt("st_sref.txt", 0.52, 1.0, 0.0, 0.0)).verdict == V::ConditionsMismatch);
+    CHECK(first(writeSt("st_sref_ok.txt", 0.502, 1.0, 0.0, 0.0)).verdict == V::Pass);  // 0,4 % — в пределах 0,5 %
+    CHECK(first(writeSt("st_alpha.txt", 0.5, 1.2, 0.0, 0.0)).verdict == V::ConditionsMismatch);
+    CHECK(first(writeSt("st_alpha_ok.txt", 0.5, 1.05, 0.0, 0.0)).verdict == V::Pass);
+    CHECK(first(writeSt("st_mach.txt", 0.5, 1.0, 0.3, 0.0)).verdict == V::ConditionsMismatch);
+    const std::string fe = writeSt("st_elev.txt", 0.5, 1.0, 0.0, -2.0);
+    CHECK(first(fe).verdict == V::ConditionsMismatch);  // у нас руля elevator нет → 0°
+    res[0].points[1].condition.controlsDeg["elev"] = -2.0;
+    CHECK(first(fe, {{"elevator", "elev"}}).verdict == V::Pass);  // соответствие имён из файла эталонов
+    CHECK(first(fe).verdict == V::ConditionsMismatch);           // без соответствия: elevator 0 и лишний elev −2
+    // строки таблицы условий
+    auto rows = checkConditions(*referencesFromAvlSt(fe, "polar", 1)[0].conditions, ac, res[0].points[1].condition);
+    int bad = 0;
+    for (const auto& r : rows) bad += !r.ok;
+    CHECK(bad == 2 && rows.size() == 11);  // 3 опорных + 3 точки моментов + α β Mach + elevator + лишний elev
+    // отчёт: таблица условий, вердикт, предупреждение; итог не считает такую сверку ни ок, ни провалом
+    ReportInput in;
+    in.aircraft = &ac;
+    in.cases = {alphaCase()};
+    in.results = {alphaResult()};
+    in.references = referencesFromAvlSt(writeSt("st_rep.txt", 0.52, 1.0, 0.0, 0.0), "polar", 1);
+    ReportDocument d = buildReport(in);
+    CHECK(d.comparisonsMismatched == 2 && d.comparisonsPassed == 0 && d.comparisonsFailed == 0);
+    const ReportBlock* t = findBlock(d, ReportBlock::Kind::Table, "Условия эталона: AVL st_rep.txt");
+    CHECK(t && t->table.rows[0][0] == "Sref, м²" && t->table.rows[0][5] == "НЕТ" && t->table.rowClass[0] == 3);
+    CHECK(t && t->table.rows.back()[1] == "Test plane");
+    CHECK(findBlock(d, ReportBlock::Kind::Note, "при других условиях") != nullptr);
+    CHECK(findBlock(d, ReportBlock::Kind::Note, "Условия эталона не совпадают") != nullptr);
+    CHECK(renderHtml(d).find("условия не совпадают") != std::string::npos);
+    // JSON: "controls" — соответствие рулей
+    const fs::path j = tmp() / "refs_ctl.json";
+    std::ofstream(j) << R"({"avl":[{"file":"st_elev.txt","case":"polar","point":2,"controls":{"elevator":"elev"}}]})";
+    auto jr = readReferences(j.string());
+    CHECK(!jr.empty() && jr[0].conditions && jr[0].conditions->controlMap.at("elevator") == "elev" && jr[0].point == 1);
 }
 
 static const ReportBlock* findBlock(const ReportDocument& d, ReportBlock::Kind k, const std::string& textPart) {

@@ -14,6 +14,8 @@
 //   любые scalars точки по своему имени. Синонимы: CLa = CLa_rad, Xnp = Xnp_m и т. п. (без суффикса единиц).
 #pragma once
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -22,6 +24,29 @@
 #include "vtol/engine.hpp"
 
 namespace vtol::core {
+
+// Условия, при которых посчитан эталон (шапка вывода ST программы AVL). Сверка производных имеет смысл только при
+// тех же опорных величинах, точке моментов, α, β, Mach и отклонениях рулей; иначе вердикт — «условия не совпадают».
+struct ReferenceConditions {
+    std::string source;                         // «AVL st_full_20.txt»
+    std::string configuration;                  // строка «Configuration:» файла AVL
+    std::optional<double> Sref, Cref, Bref;     // в единицах эталона (у нас — м², м)
+    std::optional<double> Xref, Yref, Zref;
+    std::optional<double> alphaDeg, betaDeg, mach;
+    std::map<std::string, double> controlsDeg;  // рули эталона по его именам
+    std::map<std::string, std::string> controlMap;  // имя руля эталона → имя нашего руля (пусто — то же имя)
+};
+
+// Пороги совпадения условий (проверяющий PR 53): опорные величины 0,5 %, точка моментов 1 мм, α, β и рули 0,1°,
+// Mach — по множителю Прандтля–Глауэрта 1/√(1−M²) с тем же порогом 0,5 % (≈ ΔM 0,1 при малых M).
+struct ConditionCheckRow {
+    std::string name;           // «Sref, м²», «α, °», «руль elevator → ruddervator_sym, °»
+    std::optional<double> ref;  // эталон
+    std::optional<double> ours;
+    std::string tolerance;      // «±0,5 %», «±1 мм»
+    bool ok = true;             // нет одного из значений — тоже не ок
+};
+std::vector<ConditionCheckRow> checkConditions(const ReferenceConditions& rc, const Aircraft& ac, const FlightCondition& fc);
 
 // Эталонное значение для таблицы «наш / эталон / отклонение».
 struct ReportReference {
@@ -32,6 +57,7 @@ struct ReportReference {
     double tolerance = -1;   // допуск; < 0 — без допуска (только отклонение, без вердикта)
     bool relative = true;    // допуск — доля |эталона| (0.03 = 3 %); false — в единицах величины
     std::string source;      // откуда эталон: «AVL st_full_20.txt», «аналитика Гельмбольда», «продувка NACA TR-640»
+    std::shared_ptr<const ReferenceConditions> conditions;  // для эталонов AVL; пусто — условия не проверяются
 };
 
 // Строка сверки после сопоставления с результатом.
@@ -41,7 +67,8 @@ struct ReportComparison {
     double ours = 0;
     double absDev = 0;       // ours − ref
     double relDev = 0;       // (ours − ref)/|ref|; NaN при ref = 0
-    enum class Verdict { NoTolerance, Pass, Fail, Missing } verdict = Verdict::Missing;
+    // ConditionsMismatch: эталон посчитан при других условиях (см. ReferenceConditions) — отклонение показано, вердикта нет.
+    enum class Verdict { NoTolerance, Pass, Fail, Missing, ConditionsMismatch } verdict = Verdict::Missing;
 };
 
 struct ReportTable {
@@ -81,7 +108,7 @@ struct ReportDocument {
     std::vector<ReportBlock> blocks;
     std::vector<ReportComparison> comparisons;  // то же, что в таблице сверки, для программ и тестов
     int warnings = 0, errors = 0;               // сообщений и замечаний уровня Warning / Error+Critical
-    int comparisonsPassed = 0, comparisonsFailed = 0, comparisonsMissing = 0;
+    int comparisonsPassed = 0, comparisonsFailed = 0, comparisonsMissing = 0, comparisonsMismatched = 0;
     int uncertaintyCases = 0;                   // случаев решателя uncertainty
     std::string program;                        // ReportOptions::programVersion
 };
@@ -125,19 +152,20 @@ std::vector<double> niceTicks(double lo, double hi, int maxTicks = 6);
 
 // Значение величины точки по имени (см. шапку файла). nullopt — не считалась.
 std::optional<double> quantityValue(const PointResult& p, const std::string& name);
-// Сверка: ищет случай и точку, считает отклонение и вердикт.
-ReportComparison compare(const ReportReference& ref, const std::vector<CaseResult>& results);
+// Сверка: ищет случай и точку, считает отклонение и вердикт. С аппаратом и ref.conditions проверяет условия эталона.
+ReportComparison compare(const ReportReference& ref, const std::vector<CaseResult>& results, const Aircraft* ac = nullptr);
 
 // Эталоны из файла JSON:
 // { "references": [ {"case": "cruise_20", "point": 8, "quantity": "CLa_rad", "value": 5.7667,
 //                    "tolerance": 0.03, "relative": true, "source": "AVL st_full_20.txt"} ],
 //   "avl": [ {"file": "data/avl/results/st_full_20.txt", "case": "cruise_20", "point": 8} ] }
 // "point" — номер точки с 1, как в окне и в отчёте (по умолчанию 1); в ReportReference::point — индекс с 0.
-// "avl" — вывод команды ST программы AVL: из него берутся CLa, CYb, Clb, Cma, Cnb, CLq, Cmq, Clp, Cnr,
+// "avl" — вывод команды ST программы AVL (можно "controls": {"elevator": "ruddervator_sym"} — соответствие рулей): из него берутся CLa, CYb, Clb, Cma, Cnb, CLq, Cmq, Clp, Cnr,
 // Clr, Cnp и Xnp с допусками CONTRIBUTING.md (CLa, Cma, Cnb, Clb 3 %; Xnp ±3 мм; остальные без допуска).
 // Пути — относительно файла эталонов. Бросает std::runtime_error с понятным текстом.
 std::vector<ReportReference> readReferences(const std::string& path);
-std::vector<ReportReference> referencesFromAvlSt(const std::string& stFile, const std::string& caseId, int pointIndex);
+std::vector<ReportReference> referencesFromAvlSt(const std::string& stFile, const std::string& caseId, int pointIndex,
+                                                const std::map<std::string, std::string>& controlMap = {});
 
 // ---- графики и таблицы одной точки: те же, что в отчёте; окно программы рисует их на своих вкладках ----
 bool reportChartHasData(const ReportChart& c);

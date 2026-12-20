@@ -11,6 +11,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <stdexcept>
 
 #include "vtol/core/json.hpp"
@@ -273,7 +274,62 @@ std::optional<double> quantityValue(const PointResult& p, const std::string& nam
     return std::nullopt;
 }
 
-ReportComparison compare(const ReportReference& ref, const std::vector<CaseResult>& results) {
+std::vector<ConditionCheckRow> checkConditions(const ReferenceConditions& rc, const Aircraft& ac, const FlightCondition& fc) {
+    std::vector<ConditionCheckRow> out;
+    auto rel = [&](const char* name, std::optional<double> r, double o) {
+        ConditionCheckRow row;
+        row.name = name;
+        row.ref = r;
+        row.ours = o;
+        row.tolerance = "±0,5 %";
+        row.ok = r && std::abs(o - *r) <= 0.005 * std::max(std::abs(*r), 1e-12);
+        out.push_back(row);
+    };
+    auto absd = [&](const std::string& name, std::optional<double> r, std::optional<double> o, double tol, const char* tolText) {
+        ConditionCheckRow row;
+        row.name = name;
+        row.ref = r;
+        row.ours = o;
+        row.tolerance = tolText;
+        row.ok = r && o && std::abs(*o - *r) <= tol * (1 + 1e-9);
+        out.push_back(row);
+    };
+    rel("Sref, м²", rc.Sref, ac.refArea);
+    rel("Cref, м", rc.Cref, ac.refChord);
+    rel("Bref, м", rc.Bref, ac.refSpan);
+    absd("Xref, м", rc.Xref, ac.refPoint.x, 0.001, "±1 мм");
+    absd("Yref, м", rc.Yref, ac.refPoint.y, 0.001, "±1 мм");
+    absd("Zref, м", rc.Zref, ac.refPoint.z, 0.001, "±1 мм");
+    absd("α, °", rc.alphaDeg, fc.alphaDeg, 0.1, "±0,1°");
+    absd("β, °", rc.betaDeg, fc.betaDeg, 0.1, "±0,1°");
+    {
+        ConditionCheckRow row;
+        row.name = "Mach";
+        row.ref = rc.mach;
+        row.ours = fc.atm.a > 0 ? fc.airspeed / fc.atm.a : 0.0;
+        row.tolerance = "1/√(1−M²) ±0,5 %";
+        auto pg = [](double m) { return m < 0.99 ? 1 / std::sqrt(1 - m * m) : kNaN; };
+        row.ok = rc.mach && std::abs(pg(*row.ours) - pg(*rc.mach)) <= 0.005 * pg(*rc.mach);
+        out.push_back(row);
+    }
+    // рули: каждый руль эталона против нашего (по соответствию имён или по тому же имени; нет у нас — 0°),
+    // и каждый наш отклонённый руль, которого нет в эталоне (у эталона он 0°)
+    std::set<std::string> covered;
+    for (const auto& [name, deg] : rc.controlsDeg) {
+        auto m = rc.controlMap.find(name);
+        const std::string ours = m != rc.controlMap.end() ? m->second : name;
+        covered.insert(ours);
+        auto it = fc.controlsDeg.find(ours);
+        const double od = it != fc.controlsDeg.end() ? it->second : 0.0;
+        absd("руль " + name + (ours != name ? " → " + ours : "") + (it == fc.controlsDeg.end() ? " (у нас нет, 0)" : "") + ", °", deg, od,
+             0.1, "±0,1°");
+    }
+    for (const auto& [name, deg] : fc.controlsDeg)
+        if (!covered.count(name) && std::abs(deg) > 1e-12) absd("руль " + name + " (в эталоне нет, 0), °", 0.0, deg, 0.1, "±0,1°");
+    return out;
+}
+
+ReportComparison compare(const ReportReference& ref, const std::vector<CaseResult>& results, const Aircraft* ac) {
     ReportComparison c;
     c.ref = ref;
     c.relDev = kNaN;
@@ -293,6 +349,13 @@ ReportComparison compare(const ReportReference& ref, const std::vector<CaseResul
             const double lim = ref.relative ? ref.tolerance * std::abs(ref.value) : ref.tolerance;
             c.verdict = std::abs(c.absDev) <= lim * (1 + 1e-12) ? ReportComparison::Verdict::Pass : ReportComparison::Verdict::Fail;
         }
+        if (ac && ref.conditions) {
+            for (const auto& row : checkConditions(*ref.conditions, *ac, r.points[size_t(ref.point)].condition))
+                if (!row.ok) {
+                    c.verdict = ReportComparison::Verdict::ConditionsMismatch;
+                    break;
+                }
+        }
         return c;
     }
     c.verdict = ReportComparison::Verdict::Missing;
@@ -301,7 +364,8 @@ ReportComparison compare(const ReportReference& ref, const std::vector<CaseResul
 
 // ---------------- эталоны ----------------
 
-std::vector<ReportReference> referencesFromAvlSt(const std::string& stFile, const std::string& caseId, int point) {
+std::vector<ReportReference> referencesFromAvlSt(const std::string& stFile, const std::string& caseId, int point,
+                                                const std::map<std::string, std::string>& controlMap) {
     std::ifstream f(stFile, std::ios::binary);
     if (!f) throw std::runtime_error("эталоны: нет файла AVL " + stFile);
     std::stringstream ss;
@@ -329,6 +393,63 @@ std::vector<ReportReference> referencesFromAvlSt(const std::string& stFile, cons
         return std::nullopt;
     };
     const std::string src = "AVL " + fs::path(stFile).filename().string();
+    // шапка (до «Stability-axis derivatives»): опорные величины, режим, рули
+    auto cond = std::make_shared<ReferenceConditions>();
+    cond->source = src;
+    cond->controlMap = controlMap;
+    {
+        const std::string head = text.substr(0, from);
+        auto hgrab = [&](const std::string& key) -> std::optional<double> {
+            for (size_t pos = 0; (pos = head.find(key, pos)) != std::string::npos; pos += key.size()) {
+                const bool leftOk = pos == 0 || std::isspace(static_cast<unsigned char>(head[pos - 1]));
+                size_t q = pos + key.size();
+                while (q < head.size() && head[q] == ' ') ++q;
+                if (!leftOk || q >= head.size() || head[q] != '=') continue;
+                ++q;
+                while (q < head.size() && head[q] == ' ') ++q;
+                double v = 0;
+                const char* b = head.data() + q;
+                if (*b == '+') ++b;
+                auto r = std::from_chars(b, head.data() + head.size(), v);
+                if (r.ec == std::errc()) return v;
+            }
+            return std::nullopt;
+        };
+        cond->Sref = hgrab("Sref");
+        cond->Cref = hgrab("Cref");
+        cond->Bref = hgrab("Bref");
+        cond->Xref = hgrab("Xref");
+        cond->Yref = hgrab("Yref");
+        cond->Zref = hgrab("Zref");
+        cond->alphaDeg = hgrab("Alpha");
+        cond->betaDeg = hgrab("Beta");
+        cond->mach = hgrab("Mach");
+        if (size_t c = head.find("Configuration:"); c != std::string::npos) {
+            size_t e = head.find('\n', c);
+            std::string conf = head.substr(c + 14, e == std::string::npos ? std::string::npos : e - c - 14);
+            while (!conf.empty() && std::isspace(static_cast<unsigned char>(conf.back()))) conf.pop_back();
+            while (!conf.empty() && std::isspace(static_cast<unsigned char>(conf.front()))) conf.erase(conf.begin());
+            cond->configuration = conf;
+        }
+        // рули: строки «имя = значение» с одним «=» после блока Trefftz (CLff/CYff) и до черты
+        size_t c = head.find("Trefftz");
+        if (c != std::string::npos) c = head.find('\n', head.find('\n', c) + 1);
+        std::istringstream ls(c == std::string::npos ? std::string() : head.substr(c + 1));
+        for (std::string line; std::getline(ls, line);) {
+            if (line.find("---") != std::string::npos) break;
+            const size_t eq = line.find('=');
+            if (eq == std::string::npos || line.find('=', eq + 1) != std::string::npos) continue;
+            std::string name = line.substr(0, eq);
+            while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
+            while (!name.empty() && std::isspace(static_cast<unsigned char>(name.front()))) name.erase(name.begin());
+            size_t q = eq + 1;
+            while (q < line.size() && line[q] == ' ') ++q;
+            double v = 0;
+            if (!name.empty() && name.find(' ') == std::string::npos &&
+                std::from_chars(line.data() + q, line.data() + line.size(), v).ec == std::errc())
+                cond->controlsDeg[name] = v;
+        }
+    }
     // допуски CONTRIBUTING.md: «VLM полной модели (совпадение с AVL, не истина)»
     struct K { const char* avl; const char* ours; double tol; bool rel; };
     const K keys[] = {{"CLa", "CLa_rad", 0.03, true}, {"Cma", "Cma_rad", 0.03, true}, {"Cnb", "Cnb_rad", 0.03, true},
@@ -347,6 +468,7 @@ std::vector<ReportReference> referencesFromAvlSt(const std::string& stFile, cons
         r.tolerance = k.tol;
         r.relative = k.rel;
         r.source = src;
+        r.conditions = cond;
         out.push_back(r);
     }
     if (out.empty()) throw std::runtime_error("эталоны: в " + stFile + " не найдено ни одной производной");
@@ -385,7 +507,12 @@ std::vector<ReportReference> readReferences(const std::string& path) {
         for (const Json& e : a->asArray()) {
             fs::path f = e.at("file").asString();
             if (f.is_relative()) f = base / f;
-            auto v = referencesFromAvlSt(f.string(), e.value("case", ""), e.value("point", 1) - 1);
+            std::map<std::string, std::string> cmap;
+            if (const Json* cm = e.find("controls")) {
+                if (!cm->isObject()) throw std::runtime_error("эталоны: «controls» должен быть объектом {\"руль AVL\": \"наш руль\"}");
+                for (const auto& [k, v] : cm->asObject()) cmap[k] = v.asString();
+            }
+            auto v = referencesFromAvlSt(f.string(), e.value("case", ""), e.value("point", 1) - 1, cmap);
             out.insert(out.end(), v.begin(), v.end());
         }
     }
@@ -1197,9 +1324,9 @@ struct Builder {
         ReportTable t;
         t.caption = "Наш результат / эталон / отклонение";
         t.header = {"Случай", "Точка", "Величина", "Наш", "Эталон", "Отклонение", "Откл., %", "Допуск", "Вердикт", "Источник"};
-        int pass = 0, fail = 0, miss = 0;
+        int pass = 0, fail = 0, miss = 0, mism = 0, noTol = 0;
         for (const auto& ref : in.references) {
-            ReportComparison c = compare(ref, in.results);
+            ReportComparison c = compare(ref, in.results, in.aircraft);
             doc.comparisons.push_back(c);
             std::string tol = "—";
             if (ref.tolerance >= 0) tol = ref.relative ? "±" + pct(ref.tolerance, 3) : "±" + num(ref.tolerance);
@@ -1208,21 +1335,71 @@ struct Builder {
             switch (c.verdict) {
                 case ReportComparison::Verdict::Pass: verdict = "в допуске"; cls = 1; ++pass; break;
                 case ReportComparison::Verdict::Fail: verdict = "ВНЕ допуска"; cls = 3; ++fail; break;
-                case ReportComparison::Verdict::NoTolerance: verdict = "без допуска"; break;
+                case ReportComparison::Verdict::NoTolerance: verdict = "без допуска"; ++noTol; break;
                 case ReportComparison::Verdict::Missing: verdict = "не посчитано"; cls = 2; ++miss; break;
+                case ReportComparison::Verdict::ConditionsMismatch: verdict = "условия не совпадают"; cls = 2; ++mism; break;
             }
             t.rows.push_back({c.ref.caseId.empty() ? "—" : c.ref.caseId, std::to_string(ref.point + 1), ref.quantity,
                               c.found ? num(c.ours) : "—", num(ref.value), c.found ? num(c.absDev) : "—",
                               c.found ? pct(c.relDev, 3) : "—", tol, verdict, ref.source});
             t.rowClass.push_back(cls);
         }
+        conditionTables();
         add(tableBlock(t));
         doc.comparisonsPassed = pass;
         doc.comparisonsFailed = fail;
         doc.comparisonsMissing = miss;
+        doc.comparisonsMismatched = mism;
+        if (mism) {
+            ++doc.warnings;
+            add(note("Условия эталона не совпадают с нашим случаем: " + std::to_string(mism) + " из " +
+                         std::to_string(in.references.size()) +
+                         " сверок без вердикта (см. таблицу «Условия эталона»). Отклонение показано, но о точности оно ничего "
+                         "не говорит: нужно пересчитать эталон при тех же условиях или задать тот же режим у нас.",
+                     1));
+        }
+        if (noTol)
+            add(para("«Без допуска» — допуск для величины не задан, показано только отклонение. Для малых перекрёстных производных "
+                     "(Cnp, Clr и т. п.) отклонение в процентах не показательно: они малы и чувствительны к профильному сопротивлению."));
         if (fail) add(note("Вне допуска: " + std::to_string(fail) + " из " + std::to_string(in.references.size()) + ". Расхождение разбирается (ошибка у нас или ограничение метода эталона), а не подгоняется.", 2));
         if (miss) add(note("Не с чем сравнить: " + std::to_string(miss) + " из " + std::to_string(in.references.size()) +
                                " (величина не посчитана в указанной точке).", 1));
+    }
+
+    // Таблицы «условия эталона / наш случай» — по одной на файл эталона и точку
+    void conditionTables() {
+        std::set<std::tuple<const ReferenceConditions*, std::string, int>> done;
+        for (const auto& ref : in.references) {
+            if (!ref.conditions) continue;
+            const CaseResult* cr = nullptr;
+            for (const auto& r : in.results)
+                if ((ref.caseId.empty() || r.caseId == ref.caseId) && ref.point >= 0 && size_t(ref.point) < r.points.size()) {
+                    cr = &r;
+                    break;
+                }
+            if (!cr || !done.insert({ref.conditions.get(), cr->caseId, ref.point}).second) continue;
+            const auto rows = checkConditions(*ref.conditions, *in.aircraft, cr->points[size_t(ref.point)].condition);
+            ReportTable t;
+            t.caption = "Условия эталона: " + ref.conditions->source + " / наш случай «" + cr->caseId + "», точка " +
+                        std::to_string(ref.point + 1);
+            t.header = {"Величина", "Эталон", "Наш", "Разница", "Допуск", "Совпадает"};
+            bool all = true;
+            for (const auto& row : rows) {
+                all = all && row.ok;
+                t.rows.push_back({row.name, row.ref ? num(*row.ref) : "нет в файле", row.ours ? num(*row.ours) : "—",
+                                  row.ref && row.ours ? num(*row.ours - *row.ref) : "—", row.tolerance, row.ok ? "да" : "НЕТ"});
+                t.rowClass.push_back(row.ok ? 0 : 3);
+            }
+            if (!ref.conditions->configuration.empty()) {
+                t.rows.push_back({"конфигурация (AVL)", ref.conditions->configuration, in.aircraft->name + " ред. " + in.aircraft->revision, "", "", "сверить вручную"});
+                t.rowClass.push_back(0);
+            }
+            add(tableBlock(t));
+            if (!all)
+                add(note("Эталон " + ref.conditions->source + " посчитан при других условиях, чем случай «" + cr->caseId + "», точка " +
+                             std::to_string(ref.point + 1) + ": вердикт по его величинам — «условия не совпадают».",
+                         1));
+        }
     }
 
     void findings() {
@@ -1286,13 +1463,13 @@ struct Builder {
         t.header = {"Показатель", "Значение"};
         t.rows = {{"Случаев в отчёте", std::to_string(in.results.size())},
                   {"Точек всего / сошлось", std::to_string(pts) + " / " + std::to_string(ok)},
-                  {"Сверок в допуске / вне / не посчитано",
+                  {"Сверок в допуске / вне / не посчитано / условия не совпадают",
                    std::to_string(doc.comparisonsPassed) + " / " + std::to_string(doc.comparisonsFailed) + " / " +
-                       std::to_string(doc.comparisonsMissing)},
+                       std::to_string(doc.comparisonsMissing) + " / " + std::to_string(doc.comparisonsMismatched)},
                   {"Предупреждений", std::to_string(doc.warnings)},
                   {"Ошибок и критичных замечаний", std::to_string(doc.errors)},
                   {"Оценка погрешности (uncertainty)", doc.uncertaintyCases ? "есть, случаев: " + std::to_string(doc.uncertaintyCases) : "не выполнялась"}};
-        t.rowClass = {0, ok < pts ? 2 : 0, doc.comparisonsFailed ? 3 : (doc.comparisonsPassed ? 1 : 0), doc.warnings ? 2 : 0,
+        t.rowClass = {0, ok < pts ? 2 : 0, doc.comparisonsFailed ? 3 : (doc.comparisonsMismatched ? 2 : (doc.comparisonsPassed ? 1 : 0)), doc.warnings ? 2 : 0,
                       doc.errors ? 3 : 0, doc.uncertaintyCases ? 0 : 2};
         std::vector<ReportBlock> head{heading("Сводка", 1), tableBlock(t)};
         if (!doc.uncertaintyCases)

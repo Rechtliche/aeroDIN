@@ -280,8 +280,8 @@ void MainWindow::exportReport() {
         QMessageBox::warning(this, tr("Отчёт"), err);
         return;
     }
-    appendLog(0, tr("Отчёт сохранён: %1 (сверок в допуске %2, вне допуска %3; предупреждений %4, ошибок %5)")
-                     .arg(path).arg(doc.comparisonsPassed).arg(doc.comparisonsFailed).arg(doc.warnings).arg(doc.errors));
+    appendLog(0, tr("Отчёт сохранён: %1 (сверок в допуске %2, вне допуска %3, условия не совпадают %4; предупреждений %5, ошибок %6)")
+                     .arg(path).arg(doc.comparisonsPassed).arg(doc.comparisonsFailed).arg(doc.comparisonsMismatched).arg(doc.warnings).arg(doc.errors));
 }
 
 void MainWindow::updateTitle() {

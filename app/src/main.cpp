@@ -69,8 +69,8 @@ int main(int argc, char** argv) {
             in.projectPath = path;
             vtol::core::ReportDocument doc = vtol::core::buildReport(in);
             vtol::core::writeHtmlReport(doc, report);
-            std::printf("report %s: сверок в допуске %d, вне допуска %d, не посчитано %d; предупреждений %d, ошибок %d\n",
-                        report.c_str(), doc.comparisonsPassed, doc.comparisonsFailed, doc.comparisonsMissing, doc.warnings, doc.errors);
+            std::printf("report %s: сверок в допуске %d, вне допуска %d, не посчитано %d, условия не совпадают %d; предупреждений %d, ошибок %d\n",
+                        report.c_str(), doc.comparisonsPassed, doc.comparisonsFailed, doc.comparisonsMissing, doc.comparisonsMismatched, doc.warnings, doc.errors);
         }
         return failed ? 1 : 0;
     } catch (const std::exception& e) {
