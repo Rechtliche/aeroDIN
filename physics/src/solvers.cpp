@@ -10,6 +10,7 @@
 #include "vtol/physics/noise.hpp"
 #include "vtol/physics/performance.hpp"
 #include "vtol/physics/oei.hpp"
+#include "vtol/physics/panel3d.hpp"
 #include "vtol/physics/transition.hpp"
 #include "vtol/physics/uncertainty.hpp"
 #include "vtol/physics/vrs.hpp"
@@ -501,6 +502,7 @@ void registerSolvers(SolverRegistry& reg) {
     registerVrs(reg);          // вихревое кольцо при снижении (фаза C)
     registerOei(reg);          // отказ мотора (фаза C)
     registerTransition(reg);   // переход висение ↔ крейсер (фаза C)
+    registerPanel3D(reg);      // тела 3D, панели-источники (CFD, шаг 2)
 }
 
 }  // namespace vtol::physics
