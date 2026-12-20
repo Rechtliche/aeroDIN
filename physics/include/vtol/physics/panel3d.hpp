@@ -32,6 +32,8 @@ struct BodyPanelMesh {
     std::vector<std::array<int, 4>> quads;
     std::vector<WakeStrip> wake;   // пусто у тел; у несущих поверхностей — по полосе размаха
     std::vector<int> spanStrip;    // несущие поверхности: номер полосы размаха для каждой панели (−1 — торец)
+    std::string attachedTo;        // корень обрезан по поверхности этого тела (крыло сквозь фюзеляж)
+    std::vector<int> rootRing;     // узлы обрезанного корня (открытый край на теле)
 };
 
 struct BodyMeshOptions {
@@ -49,7 +51,10 @@ struct WingMeshOptions {
 
 // Сетки несущих поверхностей (толстые профили сечений, крышки законцовок, полосы следа). Поверхность
 // с mirrorY и корнем на плоскости симметрии — одна сетка на обе половины (без крышки у корня).
-std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& ac, const FlightCondition& fc, const WingMeshOptions& o = {});
+// bodies — сетки тел: корень поверхности внутри тела обрезается точно по его поверхности (без крышки), след
+// начинается от поверхности тела.
+std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& ac, const FlightCondition& fc, const WingMeshOptions& o = {},
+                                              const std::vector<BodyPanelMesh>* bodies = nullptr);
 
 struct Panel3DResult {
     std::vector<double> sigma;    // интенсивность источников, доли V∞
@@ -69,7 +74,10 @@ struct Panel3DResult {
 // Скорость на поверхности: V∞ (касательная) + ∇μ (МНК по соседним панелям; через ЗК не связаны).
 // Пересечения частей: панели, центр которых внутри другой замкнутой сетки (корень крыла в фюзеляже,
 // мотор в гондоле), убираются вместе с их полосами следа; внутренности частей при этом сливаются (φ = 0).
-std::vector<BodyPanelMesh> trimIntersections(const std::vector<BodyPanelMesh>& meshes, std::size_t* removed = nullptr);
+// Крыло с attachedTo уже обрезано по своему телу: его панели не проверяются против этого тела, а панели тела
+// под корнем крыла (стык) убираются и считаются отдельно в junction — это не ошибка модели.
+std::vector<BodyPanelMesh> trimIntersections(const std::vector<BodyPanelMesh>& meshes, std::size_t* removed = nullptr,
+                                             std::size_t* junction = nullptr);
 
 // wakeDir — направление следа (нулевой вектор — по потоку vInf).
 Panel3DResult solveDirichletPanels(const std::vector<BodyPanelMesh>& meshes, const Vec3& vInf, double wakeLength = 0,

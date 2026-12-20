@@ -366,7 +366,8 @@ bool insideMesh(const BodyPanelMesh& m, const Vec3& P) {
 
 }  // namespace
 
-std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const FlightCondition& fc, const WingMeshOptions& o) {
+std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const FlightCondition& fc, const WingMeshOptions& o,
+                                              const std::vector<BodyPanelMesh>* bodies) {
     std::vector<BodyPanelMesh> out;
     const Aircraft ac = applySurfaceTilts(acIn, fc.controlsDeg);
     const int nc = std::max(4, o.nChord);
@@ -378,7 +379,24 @@ std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const Flight
         // половины сшиваются через плоскость симметрии, если корень у неё (V-оперение: зазор 9 мм). Иначе толстые
         // корневые сечения двух наклонных половин пересекаются, а пересечение тел для метода Дирихле некорректно.
         const double yRoot = std::abs(S.sections.front().leadingEdge.y);
-        const bool joined = S.mirrorY && yRoot < std::max(1e-4 * L, 0.25 * S.sections.front().chord);
+        // корень внутри тела (крыло сквозь фюзеляж): половины не сшиваются, а обрезаются по поверхности тела
+        auto insideBody = [&](const Vec3& p) -> int {
+            if (!bodies) return -1;
+            for (std::size_t bi = 0; bi < bodies->size(); ++bi) {
+                const auto& bm = (*bodies)[bi];
+                Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+                for (const auto& q : bm.points) {
+                    lo = {std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+                    hi = {std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+                }
+                if (p.x < lo.x || p.y < lo.y || p.z < lo.z || p.x > hi.x || p.y > hi.y || p.z > hi.z) continue;
+                if (insideMesh(bm, p)) return static_cast<int>(bi);
+            }
+            return -1;
+        };
+        const WingSection& r0 = S.sections.front();
+        const bool rootInBody = insideBody(r0.leadingEdge + Vec3{0.5 * r0.chord, 0, 0}) >= 0;
+        const bool joined = S.mirrorY && !rootInBody && yRoot < std::max(1e-4 * L, 0.25 * S.sections.front().chord);
         // зазор у корня закрывается: корень переносится на плоскость симметрии (у V-оперения на 9 мм). Перемычка через
         // зазор с наклонными сечениями сама себя пересекает (толщина профиля больше зазора) — проверено, CL +70 %.
         std::vector<WingSection> secsS = S.sections;
@@ -417,7 +435,7 @@ std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const Flight
                     st.push_back(w);
                 }
             }
-            const int ns = static_cast<int>(st.size());
+            int ns = static_cast<int>(st.size());
             const int np = static_cast<int>(st.front().xy.size());
             BodyPanelMesh m;
             m.id = mid;
@@ -437,6 +455,69 @@ std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const Flight
                 for (const auto& p : w.xy) m.points.push_back(w.le + cx * (p.x * w.chord) + cz * (p.y * w.chord));
                 le[std::size_t(j)] = w.le;
                 te[std::size_t(j)] = w.le + cx * w.chord;
+            }
+            // обрезка корня по поверхности тела: каждая точка контура корня переносится вдоль своей линии размаха
+            // на выход из тела (бисекция), станции целиком внутри тела отбрасываются
+            bool clipped0 = false, clipped1 = false;
+            if (rootInBody) {
+                const bool rootFirst = std::abs(le.front().y) <= std::abs(le.back().y);
+                const int j0 = rootFirst ? 0 : ns - 1, dj = rootFirst ? 1 : -1;
+                auto P = [&](int j, int k) { return m.points[std::size_t(j * np + k)]; };
+                std::vector<Vec3> e(static_cast<std::size_t>(np));
+                int jfar = j0, attached = -1;
+                bool ok = true;
+                for (int k = 0; k < np && ok; ++k) {
+                    int j = j0, bi = insideBody(P(j, k));
+                    if (bi < 0) { e[std::size_t(k)] = P(j, k); continue; }
+                    attached = bi;
+                    while (j >= 0 && j < ns && insideBody(P(j, k)) >= 0) j += dj;
+                    if (j < 0 || j >= ns) { ok = false; break; }
+                    Vec3 a = P(j - dj, k), b = P(j, k);
+                    for (int it = 0; it < 30; ++it) {
+                        const Vec3 c = (a + b) * 0.5;
+                        if (insideBody(c) >= 0) a = c; else b = c;
+                    }
+                    e[std::size_t(k)] = b;
+                    if ((j - jfar) * dj > 0) jfar = j;
+                }
+                if (!ok) continue;   // поверхность целиком внутри тела
+                if (attached >= 0) {
+                    // новые кольца: обрезанный корень + станции от jfar к законцовке
+                    std::vector<Vec3> pts;
+                    std::vector<Vec3> le2, te2;
+                    std::vector<WingStation> st2;
+                    auto pushRing = [&](const std::vector<Vec3>& ring, const WingStation& w, const Vec3& l, const Vec3& t) {
+                        pts.insert(pts.end(), ring.begin(), ring.end());
+                        st2.push_back(w); le2.push_back(l); te2.push_back(t);
+                    };
+                    std::vector<int> order;
+                    for (int j = jfar; j >= 0 && j < ns; j += dj) order.push_back(j);
+                    const WingStation& wr = st[std::size_t(j0)];
+                    const Vec3 lr = e[std::size_t(np / 2)], tr = e[0];
+                    if (rootFirst) {
+                        pushRing(e, wr, lr, tr);
+                        for (int j : order) {
+                            std::vector<Vec3> ring(m.points.begin() + j * np, m.points.begin() + (j + 1) * np);
+                            pushRing(ring, st[std::size_t(j)], le[std::size_t(j)], te[std::size_t(j)]);
+                        }
+                    } else {
+                        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+                            const int j = *it;
+                            std::vector<Vec3> ring(m.points.begin() + j * np, m.points.begin() + (j + 1) * np);
+                            pushRing(ring, st[std::size_t(j)], le[std::size_t(j)], te[std::size_t(j)]);
+                        }
+                        pushRing(e, wr, lr, tr);
+                    }
+                    m.points = pts;
+                    st = st2;
+                    le = le2;
+                    te = te2;
+                    ns = static_cast<int>(st.size());
+                    (rootFirst ? clipped0 : clipped1) = true;
+                    m.attachedTo = (*bodies)[std::size_t(attached)].id;
+                    const int jr = rootFirst ? 0 : ns - 1;
+                    for (int k = 0; k < np; ++k) m.rootRing.push_back(jr * np + k);
+                }
             }
             auto chordRef = [&](int j, const Vec3& c) {
                 const Vec3 a = (le[std::size_t(j)] + le[std::size_t(j + 1)]) * 0.5, b = (te[std::size_t(j)] + te[std::size_t(j + 1)]) * 0.5;
@@ -459,7 +540,7 @@ std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const Flight
             // крышки законцовок (и корня, если половины не сшиты)
             for (int e = 0; e < 2; ++e) {
                 const int j = e == 0 ? 0 : ns - 1, jin = e == 0 ? 1 : ns - 2;
-                if (st[std::size_t(j)].chord <= 1e-9) continue;
+                if (st[std::size_t(j)].chord <= 1e-9 || (e == 0 ? clipped0 : clipped1)) continue;   // обрезанный корень лежит на теле
                 const Vec3 ref = (le[std::size_t(jin)] + te[std::size_t(jin)]) * 0.5;
                 for (int k = 0; k < (np - 1) / 2; ++k)
                     if (addQuadTo(m, {j * np + k, j * np + k + 1, j * np + np - 2 - k, j * np + np - 1 - k}, ref)) m.spanStrip.push_back(-1);
@@ -470,24 +551,41 @@ std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& acIn, const Flight
     return out;
 }
 
-std::vector<BodyPanelMesh> trimIntersections(const std::vector<BodyPanelMesh>& in, std::size_t* removed) {
+std::vector<BodyPanelMesh> trimIntersections(const std::vector<BodyPanelMesh>& in, std::size_t* removed, std::size_t* junction) {
     std::vector<BodyPanelMesh> out = in;
-    std::size_t nrem = 0;
+    std::size_t nrem = 0, njun = 0;
+    // для проверки «внутри» сетка с открытым корнем на теле замыкается веером по корню
+    std::vector<BodyPanelMesh> closed = in;
+    for (auto& m : closed) {
+        if (m.rootRing.size() < 3) continue;
+        Vec3 c;
+        for (int v : m.rootRing) c += m.points[std::size_t(v)];
+        c = c / double(m.rootRing.size());
+        const int ci = static_cast<int>(m.points.size());
+        m.points.push_back(c);
+        Vec3 mean;
+        for (const auto& p : m.points) mean += p;
+        mean = mean / double(m.points.size());
+        for (std::size_t k = 0; k + 1 < m.rootRing.size(); ++k) addQuadTo(m, {ci, m.rootRing[k], m.rootRing[k + 1], m.rootRing[k + 1]}, mean);
+    }
     for (std::size_t b = 0; b < in.size(); ++b) {
+        // drop: 1 — панель внутри чужой части (пересечение), 2 — под корнем крыла, пристыкованного к этому телу (стык)
         std::vector<char> drop(in[b].quads.size(), 0);
         for (std::size_t q = 0; q < in[b].quads.size(); ++q) {
             Vec3 c, n;
             double A;
             quadGeometry(in[b], q, c, n, A);
-            for (std::size_t o = 0; o < in.size() && !drop[q]; ++o)
-                if (o != b && insideMesh(in[o], c)) drop[q] = 1;
+            for (std::size_t o = 0; o < in.size() && !drop[q]; ++o) {
+                if (o == b || in[b].attachedTo == in[o].id) continue;   // обрезанное крыло лежит на своём теле
+                if (insideMesh(closed[o], c)) drop[q] = in[o].attachedTo == in[b].id ? 2 : 1;
+            }
         }
         std::vector<int> remap(in[b].quads.size(), -1);
         BodyPanelMesh& m = out[b];
         m.quads.clear();
         m.spanStrip.clear();
         for (std::size_t q = 0; q < in[b].quads.size(); ++q) {
-            if (drop[q]) { ++nrem; continue; }
+            if (drop[q]) { ++(drop[q] == 2 ? njun : nrem); continue; }
             remap[q] = static_cast<int>(m.quads.size());
             m.quads.push_back(in[b].quads[q]);
             if (q < in[b].spanStrip.size()) m.spanStrip.push_back(in[b].spanStrip[q]);
@@ -499,6 +597,7 @@ std::vector<BodyPanelMesh> trimIntersections(const std::vector<BodyPanelMesh>& i
         }
     }
     if (removed) *removed = nrem;
+    if (junction) *junction = njun;
     return out;
 }
 
@@ -540,7 +639,7 @@ Panel3DResult solveDirichletPanels(const std::vector<BodyPanelMesh>& meshes, con
             for (const double f : {0.02, 0.5, 0.98}) {
                 const Vec3 o0 = a + (c - a) * f;
                 for (std::size_t o = 0; o < meshes.size(); ++o) {
-                    if (o == b) continue;
+                    if (o == b || meshes[o].id == meshes[b].attachedTo) continue;   // след от корня идёт вдоль своего тела
                     std::vector<double> ts;
                     for (const auto& q : meshes[o].quads) {
                         const Vec3 &A = meshes[o].points[std::size_t(q[0])], &B = meshes[o].points[std::size_t(q[1])],
@@ -563,7 +662,7 @@ Panel3DResult solveDirichletPanels(const std::vector<BodyPanelMesh>& meshes, con
                 const Vec3 e1 = (c - a), e2 = wd * lc, nw = e1.cross(e2).normalized();
                 bool close = false;
                 for (std::size_t o = 0; o < meshes.size() && !close; ++o) {
-                    if (o == b) continue;
+                    if (o == b || meshes[o].id == meshes[b].attachedTo) continue;
                     for (const auto& p : meshes[o].points) {
                         const Vec3 dpt = p - a;
                         const double h = std::abs(dpt.dot(nw));
@@ -685,7 +784,8 @@ public:
                 makeOption("nSpan", "Панелей по размаху", "12", "на половину поверхности"),
                 makeOption("wings", "Крылья", "1", "0 — только тела"),
                 makeOption("bodies", "Тела", "1", "0 — только крылья"),
-                makeOption("ref", "Точка моментов", "ref", "ref — refPoint проекта, cg — центр масс")});
+                makeOption("ref", "Точка моментов", "ref", "ref — refPoint проекта, cg — центр масс"),
+                makeOption("strict", "Строгая проверка", "1", "0 — выдать числа и при пересечениях частей (для исследования, результат ненадёжен)")});
         return i;
     }
     PointResult solvePoint(const Aircraft& ac, const FlightCondition& fc, const std::map<std::string, std::string>& o,
@@ -693,22 +793,22 @@ public:
         PointResult pr;
         pr.condition = fc;
         try {
-            std::vector<BodyPanelMesh> meshes;
-            if (optNum(o, "wings", 1) != 0) {
-                WingMeshOptions wo;
-                wo.nChord = static_cast<int>(optNum(o, "nChord", 16));
-                wo.nSpan = static_cast<int>(optNum(o, "nSpan", 12));
-                meshes = surfacePanelMeshes(ac, fc, wo);
-            }
+            std::vector<BodyPanelMesh> meshes, bodyMeshes;
             if (optNum(o, "bodies", 1) != 0) {
                 BodyMeshOptions mo;
                 mo.nAround = static_cast<int>(optNum(o, "nAround", 20));
                 mo.nAxial = static_cast<int>(optNum(o, "nAxial", 36));
-                auto b = bodyPanelMeshes(ac, fc, mo);
-                meshes.insert(meshes.end(), b.begin(), b.end());
+                bodyMeshes = bodyPanelMeshes(ac, fc, mo);
             }
-            std::size_t removed = 0;
-            if (meshes.size() > 1) meshes = trimIntersections(meshes, &removed);
+            if (optNum(o, "wings", 1) != 0) {
+                WingMeshOptions wo;
+                wo.nChord = static_cast<int>(optNum(o, "nChord", 16));
+                wo.nSpan = static_cast<int>(optNum(o, "nSpan", 12));
+                meshes = surfacePanelMeshes(ac, fc, wo, bodyMeshes.empty() ? nullptr : &bodyMeshes);
+            }
+            meshes.insert(meshes.end(), bodyMeshes.begin(), bodyMeshes.end());
+            std::size_t removed = 0, junction = 0;
+            if (meshes.size() > 1) meshes = trimIntersections(meshes, &removed, &junction);
             std::size_t n = 0;
             for (const auto& m : meshes) n += m.quads.size();
             if (n == 0) {
@@ -790,13 +890,14 @@ public:
             pr.scalars["panel3d_cp_min"] = cpMin;
             pr.scalars["panel3d_source_sum"] = r.sourceSum;
             pr.scalars["panel3d_removed_inside"] = static_cast<double>(removed);
+            pr.scalars["panel3d_junction_removed"] = static_cast<double>(junction);
             pr.scalars["panel3d_wake_trimmed"] = r.wakeTrimmed;
             pr.scalars["panel3d_wake_near"] = r.wakeNear;
             // Несущие поверхности вместе с пересекающимися частями или со следом вплотную к другой части: жёсткий след
             // и несшитые части дают неверный результат (tilt-tri: CL от −17 до 0.3 против VLM 0.85). Чисел не выдаём.
             bool lifting = false;
             for (const auto& m : meshes) lifting = lifting || !m.wake.empty();
-            if (lifting && (r.wakeNear > 0 || removed > 0)) {
+            if (lifting && (r.wakeNear > 0 || removed > 0) && optNum(o, "strict", 1) != 0) {
                 pr.status = Status::NotConverged;
                 pr.coeffs = Coefficients{};
                 pr.total = Wrench{};
@@ -808,10 +909,14 @@ public:
                     "panel3d: " + why + ". Крылья в этом решателе пока считаются только без пересечений и без следа, "
                     "задевающего другие части: силы и Cp здесь неверны. Для сил используйте vlm или coupled; давление на телах — "
                     "panel3d с wings=0"));
+            } else if (lifting && (r.wakeNear > 0 || removed > 0)) {
+                pr.messages.push_back(makeMessage(Message::Level::Warning,
+                                                  "panel3d: strict=0 — части пересекаются или след задевает другую часть; "
+                                                  "числа только для исследования, ненадёжны"));
             }
             pr.messages.push_back(makeMessage(Message::Level::Info,
                                               "panel3d: невязкое течение, без трения и винтов; CD — только сопротивление давления (грубо); "
-                                              "рули не отклоняются; части не сшиты по линии пересечения: панели внутри другой части убраны, "
+                                              "рули не отклоняются; корень крыла обрезан по поверхности своего тела, прочие части не сшиты: панели внутри другой части убраны, "
                                               "след, попавший в другую часть, обрывается в ней"));
         } catch (const std::exception& e) {
             pr.status = Status::Error;
