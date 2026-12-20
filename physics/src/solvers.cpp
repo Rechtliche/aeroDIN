@@ -453,7 +453,6 @@ void registerSolvers(SolverRegistry& reg) {
     registerUncertainty(reg);  // модуль uncertainty (PR 19): базовые решатели берёт из своего реестра
     registerVrs(reg);          // вихревое кольцо при снижении (фаза C)
     registerOei(reg);          // отказ мотора (фаза C)
-    registerVrs(reg);          // вихревое кольцо (фаза C)
 }
 
 }  // namespace vtol::physics

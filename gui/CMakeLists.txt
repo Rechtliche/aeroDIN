@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets OpenGL OpenGLWidgets)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets OpenGL OpenGLWidgets)  # PDF отчёта — QPdfWriter из Qt6::Gui
 
 # Общие интерфейсы (контракт v0.1). Если корневой проект уже объявил цель vtol::interfaces — берём её.
 if(TARGET vtol::interfaces)
@@ -26,6 +26,9 @@ add_library(vtol_gui_lib STATIC
     src/Templates.cpp           src/Templates.h
     src/ContractInit.h
     src/CpuState.cpp            src/CpuState.h
+    src/ReportExport.cpp        src/ReportExport.h
+    src/HelpTips.cpp            src/HelpTips.h
+    src/widgets/AnalysisPage.cpp  src/widgets/AnalysisPage.h
     src/widgets/FindingsPanel.cpp src/widgets/FindingsPanel.h
     src/widgets/GeometryPage.cpp  src/widgets/GeometryPage.h
     src/widgets/CasePage.cpp      src/widgets/CasePage.h
@@ -45,6 +48,9 @@ if(TARGET vtol::core AND NOT VTOL_GUI_FORCE_STUB)
     target_compile_definitions(vtol_gui_lib PUBLIC VTOL_GUI_HAVE_CORE=1)
 else()
     message(STATUS "vtol_gui: ядро не подключено — сборка с заглушкой движка")
+    # Отчёт (vtol/core/report.hpp) зависит только от контракта и JSON ядра — берём их исходники напрямую.
+    target_sources(vtol_gui_lib PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/src/report.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../core/src/json.cpp)
+    target_include_directories(vtol_gui_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../core/include)
 endif()
 # Заглушка собирается всегда (нужна тестам GUI); Atmosphere::isa она определяет только без ядра.
 target_sources(vtol_gui_lib PRIVATE src/stub/StubEngine.cpp src/stub/StubEngine.h)
