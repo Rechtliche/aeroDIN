@@ -101,6 +101,9 @@ static const std::array<std::pair<SurfaceRole, const char*>, 8> kSurfaceRoles{{
     {SurfaceRole::Wing, "Wing"}, {SurfaceRole::HorizontalTail, "HorizontalTail"}, {SurfaceRole::VerticalTail, "VerticalTail"},
     {SurfaceRole::VTail, "VTail"}, {SurfaceRole::Canard, "Canard"}, {SurfaceRole::Fin, "Fin"},
     {SurfaceRole::Winglet, "Winglet"}, {SurfaceRole::Other, "Other"}}};
+static const std::array<std::pair<StructuralMember::Kind, const char*>, 4> kMemberKinds{{
+    {StructuralMember::Kind::Tube, "Tube"}, {StructuralMember::Kind::RectTube, "RectTube"},
+    {StructuralMember::Kind::Skin, "Skin"}, {StructuralMember::Kind::Explicit, "Explicit"}}};
 static const std::array<std::pair<RotorRole, const char*>, 5> kRotorRoles{{
     {RotorRole::Lift, "Lift"}, {RotorRole::Cruise, "Cruise"}, {RotorRole::LiftAndCruise, "LiftAndCruise"},
     {RotorRole::Tail, "Tail"}, {RotorRole::Other, "Other"}}};
@@ -258,6 +261,26 @@ Json toJson(const Aircraft& ac, const std::string& baseDir) {
             ctr.push_back(q);
         }
         o["controls"] = Json(ctr);
+        if (s.structure) {
+            Json st = Json::object();
+            st["elasticAxisXc"] = s.structure->elasticAxisXc;
+            st["massFromMembers"] = s.structure->massFromMembers;
+            JsonArray mem;
+            for (const auto& m : s.structure->members) {
+                Json q = Json::object();
+                q["name"] = m.name; q["kind"] = enumName(m.kind, kMemberKinds); q["material"] = m.material;
+                q["sStart"] = m.sStart; q["sEnd"] = m.sEnd; q["xc"] = m.xc;
+                q["outerDiameter"] = m.outerDiameter; q["wall"] = m.wall; q["width"] = m.width; q["height"] = m.height;
+                q["xcFront"] = m.xcFront; q["xcRear"] = m.xcRear; q["bending"] = m.bending; q["torsion"] = m.torsion;
+                if (m.kind == StructuralMember::Kind::Explicit) {
+                    q["EI"] = m.EI; q["EIchord"] = m.EIchord; q["GJ"] = m.GJ;
+                    q["massPerLength"] = m.massPerLength; q["inertiaPerLength"] = m.inertiaPerLength;
+                }
+                mem.push_back(q);
+            }
+            st["members"] = Json(mem);
+            o["structure"] = st;
+        }
         surfs.push_back(o);
     }
     j["surfaces"] = Json(surfs);
@@ -351,6 +374,16 @@ Json toJson(const Aircraft& ac, const std::string& baseDir) {
         masses.push_back(o);
     }
     j["masses"] = Json(masses);
+    if (!ac.materials.empty()) {
+        JsonArray mats;
+        for (const auto& m : ac.materials) {
+            Json o = Json::object();
+            o["id"] = m.id; o["E"] = m.E; o["G"] = m.G; o["density"] = m.density;
+            o["allowBending"] = m.allowBending; o["allowShear"] = m.allowShear; o["source"] = m.source;
+            mats.push_back(o);
+        }
+        j["materials"] = Json(mats);
+    }
     return j;
 }
 
@@ -400,6 +433,37 @@ Aircraft aircraftFromJson(const Json& j, const std::string& baseDir, double L) {
                         c.gainAnti = num(q, "gainAnti", 0);
                         s.controls.push_back(c);
                     }
+                if (const Json* st = o.find("structure"); st && st->isObject()) {
+                    SurfaceStructure ss;
+                    ss.elasticAxisXc = num(*st, "elasticAxisXc", -1);
+                    ss.massFromMembers = st->value("massFromMembers", false);
+                    if (const Json* mm = st->find("members"))
+                        for (size_t k = 0; k < mm->size(); ++k) {
+                            const Json& q = (*mm)[k];
+                            withPath("structure.members[" + std::to_string(k) + "]", [&] {
+                                StructuralMember m;
+                                m.name = str(q, "name");
+                                m.kind = enumFrom(q, "kind", StructuralMember::Kind::Tube, kMemberKinds);
+                                m.material = str(q, "material");
+                                m.sStart = num(q, "sStart") * L;
+                                m.sEnd = num(q, "sEnd") * L;
+                                m.xc = num(q, "xc", 0.25);
+                                m.outerDiameter = num(q, "outerDiameter") * L;
+                                m.wall = num(q, "wall") * L;
+                                m.width = num(q, "width") * L;
+                                m.height = num(q, "height") * L;
+                                m.xcFront = num(q, "xcFront", 0);
+                                m.xcRear = num(q, "xcRear", 1);
+                                m.bending = q.value("bending", true);
+                                m.torsion = q.value("torsion", true);
+                                m.EI = num(q, "EI"); m.EIchord = num(q, "EIchord"); m.GJ = num(q, "GJ");
+                                m.massPerLength = num(q, "massPerLength"); m.inertiaPerLength = num(q, "inertiaPerLength");
+                                ss.members.push_back(m);
+                                return 0;
+                            });
+                        }
+                    s.structure = ss;
+                }
                 ac.surfaces.push_back(s);
                 return 0;
             });
@@ -471,6 +535,15 @@ Aircraft aircraftFromJson(const Json& j, const std::string& baseDir, double L) {
                 m.inertiaOwn = I;
             }
             ac.masses.push_back(m);
+        }
+    if (const Json* a = j.find("materials"))
+        for (const auto& o : a->asArray()) {
+            StructuralMaterial m;  // СИ, без масштаба длины
+            m.id = str(o, "id");
+            m.E = num(o, "E"); m.G = num(o, "G"); m.density = num(o, "density");
+            m.allowBending = num(o, "allowBending"); m.allowShear = num(o, "allowShear");
+            m.source = str(o, "source");
+            ac.materials.push_back(m);
         }
     return ac;
 }
