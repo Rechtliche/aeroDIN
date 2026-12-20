@@ -364,6 +364,40 @@ void configurations() {
         T::truth("гондола за задней кромкой: NotConverged, коэффициентов нет",
                  pl.status == Status::NotConverged && pl.coeffs.filled == 0 && T::scalar(pl, "panel3d_pierced_at_te") > 0);
     }
+    {
+        // тонкая поверхность (кольца диполей на средней линии) = VLM: крыло λ 8
+        Aircraft ac;
+        LiftingSurface s;
+        s.id = "wing";
+        s.mirrorY = true;
+        WingSection a, b;
+        a.chord = 1;
+        a.airfoil.name = "NACA 0012";
+        b = a;
+        b.leadingEdge.y = 4;
+        s.sections = {a, b};
+        ac.surfaces = {s};
+        ac.refArea = 8; ac.refChord = 1; ac.refSpan = 8;
+        const PointResult p = T::run("panel3d", ac, f4, {{"thin", "wing"}, {"nSpan", "24"}}), v = T::run("vlm", ac, f4, {{"viscous", "0"}});
+        T::rel("тонкое крыло λ 8: CL против VLM", p.coeffs.CL, v.coeffs.CL, 0.03);
+        T::rel("тонкое крыло λ 8: CD (индуктивное) против VLM", p.coeffs.CD, v.coeffs.CD, 0.06);
+        T::rel("тонкое крыло λ 8: Cm против VLM", p.coeffs.Cm, v.coeffs.Cm, 0.05);
+        // толстое крыло + тонкое оперение прямо в его следе (след проходит сквозь оперение): вклад оперения как в VLM
+        Aircraft t = ac;
+        LiftingSurface h = s;
+        h.id = "tail";
+        h.sections[0].leadingEdge = {4, 0, 0.24};
+        h.sections[0].chord = h.sections[1].chord = 0.6;
+        h.sections[1].leadingEdge = {4, 1.5, 0.24};
+        t.surfaces.push_back(h);
+        const PointResult pt = T::run("panel3d", t, f4, {}), pw = T::run("panel3d", ac, f4, {});
+        const PointResult vt = T::run("vlm", t, f4, {{"viscous", "0"}});
+        T::truth("крыло + оперение в следе: thin=auto делает оперение тонким, Ok",
+                 pt.status == Status::Ok && T::scalar(pt, "panel3d_thin_auto") == 1);
+        T::rel("крыло + оперение в следе: вклад оперения в CL против VLM", pt.coeffs.CL - pw.coeffs.CL, vt.coeffs.CL - v.coeffs.CL, 0.03);
+        T::rel("крыло + оперение в следе: вклад оперения в Cm против VLM", pt.coeffs.Cm - pw.coeffs.Cm, vt.coeffs.Cm - v.coeffs.Cm, 0.03);
+        T::truth("крыло + оперение в следе, thin=none: отказ", T::run("panel3d", t, f4, {{"thin", "none"}}).status == Status::NotConverged);
+    }
 }
 
 void project() {
@@ -426,16 +460,36 @@ void project() {
         T::truth("panel3d tilt-tri, гондолы без упрощения (shortenTail=0): NotConverged",
                  T::run("panel3d", a, fc, {{"shortenTail", "0"}}).status == Status::NotConverged);
     }
-    // полная модель: след крыла входит в корень V-оперения (x 1,25, z 0,169; след с ЗК на z 0,167) — это вне
-    // возможностей шага 6: решатель обязан отказаться от чисел, а не выдать неверные
-    PointResult pf = T::run("panel3d", ac, fc, {});
-    T::truth("panel3d tilt-tri, крылья + тела: NotConverged (след крыла у V-оперения)",
-             pf.status == Status::NotConverged && (T::scalar(pf, "panel3d_wake_near") > 0 || T::scalar(pf, "panel3d_wake_trimmed") > 0));
-    bool err = false;
-    for (const auto& m : pf.messages) err = err || m.level == Message::Level::Error;
-    T::truth("panel3d tilt-tri, крылья + тела: сообщение об ошибке, коэффициентов нет", err && pf.coeffs.filled == 0);
-    PointResult pw = T::run("panel3d", ac, fc, {{"bodies", "0"}});
-    T::truth("panel3d tilt-tri, только крылья: след у корня V-оперения найден", T::scalar(pw, "panel3d_wake_near") > 0 && pw.status == Status::NotConverged);
+    // полная модель: след корня крыла проходит в 2 см под корнем V-оперения. thin=auto: V-оперение считается тонким
+    // (кольца диполей, след проходит сквозь него), подъёмная сила крыла переходит через фюзеляж (перемычка следа).
+    // Сверка — сходимость по сетке и согласие с VLM (±10 %: VLM без толщины, его CLα V-оперения ниже оценки Хелмбольда)
+    {
+        PointResult p4 = T::run("panel3d", ac, fc, {}), v4 = T::run("vlm", ac, fc, {{"viscous", "0"}});
+        bool info = false;
+        for (const auto& m : p4.messages) info = info || m.text.find("vtail считается тонкой") != std::string::npos;
+        T::truth("panel3d tilt-tri целиком: Ok, V-оперение тонкое (auto), перемычка следа за фюзеляжем",
+                 p4.status == Status::Ok && T::scalar(p4, "panel3d_thin_auto") == 1 && T::scalar(p4, "panel3d_wake_bridges") == 1 && info);
+        T::rel("panel3d tilt-tri целиком, α 4°: CL против VLM", p4.coeffs.CL, v4.coeffs.CL, 0.10);
+        const PointResult p4f = T::run("panel3d", ac, fc, {{"nSpan", "15"}, {"nAround", "24"}, {"nAxial", "42"}});
+        T::rel("panel3d tilt-tri целиком, α 4°: CL при сгущении сетки", p4f.coeffs.CL, p4.coeffs.CL, 0.02);
+        T::near("panel3d tilt-tri целиком, α 4°: Cm при сгущении сетки", p4f.coeffs.Cm, p4.coeffs.Cm, 0.015);
+        FlightCondition f8 = fc;
+        f8.alphaDeg = 8;
+        FlightCondition fm = fc;
+        fm.alphaDeg = -2;
+        const PointResult p8 = T::run("panel3d", ac, f8, {}), pm = T::run("panel3d", ac, fm, {});
+        T::truth("panel3d tilt-tri целиком, α 8° и −2°: Ok", p8.status == Status::Ok && pm.status == Status::Ok);
+        T::truth("panel3d tilt-tri целиком: Cmα < 0 (статически устойчив)", p8.coeffs.Cm < p4.coeffs.Cm && p4.coeffs.Cm < pm.coeffs.Cm);
+        // без тонких поверхностей — прежний отказ
+        PointResult pf = T::run("panel3d", ac, fc, {{"thin", "none"}});
+        bool err = false;
+        for (const auto& m : pf.messages) err = err || m.level == Message::Level::Error;
+        T::truth("panel3d tilt-tri, thin=none: NotConverged (след крыла у V-оперения), коэффициентов нет",
+                 pf.status == Status::NotConverged && err && pf.coeffs.filled == 0);
+        PointResult pw = T::run("panel3d", ac, fc, {{"bodies", "0"}, {"thin", "none"}});
+        T::truth("panel3d tilt-tri, только крылья, thin=none: след у корня V-оперения найден",
+                 T::scalar(pw, "panel3d_wake_near") > 0 && pw.status == Status::NotConverged);
+    }
     T::truth("panel3d tilt-tri, крыло отдельно: Ok", [&] {
         Aircraft w = ac;
         w.bodies.clear();
