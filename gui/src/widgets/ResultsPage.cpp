@@ -47,7 +47,12 @@ QString coefficientLabel(const QString& name, bool withRotors) {
 }
 
 // Линии только для графиков, не геометрия 3D: спектры шума и временные ряды sim6dof ("ts:<величина>")
-bool isPlotOnlyLine(const std::string& name) { return name.rfind("noise_spectrum", 0) == 0 || name.rfind("ts:", 0) == 0; }
+// и графики флаттера V–g / V–f ("flutter_zeta:…", "flutter_freq:…": points.x = V TAS, points.y = ζ или f).
+bool isPlotOnlyLine(const std::string& name) {
+    for (const char* pre : {"noise_spectrum", "ts:", "flutter_zeta:", "flutter_freq:"})
+        if (name.rfind(pre, 0) == 0) return true;
+    return false;
+}
 
 std::vector<std::pair<QString, double>> pointVariables(const PointResult& p) {
     std::vector<std::pair<QString, double>> v;
@@ -169,7 +174,7 @@ ResultsPage::ResultsPage(ProjectModel* model, QWidget* parent) : QWidget(parent)
     auto* bar = new QHBoxLayout;
     mode_ = new QComboBox;
     mode_->addItems({tr("Серия: Y от X"), tr("По размаху (точка)"), tr("Винт по радиусу (точка)"), tr("Спектр шума (точка)"),
-                     tr("Направленность шума (точка)")});
+                     tr("Направленность шума (точка)"), tr("Флаттер V–g (точка)"), tr("Флаттер V–f (точка)")});
     x_ = new QComboBox;
     y_ = new QComboBox;
     point_ = new QSpinBox;
@@ -312,6 +317,10 @@ void ResultsPage::refreshResult() {
         QSignalBlocker b(mode_);
         mode_->setCurrentIndex(3);   // одна точка шума: сразу спектр
     }
+    if (r->solverId == "flutter" && r->points.size() == 1 && mode_->currentIndex() == 0) {
+        QSignalBlocker b(mode_);
+        mode_->setCurrentIndex(5);   // одна точка флаттера: сразу V–g
+    }
     refreshPlot();
 }
 
@@ -418,6 +427,28 @@ void ResultsPage::refreshPlot() {
         plot_->setTitle(tr("Направленность шума, точка %1 (0° — вниз, 90° — вперёд, 180° — вверх)").arg(pi + 1));
         plot_->setAxisLabels(tr("угол φ, °"), tr("OASPL, дБ"));
         if (s.pts.isEmpty()) plot_->setPlaceholder(tr("Нет диаграммы направленности: выберите решатель «Шум винтов»"));
+    } else if (mode == 5 || mode == 6) {
+        // physics "flutter" (CONTRACT, PR 51): линии flutter_zeta:<половина>:<вариант>:<форма> и flutter_freq:…,
+        // points.x = V TAS, м/с; points.y = ζ (демпфирование) или f, Гц. Флаттер — где ζ форм переходит через 0.
+        const auto& p = r->points[size_t(pi)];
+        const std::string pre = mode == 5 ? "flutter_zeta:" : "flutter_freq:";
+        for (const auto& l : p.lines) {
+            if (l.name.rfind(pre, 0) != 0) continue;
+            PlotSeries s;
+            s.name = QString::fromStdString(l.name.substr(pre.size()));
+            for (const auto& q : l.points) s.pts.push_back({q.x, q.y});
+            s.markers = false;
+            plot_->addSeries(s);
+        }
+        auto sc = [&](const char* k) { auto it = p.scalars.find(k); return it == p.scalars.end() ? qQNaN() : it->second; };
+        const double vf = sc("flutter_V_TAS"), ve = sc("flutter_V_EAS"), vd = sc("flutter_VD_EAS"), vnone = sc("flutter_none_below_V_TAS");
+        QString head = mode == 5 ? tr("Флаттер V–g") : tr("Флаттер V–f");
+        if (std::isfinite(vf)) head += tr(": V флаттера %1 м/с TAS (%2 EAS)").arg(vf, 0, 'f', 1).arg(ve, 0, 'f', 1);
+        else if (std::isfinite(vnone)) head += tr(": флаттера нет до %1 м/с TAS").arg(vnone, 0, 'f', 1);
+        if (std::isfinite(vd)) head += tr(", V_D %1 м/с EAS").arg(vd, 0, 'f', 1);
+        plot_->setTitle(head);
+        plot_->setAxisLabels(tr("V, м/с TAS"), mode == 5 ? tr("демпфирование ζ (< 0 — флаттер)") : tr("частота f, Гц"));
+        if (plot_->series().isEmpty()) plot_->setPlaceholder(tr("Нет графиков флаттера: выберите решатель «flutter»"));
     } else {
         const auto& p = r->points[size_t(pi)];
         for (const auto& rr : p.rotors) {
