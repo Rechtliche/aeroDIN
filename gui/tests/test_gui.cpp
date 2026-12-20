@@ -18,6 +18,7 @@
 #include <map>
 #include <thread>
 #include <QLabel>
+#include <QFileInfo>
 #include <QListWidget>
 #include <QTableWidget>
 #include <cstring>
@@ -39,6 +40,13 @@
 #include "widgets/PlotWidget.h"
 #include "widgets/ResultsPage.h"
 #include "widgets/TableUtil.h"
+#include "widgets/AnalysisPage.h"
+#include "HelpTips.h"
+#include "ReportExport.h"
+#include <QHeaderView>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QCheckBox>
 
 using namespace vtol;
 using namespace vtol::gui;
@@ -1375,6 +1383,268 @@ private slots:
         QVERIFY(m->project().cases[1].base.rotors.count("rear") == 0);
         QVERIFY(m->modified());
     }
+
+    // ---- вкладка «Анализ», отчёт, подсказки ----
+    // Результаты специальных решателей в формате physics (sim6dof PR 48, uncertainty, loads, noise) — заданы числами.
+    static void addSpecialResults(ProjectModel& m) {
+        CaseResult sim;
+        sim.caseId = "sim";
+        sim.solverId = "sim6dof";
+        PointResult sp;
+        Polyline h, v, pw, tr;
+        h.name = "ts:height_m";
+        v.name = "ts:airspeed_mps";
+        pw.name = "ts:power_W";
+        tr.name = "sim_trajectory";
+        for (int i = 0; i <= 10; ++i) {
+            const double t = 0.1 * i;
+            h.points.push_back({t, 100 - 2 * t, 0});
+            v.points.push_back({t, 20 + t, 0});
+            pw.points.push_back({t, 800 + 10 * t, 0});
+            tr.points.push_back({-20 * t, 0, 100 - 2 * t});  // оси геометрии: x = −север
+            tr.scalar.push_back(t);
+        }
+        sp.lines = {v, h, pw, tr};
+        sim.points.push_back(sp);
+        CaseResult unc;
+        unc.caseId = "unc";
+        unc.solverId = "uncertainty";
+        PointResult up;
+        up.scalars = {{"static_margin_nominal", 0.12}, {"static_margin_mean", 0.121}, {"static_margin_sd", 0.02},
+                      {"static_margin_p05", 0.087}, {"static_margin_p95", 0.153}, {"share(static_margin,cg_x)", 0.7},
+                      {"share(static_margin,err:body)", 0.3}, {"power_hover_W_nominal", 2600}, {"power_hover_W_sd", 80},
+                      {"share(power_hover_W,mass)", 1.0}};
+        unc.points.push_back(up);
+        CaseResult ld;
+        ld.caseId = "loads_n38";
+        ld.solverId = "loads";
+        PointResult lp;
+        SpanLoad sl;
+        sl.surfaceId = "wing";
+        sl.y = {0.1, 0.5, 0.9};
+        sl.chord = {0.3, 0.25, 0.2};
+        sl.cl = {0.5, 0.45, 0.3};
+        sl.shear = {100, 50, 10};
+        sl.bendingMoment = {60, 20, 2};
+        sl.torsion = {-3, -2, -1};
+        lp.spanLoads.push_back(sl);
+        Polyline vn;
+        vn.name = "vn_maneuver";
+        vn.points = {{0, 0, 0}, {15, 3.8, 0}, {30, 3.8, 0}};
+        lp.lines.push_back(vn);
+        lp.scalars = {{"loads_n", 3.8}, {"loads_mass_kg", 16.68}};
+        ld.points.push_back(lp);
+        CaseResult nz;
+        nz.caseId = "noise";
+        nz.solverId = "noise";
+        PointResult np;
+        Polyline spec;
+        spec.name = "noise_spectrum";
+        spec.points = {{150, 0, 70}, {300, 0, 62}, {450, 0, -3}};
+        spec.scalar = {70, 62, -3};
+        np.lines.push_back(spec);
+        np.scalars = {{"noise_dBA", 77.3}, {"noise_distance_m", 10}, {"noise_OASPL_dB_phi0", 80}, {"noise_OASPL_dB_phi90", 74}};
+        nz.points.push_back(np);
+        m.project().results = {sim, unc, ld, nz};
+    }
+
+    void analysisPageShowsSpecialSolvers() {
+        auto m = openModel();
+        addSpecialResults(*m);
+        AnalysisPage page(m.get());
+        page.refreshSources();
+        for (int t = 0; t < AnalysisPage::TabCount; ++t) QCOMPARE(page.source(AnalysisPage::Tab(t))->count(), 1);  // у каждой — свой случай
+        QCOMPARE(page.source(AnalysisPage::Time)->currentText(), QString("sim [sim6dof]"));
+        // время: каналы в порядке линий, по умолчанию высота
+        QCOMPARE(page.timeChannels()->count(), 3);
+        QCOMPARE(page.timeChannels()->selectedItems().size(), 1);
+        QCOMPARE(page.timeChannels()->selectedItems().first()->text(), QString("height_m"));
+        QCOMPARE(page.timePlot()->series().size(), 1);
+        QCOMPARE(page.timePlot()->series()[0].pts.back(), QPointF(1.0, 98.0));
+        // траектория: путь на север 20 м за 1 с, высота 100 → 98
+        QCOMPARE(page.trajectoryPlot()->series().size(), 1);
+        QCOMPARE(page.trajectoryPlot()->series()[0].pts.back(), QPointF(20.0, 98.0));
+        // две величины разной размерности — предупреждение
+        page.timeChannels()->item(0)->setSelected(true);
+        QCOMPARE(page.timePlot()->series().size(), 2);
+        QVERIFY2(page.info(AnalysisPage::Time)->text().contains("разной размерности"), qPrintable(page.info(AnalysisPage::Time)->text()));
+        // погрешности
+        auto* ut = page.uncertaintyTable();
+        QCOMPARE(ut->rowCount(), 2);
+        int sm = ut->item(0, 0)->text() == "static_margin" ? 0 : 1;
+        QCOMPARE(ut->item(sm, 3)->text(), QString("0.02"));
+        QCOMPARE(ut->item(sm, 4)->text(), QString("16.7 %"));
+        QCOMPARE(ut->item(sm, 7)->text(), QString("cg_x (70 %)"));
+        ut->selectRow(sm);
+        QCOMPARE(page.sharesTable()->rowCount(), 2);
+        auto* bar = qobject_cast<QProgressBar*>(page.sharesTable()->cellWidget(0, 1));
+        QVERIFY(bar && bar->value() == 700);
+        // нагрузки: по умолчанию Q, затем Mизг
+        QCOMPARE(page.spanPlot()->series().size(), 1);
+        QCOMPARE(page.spanPlot()->series()[0].pts.front(), QPointF(0.1, 100.0));
+        page.spanQuantity()->setCurrentIndex(1);
+        QCOMPARE(page.spanPlot()->series()[0].pts.front(), QPointF(0.1, 60.0));
+        page.spanQuantity()->setCurrentIndex(4);  // c·cl
+        QVERIFY(std::abs(page.spanPlot()->series()[0].pts.front().y() - 0.15) < 1e-12);
+        QCOMPARE(page.vnPlot()->series().size(), 1);
+        QCOMPARE(page.loadsTable()->rowCount(), 2);
+        // шум: логарифмическая ось, тон ниже 0 дБ не рисуется, направленность из scalars
+        QVERIFY(page.spectrumPlot()->logX());
+        QCOMPARE(page.spectrumPlot()->series()[0].pts.size(), 2);
+        QVERIFY(page.spectrumPlot()->series()[0].stems);
+        QCOMPARE(page.directivityPlot()->series()[0].pts.size(), 2);
+        QCOMPARE(page.noiseTable()->rowCount(), 2);  // noise_dBA, noise_distance_m (направленность — на графике)
+        QVERIFY(page.info(AnalysisPage::Noise)->text().contains("77.3"));
+        // без результатов — понятные подсказки, а не пустые графики
+        m->project().results.clear();
+        page.refreshSources();
+        QCOMPARE(page.source(AnalysisPage::Time)->count(), 0);
+        QVERIFY(page.timePlot()->series().isEmpty());
+        QVERIFY(page.info(AnalysisPage::Uncertainty)->text().contains("uncertainty"));
+    }
+
+    void reportPdfAndHtmlFromWindow() {
+        auto m = openModel();
+        addSpecialResults(*m);
+        QTemporaryDir d;
+        QString err;
+        core::ReportDocument doc;
+        QVERIFY2(exportProjectReport(*m, d.filePath("r.pdf"), {0, 1, 2, 3}, {}, "Проверка", &err, &doc), qPrintable(err));
+        QFile f(d.filePath("r.pdf"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray pdf = f.readAll();
+        QVERIFY(pdf.startsWith("%PDF-"));
+        const int pages = int(pdf.count("/Type /Page\n") + pdf.count("/Type /Page\r") + pdf.count("/Type /Page>>") + pdf.count("/Type /Page "));
+        int charts = 0;
+        for (const auto& b : doc.blocks) charts += b.kind == core::ReportBlock::Kind::Chart;
+        QVERIFY2(charts >= 7, qPrintable(QString::number(charts)));     // время ×3, траектория, Q/M/T/cl, V–n, спектр, направленность
+        QVERIFY2(pages >= 2, qPrintable(QString::number(pages)));
+        QVERIFY(pdf.count("/Subtype /Image") >= charts);               // каждый график — картинка в PDF
+        QCOMPARE(QString::fromStdString(doc.title), QString("Проверка"));
+        // заглушка помечена в самом отчёте
+        QCOMPARE(int(doc.blocks.front().kind), int(core::ReportBlock::Kind::Note));
+        QVERIFY(QString::fromStdString(doc.blocks.front().text).contains("заглушкой"));
+        QCOMPARE(doc.uncertaintyCases, 1);
+        // HTML — то же содержание с SVG
+        QVERIFY2(exportProjectReport(*m, d.filePath("r.html"), {2}, {}, {}, &err, &doc), qPrintable(err));
+        QFile h(d.filePath("r.html"));
+        QVERIFY(h.open(QIODevice::ReadOnly));
+        const QByteArray html = h.readAll();
+        QVERIFY(html.contains("<svg") && html.contains("loads_n38"));
+        QVERIFY(!html.contains("Случай «sim»"));                         // выбран только случай нагрузок
+        // ошибки: нет случаев, плохие эталоны — сообщение, файл не пишется
+        QVERIFY(!exportProjectReport(*m, d.filePath("x.pdf"), {}, {}, {}, &err));
+        QVERIFY(err.contains("случая"));
+        {
+            QFile bad(d.filePath("bad.json"));
+            QVERIFY(bad.open(QIODevice::WriteOnly));
+            bad.write("{\"references\": [{\"value\": 1}]}");
+        }
+        QVERIFY(!exportProjectReport(*m, d.filePath("y.pdf"), {0}, d.filePath("bad.json"), {}, &err));
+        QVERIFY2(err.contains("quantity"), qPrintable(err));
+        QVERIFY(!QFile::exists(d.filePath("y.pdf")));
+        // эталон из окна попадает в сверку
+        {
+            QFile ok(d.filePath("ok.json"));
+            QVERIFY(ok.open(QIODevice::WriteOnly));
+            ok.write("{\"references\": [{\"case\": \"loads_n38\", \"point\": 1, \"quantity\": \"loads_n\", \"value\": 3.8, \"tolerance\": 0.01}]}");
+        }
+        QVERIFY2(exportProjectReport(*m, d.filePath("z.html"), {2}, d.filePath("ok.json"), {}, &err, &doc), qPrintable(err));
+        QCOMPARE(doc.comparisonsPassed, 1);
+        // диалог: все случаи отмечены
+        ReportDialog dlg(m.get());
+        QCOMPARE(dlg.selectedResults(), (std::vector<int>{0, 1, 2, 3}));
+    }
+
+    void renderChartPixels() {
+        core::ReportChart c;
+        c.caption = "CL";
+        c.xLabel = "α";
+        c.yLabel = "CL";
+        core::ReportSeries s;
+        s.name = "CL";
+        s.x = {0, 10};
+        s.y = {0, 1};
+        c.series.push_back(s);
+        const QImage img = renderChart(c, {400, 240}, 2.0);
+        QCOMPARE(img.size(), QSize(800, 480));
+        // линия палитры (синий #257de0) действительно нарисована
+        int blue = 0;
+        for (int y = 0; y < img.height(); y += 2)
+            for (int x = 0; x < img.width(); x += 2) {
+                const QColor q = img.pixelColor(x, y);
+                blue += q.blue() > 180 && q.red() < 90 && q.green() > 90 && q.green() < 160;
+            }
+        QVERIFY2(blue > 50, qPrintable(QString::number(blue)));
+    }
+
+    void helpTipsFromBeginnersGuide() {
+        QVERIFY(helpTipCount() > 120);
+        QVERIFY(helpTip("Скорость V∞").contains("V²"));
+        QVERIFY(helpTip("Хорда, м").contains("1.084"));              // без единиц
+        QVERIFY(helpTip("Хорда, м:").contains("Re"));
+        QVERIFY(helpTip("T front_r, Н").contains("вес"));            // величина ротора без его имени
+        QVERIFY(helpTip("M конца rear").contains("Маха"));
+        QVERIFY(helpTip("FM rear").contains("0,7"));
+        QVERIFY(helpTip("CLα").contains("4,5"));
+        QVERIFY(helpTip("запас устойчивости, % САХ").contains("5–15"));
+        QVERIFY(helpTip("dCp (яч.)").isEmpty() && helpTip("нет такого").isEmpty() && helpTip("").isEmpty());
+        // фильтр: подпись без своей подсказки → справка; своя подсказка не перекрывается
+        QLabel l("Угол атаки α");
+        QVERIFY(HelpTipFilter::tipFor(&l, {}).contains("срыва"));
+        l.setToolTip("своя");
+        QVERIFY(HelpTipFilter::tipFor(&l, {}).isEmpty());
+        QCheckBox cb("Искать балансировку (α, рули, обороты)");
+        QVERIFY(HelpTipFilter::tipFor(&cb, {}).contains("уравновешены"));
+        // заголовок столбца таблицы результатов (таблица строится заново после расчёта)
+        QTableWidget t(1, 3);
+        t.setHorizontalHeaderLabels({"α, °", "CL", "Cnβ"});
+        t.resize(600, 200);
+        t.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&t) || true);
+        auto* hv = t.horizontalHeader();
+        const int x2 = hv->sectionViewportPosition(2) + hv->sectionSize(2) / 2;
+        QVERIFY(HelpTipFilter::tipFor(hv->viewport(), {x2, 5}).contains("флюгерная"));
+        const int x1 = hv->sectionViewportPosition(1) + 3;
+        QVERIFY(HelpTipFilter::tipFor(hv->viewport(), {x1, 5}).contains("подъёмной силы"));
+        // «Анализ» и «Режимы»: подписи с подсказками есть в настоящем окне
+        auto m = openModel();
+        CasePage cp(m.get());
+        int withTip = 0, labels = 0;
+        for (auto* lab : cp.findChildren<QLabel*>()) {
+            if (lab->text().isEmpty()) continue;
+            ++labels;
+            withTip += !HelpTipFilter::tipFor(lab, {}).isEmpty() || !lab->toolTip().isEmpty();
+        }
+        QVERIFY2(withTip >= 10, qPrintable(QString("%1 из %2").arg(withTip).arg(labels)));
+    }
+
+#ifdef VTOL_GUI_HAVE_CORE
+    // Настоящее ядро: висение tilt-tri → PDF; в отчёте роторы и пределы метода bemt.
+    void coreReportHoverPdf() {
+        auto m = std::make_unique<ProjectModel>(vtol::core::createEngine(), false);
+        QString err;
+        QVERIFY2(m->open(kProject, &err), qPrintable(err));
+        bool haveBemt = false;
+        for (const auto& si : m->engine().solvers()) haveBemt |= si.id == "bemt";
+        if (!haveBemt) QSKIP("сборка без physics");
+        const RunCase* hover = nullptr;
+        for (const auto& c : m->project().cases)
+            if (c.id == "hover") hover = &c;
+        QVERIFY(hover);
+        m->project().results.push_back(m->engine().runBlocking(m->aircraft(), *hover));
+        QTemporaryDir d;
+        core::ReportDocument doc;
+        QVERIFY2(exportProjectReport(*m, d.filePath("hover.pdf"), {0}, {}, {}, &err, &doc), qPrintable(err));
+        bool rotors = false, limits = false;
+        for (const auto& b : doc.blocks) {
+            rotors |= b.kind == core::ReportBlock::Kind::Table && b.table.caption == "Роторы, точка 1" && b.table.rows.size() == 3;
+            limits |= b.kind == core::ReportBlock::Kind::Table && b.table.caption.rfind("bemt", 0) == 0;
+        }
+        QVERIFY(rotors && limits);
+        QVERIFY(QFileInfo(d.filePath("hover.pdf")).size() > 20000);
+    }
+#endif
 };
 
 QTEST_MAIN(GuiTests)

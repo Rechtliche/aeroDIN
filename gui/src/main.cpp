@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 
+#include "HelpTips.h"
 #include "MainWindow.h"
 #include "ProjectModel.h"
 #include "widgets/AirfoilPage.h"
@@ -61,6 +62,7 @@ int main(int argc, char** argv) {
 #else
     ProjectModel model(createStubEngine(), true);
 #endif
+    installHelpTips();  // справка для новичков во всплывающих подсказках
     MainWindow w(&model);
 
     QString project, shots;
