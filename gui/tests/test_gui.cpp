@@ -1328,6 +1328,55 @@ private slots:
         QCOMPARE(cmap->currentIndex(), 1);   // уровни шума — последовательная шкала
     }
 
+    void flutterPlotsDisplayed() {
+        CaseResult r;
+        r.caseId = "cruise_20";
+        r.solverId = "flutter";
+        PointResult p;
+        for (int k = 1; k <= 2; ++k) {
+            Polyline z, f;
+            z.name = "flutter_zeta:wing:2pi:" + std::to_string(k);
+            f.name = "flutter_freq:wing:2pi:" + std::to_string(k);
+            for (double V = 10; V <= 60 + 1e-9; V += 10) {
+                z.points.push_back({V, k == 1 ? 0.05 - 0.002 * V : 0.03, 0});   // форма 1: ζ = 0 при 25 м/с
+                f.points.push_back({V, 8.0 * k + 0.01 * V, 0});
+            }
+            p.lines.push_back(z);
+            p.lines.push_back(f);
+        }
+        Polyline beam;
+        beam.name = "struct_mode1:wing";
+        beam.points = {{0.8, 0, 0.17}, {0.8, 1.5, 0.2}};
+        beam.scalar = {0, 1};
+        p.lines.push_back(beam);
+        p.scalars = {{"flutter_V_TAS", 25}, {"flutter_V_EAS", 24.6}, {"flutter_VD_EAS", 35}};
+        r.points.push_back(p);
+        auto m = std::make_unique<ProjectModel>(std::make_unique<ReferenceEngine>(std::map<std::string, CaseResult>{{"cruise_20", r}}), false);
+        QString err;
+        QVERIFY(m->open(kProject, &err));
+        ResultsPage page(m.get());
+        FieldsPage fields(m.get());
+        QSignalSpy fin(m.get(), &ProjectModel::runFinished);
+        QVERIFY(m->runCase(m->project().cases.at(0)));
+        QVERIFY(waitFinished(fin));
+        QCoreApplication::processEvents();
+        auto* mode = page.findChildren<QComboBox*>().front();
+        QCOMPARE(mode->currentIndex(), 5);   // одна точка флаттера — сразу V–g
+        const auto& g = page.plot()->series();
+        QCOMPARE(int(g.size()), 2);
+        QCOMPARE(g[0].name, QString("wing:2pi:1"));
+        QCOMPARE(int(g[0].pts.size()), 6);
+        QCOMPARE(g[0].pts[1], QPointF(20, 0.01));
+        page.setPlotMode(6);
+        const auto& fq = page.plot()->series();
+        QCOMPARE(int(fq.size()), 2);
+        QCOMPARE(fq[1].pts[0], QPointF(10, 16.1));
+        fields.showPoint(int(m->results().size()) - 1, 0);
+        const QStringList names = fields.viewer()->layerNames();
+        QVERIFY(names.contains("struct_mode1:wing"));   // форма балки — геометрия
+        for (const auto& n : names) QVERIFY2(!n.startsWith("flutter_"), qPrintable(n));
+    }
+
     void airframeCoefficientsLabelled() {
         PointResult p;
         p.coeffs.CL = 0.9;
@@ -1358,6 +1407,9 @@ private slots:
         QVERIFY(isPlotOnlyLine("noise_spectrum") && isPlotOnlyLine("noise_spectrum_broadband"));
         QVERIFY(!isPlotOnlyLine("noise_directivity") && !isPlotOnlyLine("wake_wing"));
         QVERIFY(isPlotOnlyLine("ts:alpha_deg") && !isPlotOnlyLine("sim_trajectory"));  // временные ряды sim6dof — не геометрия
+        // флаттер (PR 51): V–g и V–f — графики; балка (прогиб, запас, формы) — геометрия
+        QVERIFY(isPlotOnlyLine("flutter_zeta:wing:2pi:1") && isPlotOnlyLine("flutter_freq:wing:left:vlm:2"));
+        QVERIFY(!isPlotOnlyLine("struct_deflection:wing") && !isPlotOnlyLine("struct_rf:wing") && !isPlotOnlyLine("struct_mode1:wing"));
     }
 
     void renameRotorUpdatesReferences() {
