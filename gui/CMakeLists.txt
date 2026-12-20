@@ -40,6 +40,10 @@ add_library(vtol_gui_lib STATIC
 )
 target_include_directories(vtol_gui_lib PUBLIC src)
 target_link_libraries(vtol_gui_lib PUBLIC ${VTOL_IFACE} Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+# Viewer3D вызывает glPolygonMode (GL 1.1) напрямую: на Windows он экспортируется только из opengl32.dll
+if(WIN32)
+    target_link_libraries(vtol_gui_lib PUBLIC opengl32)
+endif()
 
 # Движок: настоящее ядро, если цель vtol::core есть в сборке; иначе — заглушка GUI (данные не физические).
 option(VTOL_GUI_FORCE_STUB "Собрать GUI с заглушкой вместо ядра" OFF)
