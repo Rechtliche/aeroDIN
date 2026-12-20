@@ -51,6 +51,22 @@ jobs:
         with:
           name: aeroDIN-windows
           path: aeroDIN-windows.zip
+      - name: GUI smoke (снимки окон из пакета)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          QT_OPENGL: software
+        run: |
+          $p = Start-Process -FilePath "aeroDIN-windows/vtol_gui.exe" -ArgumentList "aeroDIN-windows/examples/vtol_tilt_tri_rev7.4.vtol.json","--screenshots","gui-shots" -PassThru
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); throw "vtol_gui не завершился за 10 мин" }
+          Get-ChildItem gui-shots | Select-Object Name, Length
+          if ($p.ExitCode -ne 0) { throw "vtol_gui --screenshots: код $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gui-screenshots-windows
+          path: gui-shots
+          if-no-files-found: ignore
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
