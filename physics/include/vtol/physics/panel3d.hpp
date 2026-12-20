@@ -36,6 +36,7 @@ struct BodyPanelMesh {
     std::string attachedTo;        // корень обрезан по поверхности этого тела (крыло сквозь фюзеляж)
     std::vector<int> rootRing;     // узлы обрезанного корня (открытый край на теле)
     std::vector<std::string> pierced;   // тела, сквозь которые проходит крыло (станции по границам пересечения)
+    bool thin = false;                  // тонкая поверхность: условие непротекания, след от ЗК (lower = −1)
     bool piercedAtTE = false;           // такое тело доходит до задней кромки (стык не поддерживается)
     std::vector<std::pair<std::string, double>> tailLimit;   // (id сетки тела, x, до которого надо укоротить его хвост)
 };
@@ -51,6 +52,7 @@ std::vector<BodyPanelMesh> bodyPanelMeshes(const Aircraft& ac, const FlightCondi
 struct WingMeshOptions {
     int nChord = 16;    // панелей по хорде на каждой стороне профиля
     int nSpan = 12;     // панелей по размаху на половину поверхности
+    std::vector<std::string> thin;   // id поверхностей, считаемых тонкими (кольца диполей на средней линии)
 };
 
 // Сетки несущих поверхностей (толстые профили сечений, крышки законцовок, полосы следа). Поверхность
@@ -63,7 +65,8 @@ std::vector<BodyPanelMesh> surfacePanelMeshes(const Aircraft& ac, const FlightCo
 struct Panel3DResult {
     std::vector<double> sigma;    // интенсивность источников, доли V∞
     std::vector<Vec3> velocity;   // скорость в центре панели, доли V∞
-    std::vector<double> cp;       // 1 − |V|²
+    std::vector<double> cp;       // 1 − |V|² (у тонкой поверхности — перепад верх − низ)
+    std::vector<Vec3> panelForce; // сила панели тонкой поверхности / q (Жуковский на рёбрах колец), м²
     std::vector<int> body;        // номер сетки для панели
     double sourceSum = 0;         // Σσ·A / Σ|σ|·A (у замкнутого тела → 0)
     Vec3 forceCoef;               // −Σ Cp·n·A / Σ A (у замкнутого тела → 0, парадокс Даламбера)
@@ -71,6 +74,8 @@ struct Panel3DResult {
     std::vector<double> wakeMu;   // по полосам следа всех сеток подряд: циркуляция Γ = μ_w, доли V∞·м
     std::vector<Vec3> force;      // по сеткам: −Σ Cp·n·A, м² (умножить на q — сила, Н); без торцов законцовок
     int wakeTrimmed = 0;          // полос следа, оборванных внутри другой части
+    std::vector<std::string> wakeHitIds;   // сетки, в которые попадает или вплотную к которым проходит след
+    int wakeBridges = 0;          // перемычек следа за телом между корнями половин крыла
     int wakeNear = 0;             // полос следа вплотную к другой части (результат ненадёжен)
 };
 
