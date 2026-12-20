@@ -89,6 +89,7 @@
 | id | Ключи |
 | --- | --- |
 | `panel2d` | `surface`, `section` (индекс) или `airfoil` (имя), `Re`, `Mach`, `nCrit`, `viscous` (0/1). α — из `FlightCondition.alphaDeg`, поляра — через `Sweep` по `alpha`. Результат: `polars[0]` (одна точка), `fields`/`lines` с Cp(x), `coeffs` CL/CD/Cm. `field` (по умолчанию 1): поле невязкого течения `fields` «flow_field» (сетка O-типа в плоскости y = 0, м; `Cp`, `V/V∞`) и линии `streamline` (scalar — Cp); `fieldRadius` — радиус области, хорд |
+| `panel3d` | `nAround` (20), `nAxial` (36). Тела проекта по сечениям, панели-источники (невязко, без подъёмной силы). Результат: `fields` «panel3d:<id>» (Cp по ячейкам и узлам), `scalars` panel3d_* |
 | `llt` | как `vlm`, одна панель по хорде (Вайсингер) |
 | `vlm` | `nSpanWing`, `nSpanOther`, `nChord`, `bodies`, `viscous`, `derivatives`, `modes`, `ref` (`ref`/`cg`), `dragAreaExtra_m2`, `groundEffect` |
 | `bemt` | `nPsi`, `driveEfficiency` (0,8); привод: `drive` (`auto`/`eta`/`electric`), `escEfficiency`, `soc`, `maxDuty`, `batteryMaxCurrent`, `extraCurrent_A`, `stoppedRotorCd` (1,0; флюгер ≈ 0,05 — сопротивление остановленного винта, scalars `rotor_<id>_stopped_drag_N`, компонент `rotor_stopped:<id>`) (общие для всех решателей с роторами, после physics/solvers-v1 @482d2d6); роторы и `rpm`/`thrustN` — из `FlightCondition.rotors` |
