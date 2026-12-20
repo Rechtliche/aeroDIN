@@ -274,6 +274,49 @@ void configurations() {
         T::rel("крыло + оперение: CL панелей / CL VLM против 2D", p.coeffs.CL / v.coeffs.CL, k, 0.03);
         T::rel("крыло + оперение: Cm(ПК крыла) панелей / Cm VLM против 2D", p.coeffs.Cm / v.coeffs.Cm, k, 0.05);
     }
+    {
+        // крыло λ 8 сквозь фюзеляж-эллипсоид (длина 4, радиус 0,3 = 0,075 размаха): корень обрезается по поверхности.
+        // Теория крыло–фюзеляж (Шлихтинг, Multhopp): при d/b 0,075 подъёмная сила почти та же, что у крыла
+        // без фюзеляжа (K_W+B ≈ 1 − 0,1…+0,02). До обрезки было −14 % и не сходилось при сгущении.
+        Aircraft ac;
+        LiftingSurface s;
+        s.id = "wing";
+        s.mirrorY = true;
+        WingSection a, b;
+        a.leadingEdge = {1.0, 0, 0};
+        a.chord = 1;
+        a.airfoil.name = "NACA 0012";
+        b = a;
+        b.leadingEdge.y = 4;
+        s.sections = {a, b};
+        ac.surfaces = {s};
+        Body bd;
+        bd.id = "fus";
+        bd.shape = SectionShape::Revolution;
+        for (int i = 0; i <= 60; ++i) {
+            const double x = 4 * (1 - std::cos(kPi * i / 60)) / 2;
+            const double r = 0.3 * std::sqrt(std::max(0.0, 1 - std::pow(x / 2 - 1, 2)));
+            BodyStation st;
+            st.x = x;
+            st.halfWidth = st.zTop = r;
+            st.zBottom = -r;
+            bd.stations.push_back(st);
+        }
+        bd.origin = {-0.5, 0, 0};
+        ac.bodies = {bd};
+        ac.refArea = 8; ac.refChord = 1; ac.refSpan = 8;
+        const PointResult wb = T::run("panel3d", ac, f4, {});
+        const PointResult w = T::run("panel3d", ac, f4, {{"bodies", "0"}});
+        const PointResult wf = T::run("panel3d", ac, f4, {{"nSpan", "18"}, {"nAround", "28"}, {"nAxial", "48"}});
+        T::truth("крыло сквозь фюзеляж: статус Ok, пересечений нет, след чист",
+                 wb.status == Status::Ok && T::scalar(wb, "panel3d_removed_inside") == 0 && T::scalar(wb, "panel3d_wake_near") == 0);
+        T::truth("крыло сквозь фюзеляж: панели тела под корнем убраны как стык", T::scalar(wb, "panel3d_junction_removed") > 0);
+        T::within("крыло сквозь фюзеляж: CL(крыло+тело) / CL(крыло)", wb.coeffs.CL / w.coeffs.CL, 0.94, 1.02);
+        const PointResult wff = T::run("panel3d", ac, f4, {{"bodies", "0"}, {"nSpan", "18"}});
+        // сгущение (nSpan 18, 28×48 по телу): отношение остаётся в полосе теории, сдвиг 1,3 %
+        T::within("крыло сквозь фюзеляж, сетка гуще: CL(крыло+тело) / CL(крыло)", wf.coeffs.CL / wff.coeffs.CL, 0.94, 1.02);
+        T::rel("крыло сквозь фюзеляж: отношение при сгущении сетки", wf.coeffs.CL / wff.coeffs.CL, wb.coeffs.CL / w.coeffs.CL, 0.02);
+    }
 }
 
 void project() {
