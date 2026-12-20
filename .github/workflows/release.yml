@@ -1,0 +1,58 @@
+name: release-windows
+# Сборка готового пакета для Windows: vtol_gui.exe + vtol_cli.exe + Qt (windeployqt) + пример проекта.
+# Запускается вручную (Actions → release-windows → Run workflow), по тегу v* (тогда создаётся Release с zip)
+# и на PR, меняющих этот файл (проверка сборки, zip — в артефактах прогона).
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['.github/workflows/release.yml', 'docs/WINDOWS.md']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt 6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          cache: true
+      - name: Configure
+        run: cmake -S . -B build -DVTOL_BUILD_GUI=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        # тесты GUI (Qt Test, нужен OpenGL) идут в ci.yml на Linux; здесь — ядро, физика, CLI
+        run: ctest --test-dir build -C Release --output-on-failure -E vtol_gui_tests
+      - name: Package
+        shell: pwsh
+        run: |
+          $pkg = "aeroDIN-windows"
+          New-Item -ItemType Directory -Force -Path $pkg, "$pkg/examples", "$pkg/docs" | Out-Null
+          $gui = Get-ChildItem -Recurse build -Filter vtol_gui.exe | Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          $cli = Get-ChildItem -Recurse build -Filter vtol_cli.exe | Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $gui -or -not $cli) { throw "vtol_gui.exe или vtol_cli.exe не найден" }
+          Copy-Item $gui.FullName, $cli.FullName $pkg
+          windeployqt --release --no-translations --compiler-runtime "$pkg/vtol_gui.exe"
+          Copy-Item data/vtol_tilt_tri_rev7.4.vtol.json "$pkg/examples/"
+          if (Test-Path data/params) { Copy-Item -Recurse data/params "$pkg/examples/params" }
+          Copy-Item docs/WINDOWS.md "$pkg/README.md"
+          Copy-Item docs/CONTRACT.md, docs/data-format.md "$pkg/docs/"
+          if (Test-Path gui/README.md) { Copy-Item gui/README.md "$pkg/docs/gui.md" }
+          # дымовой тест пакета: CLI на примере проекта
+          & "$pkg/vtol_cli.exe" "$pkg/examples/vtol_tilt_tri_rev7.4.vtol.json" --list
+          if ($LASTEXITCODE -ne 0) { throw "vtol_cli --list завершился с кодом $LASTEXITCODE" }
+          Compress-Archive -Path "$pkg/*" -DestinationPath "$pkg.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aeroDIN-windows
+          path: aeroDIN-windows.zip
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: aeroDIN-windows.zip
