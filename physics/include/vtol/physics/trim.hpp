@@ -30,6 +30,11 @@ struct TrimOptions {
     enum class Allocation { MinPower, MinNorm };
     Allocation allocation = Allocation::MinPower;
     int allocIter = 12;
+    // Остановка спуска MinPower: изменение мощности за шаг < allocTolRel·P (и < allocTolRel·500 Вт).
+    // 1e-3 — быстро, шум P по гладкому параметру (масса) σ 0.06…0.2 Вт (tilt-tri 20 м/с, зависит от сетки:
+    // спуск останавливается на разных шагах, шум по допуску немонотонен); 1e-4 — σ 0.002 Вт, но балансировка
+    // примерно вдвое дольше (для чувствительностей конечными разностями).
+    double allocTolRel = 1e-3;
 };
 
 struct TrimResult {

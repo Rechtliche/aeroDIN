@@ -426,7 +426,7 @@ int main() {
         o6.rho = 1.225;
         std::vector<std::vector<double>> tc;
         for (const auto& row : bl) tc.push_back({row[0], row[2]});
-        auto blade = [&](double b75) {
+        auto blade = [&](double b75, double hubRR = 0) {
             Rotor r;
             r.diameter = D;
             r.blades = 2;
@@ -435,6 +435,16 @@ int main() {
                 s.rR = row[0];
                 s.chordR = 2 * row[1];
                 s.twistDeg = row[3] + (b75 - 25);
+                if (s.rR < hubRR - 1e-9) continue;
+                if (r.blade.empty() && s.rR > hubRR + 1e-9 && hubRR > 0 && &row != &bl.front()) {  // станция на границе гондолы (линейно)
+                    const auto& p0 = bl[&row - &bl[0] - 1];
+                    const double t = (hubRR - p0[0]) / (row[0] - p0[0]);
+                    BladeStation h;
+                    h.rR = hubRR;
+                    h.chordR = 2 * (p0[1] + t * (row[1] - p0[1]));
+                    h.twistDeg = p0[3] + t * (row[3] - p0[3]) + (b75 - 25);
+                    r.blade.push_back(h);
+                }
                 r.blade.push_back(s);
             }
             BladeGeom bg = makeBlade(r, 40);
@@ -513,6 +523,31 @@ int main() {
             std::printf("   с Cd×2: β25 η max %.3f (опыт 0.865), CT/эксп при J 0,75 %.3f\n", best, ctr);
         }
         std::printf("   Δη без срыва %+.3f…%+.3f; в срыве %+.3f…%+.3f; Δη max %+.3f…%+.3f\n", dEmin, dEmax, dSmin, dSmax, dMmin, dMmax);
+        {   // Опыт — установленный винт: гондола 43×38 дюймов (радиус ≈ 20,2″ = 0,337 R) закрывает комель, CT по эффективной
+            // тяге T − ΔD. Вариант без комля внутри гондолы; ΔD не считается — по оценке 1,5…3 % тяги
+            // (CdA гондолы со стойками ≈ 0,21 м² по 59 фунтам при 100 миль/ч, ΔD/T ≈ CdA·k/(2A(1+a)), k = 1…2).
+            // Разложение с независимой полярой (NeuralFoil) — review/tr640_decomposition в общей папке проекта.
+            const double hubRR = std::sqrt(43.0 * 38.0) / 2 / 60.0;
+            double lo = 9, hi = 0, eLo = 9, eHi = -9;
+            for (int b75 : {15, 25, 35}) {
+                const BladeGeom bg = blade(b75, hubRR);
+                for (const auto& e : ct)
+                    if (static_cast<int>(e[0]) == b75 && e[2] >= 0.02) {
+                        const double q = at(bg, b75, e[1]).CT / e[2];
+                        lo = std::min(lo, q); hi = std::max(hi, q);
+                    }
+            }
+            for (const auto& e : et) {
+                const int b75 = static_cast<int>(e[0]);
+                if (e[1] < 0.5 * jEtaMax.at(b75)) continue;
+                const double de = at(blade(b75, hubRR), b75, e[1]).eta - e[2];
+                eLo = std::min(eLo, de); eHi = std::max(eHi, de);
+            }
+            std::printf("   установленный винт (комель r/R < %.3f в гондоле): CT BEMT/эксп %.3f…%.3f, Δη без срыва %+.3f…%+.3f; "
+                        "с ΔD 1,5…3 %% эффективной тяги — меньше на столько же\n", hubRR, lo, hi, eLo, eHi);
+            T::within("TR-640, установленный винт (комель в гондоле): CT BEMT/эксп, нижняя граница", lo, 1.08, 1.20);
+            T::within("TR-640, установленный винт: Δη без срыва, верхняя граница", eHi, 0.0, 0.04);
+        }
         // Ограничения (полосы измеренного расхождения, как у Beaver): η завышен — мощность крейсера при той же тяге
         // занижена на ~5–8 %; в срыве (взлёт, большой шаг) BEMT завышает η на 0,06–0,21.
         T::within("TR-640: Δη без срыва — ограничение, нижняя", dEmin, 0.0, 0.03);

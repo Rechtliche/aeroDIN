@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <map>
+#include <mutex>
 #include <sstream>
 
 #include "contract_init.hpp"
@@ -182,6 +184,47 @@ std::vector<Pt2> repanelAirfoil(const std::vector<Pt2>& raw, int nPanels) {
         out.push_back({X(ss), Y(ss)});
     }
     return out;
+}
+
+double airfoilThickness(const Airfoil& af) {
+    std::string key = af.name + "#" + std::to_string(af.xy.size());
+    for (const auto& p : af.xy) key += "," + std::to_string(p[0]) + ":" + std::to_string(p[1]);
+    static std::mutex m;
+    static std::map<std::string, double> cache;
+    {
+        std::lock_guard<std::mutex> lk(m);
+        auto it = cache.find(key);
+        if (it != cache.end()) return it->second;
+    }
+    double t = 0;
+    try {
+        const std::vector<Pt2> pts = airfoilCoordinates(af, 120);
+        std::size_t ile = 0;
+        for (std::size_t i = 1; i < pts.size(); ++i)
+            if (pts[i].x < pts[ile].x) ile = i;
+        std::vector<double> xu, yu, xl, yl;
+        for (std::size_t i = ile + 1; i-- > 0;) { xu.push_back(pts[i].x); yu.push_back(pts[i].y); }
+        for (std::size_t i = ile; i < pts.size(); ++i) { xl.push_back(pts[i].x); yl.push_back(pts[i].y); }
+        auto mono = [](std::vector<double>& x, std::vector<double>& y) {
+            std::vector<double> X, Y;
+            for (std::size_t i = 0; i < x.size(); ++i)
+                if (X.empty() || x[i] > X.back() + 1e-9) { X.push_back(x[i]); Y.push_back(y[i]); }
+            x = X; y = Y;
+        };
+        mono(xu, yu);
+        mono(xl, yl);
+        const double x0 = std::max(xu.front(), xl.front()), x1 = std::min(xu.back(), xl.back());
+        const double c = std::max(x1 - x0, 1e-9);
+        for (int k = 0; k <= 200; ++k) {
+            const double x = x0 + c * k / 200.0;
+            t = std::max(t, (interp1(xu, yu, x) - interp1(xl, yl, x)) / c);
+        }
+    } catch (...) {
+        t = 0;
+    }
+    std::lock_guard<std::mutex> lk(m);
+    cache[key] = t;
+    return t;
 }
 
 std::vector<Pt2> airfoilCoordinates(const Airfoil& af, int nPanels) {

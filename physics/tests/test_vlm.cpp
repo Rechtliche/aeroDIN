@@ -10,6 +10,7 @@
 #include "support/check.hpp"
 #include "support/project_json.hpp"
 #include "vtol/physics/airfoil2d.hpp"
+#include "vtol/physics/polardb.hpp"
 #include "vtol/physics/vlm.hpp"
 
 using namespace vtol;
@@ -286,6 +287,53 @@ int main() {
         Res f = run(af, 2, vo, 0, {{"flap", 5.0}});
         T::truth("щиток +5°: CL растёт", f.c.CL > d0.c.CL);
         T::truth("щиток +5°: Cm пикирующий", f.c.Cm < d0.c.Cm);
+    }
+
+    VT_SECTION("Глубокий срыв: точное решение по геометрическому углу, плавный переход 30…40°");
+    {
+        // прямоугольное крыло λ 6 (NACA 0012) в однородном потоке, вязкий расчёт, α 18…50°
+        Aircraft ac = wing(3.0, 0.5, false, 2);
+        ac.refArea = 1.5;
+        ac.refChord = 0.5;
+        ac.refSpan = 3.0;
+        VlmOptions o = vo;
+        o.nSpanWing = 16;
+        o.nChord = 4;
+        o.bodies = false;
+        VlmModel m(ac, o);
+        const double V = 20, rho = 1.225, q = 0.5 * rho * V * V;
+        std::vector<double> cl;
+        int itMax40 = 0, uncDeep = 0;
+        double clMid40 = 0;
+        for (int a = 18; a <= 50; ++a) {
+            OnsetField on{freestreamDir(deg2rad(a), 0) * V, {0, 0, 0}, ac.refPoint, {}};
+            const VlmSolution sl = m.solve(on, m.controlsFrom({}), rho, 1.8e-5, 340, true);
+            Wrench w = sl.total;
+            w.ref = ac.refPoint;
+            cl.push_back(coefficientsFrom(w, deg2rad(a), 0, q, ac.refArea, ac.refChord, ac.refSpan).CL);
+            if (a >= 41) { itMax40 = std::max(itMax40, sl.iterations); uncDeep += sl.unconvergedStrips; }
+            if (a == 45) clMid40 = sl.stripCl[sl.stripCl.size() / 4];
+        }
+        double d2 = 0, d2deep = 0;
+        int aWorst = 0;
+        for (std::size_t i = 23; i + 1 < cl.size(); ++i) d2deep = std::max(d2deep, std::abs(cl[i + 1] - 2 * cl[i] + cl[i - 1]));
+        for (std::size_t i = 1; i + 1 < cl.size(); ++i) std::printf("%s%.3f", i == 1 ? "     CL(19…49°): " : " ", cl[i]);
+        std::printf("\n");
+        // 25…49°: переход 30…40° и глубокий срыв (до 24° — обычный срыв по поляре, там излом от самой поляры)
+        for (std::size_t i = 7; i + 1 < cl.size(); ++i) {
+            const double d = std::abs(cl[i + 1] - 2 * cl[i] + cl[i - 1]);
+            if (d > d2) { d2 = d; aWorst = 18 + static_cast<int>(i); }
+        }
+        std::printf("     наиб. |Δ²CL| %.4f при %d°\n", d2, aWorst);
+        T::truth("α ≥ 41°: одна итерация (все полосы заданы точно)", itMax40 == 1);
+        T::near("α ≥ 41°: несошедшихся полос", uncDeep, 0, 0);
+        double gl, gd, gm;
+        PolarDB::instance().eval(ac.surfaces[0].sections[0].airfoil, rho * V * 0.5 / 1.8e-5, V / 340, deg2rad(45), gl, gd, gm);
+        T::near("α 45°: Cl полосы = поляра при геометрическом угле", clMid40, gl, 1e-9);
+        T::near("α 41…49° (точное решение): наиб. |Δ²CL| на шаге 1°", d2deep, 0, 0.003);
+        // до 40° полосы итерируются (вес w < 1): остаток зигзага ~0.01 по CL от допуска итераций, как и раньше
+        // (на прежнем коде |Δ²CL| 0.012 на 25…43°)
+        T::near("α 25…49°: наиб. |Δ²CL| на шаге 1° (с переходом)", d2, 0, 0.015);
     }
 
     VT_SECTION("Стык поверхностей: киль на плите (торцевой эффект), разрезанное крыло");

@@ -242,7 +242,7 @@ TrimResult trimAircraft(const Aircraft& acIn, const FlightCondition& fc0, const 
         else tr.note = "распределение по мощности пропущено: строгий баланс (5 % допуска) не достигнут";
         if (strict) residual(x, nullptr);
         double f = lastObjective;
-        const double fTol = std::max(1e-3 * f, 0.5 / W);  // шум мощности балансировки ~ 1–3 Вт (струя)
+        const double fTol = std::max(to.allocTolRel * f, to.allocTolRel * 500 / W);  // остановка спуска (TrimOptions::allocTolRel)
         // В продольной задаче боковые уравнения не решаются: зеркальные роторы (ступицы симметричны по y)
         // меняются только вместе, иначе минимум мощности «найдёт» несимметричную тягу с креном и рысканием.
         std::vector<std::pair<std::size_t, std::size_t>> mirrorPairs;
