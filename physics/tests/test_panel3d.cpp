@@ -6,6 +6,7 @@
 //  3) сходимость по сетке, Σσ·A → 0 и сила → 0 (замкнутое тело, парадокс Даламбера);
 //  4) решатель panel3d на проекте tilt-tri: поля по телам, торможение у носа, наружные нормали.
 #include <algorithm>
+#include <tuple>
 
 #include "support/check.hpp"
 #include "support/project_json.hpp"
@@ -122,14 +123,167 @@ void ellipsoid() {
     }
 }
 
+// метод Дирихле (источники + диполи) на той же сфере
+void sphereDirichlet() {
+    VT_SECTION("Сфера, метод Дирихле (источники + диполи)");
+    Aircraft ac = spheroid(1, 1);
+    FlightCondition fc;
+    BodyMeshOptions mo;
+    mo.nAround = 32;
+    mo.nAxial = 32;
+    auto meshes = bodyPanelMeshes(ac, fc, mo);
+    for (double al : {0.0, 30.0}) {
+        const Vec3 vInf{std::cos(deg2rad(al)), 0, std::sin(deg2rad(al))};
+        Panel3DResult r = solveDirichletPanels(meshes, vInf);
+        double mq = 0, mt = 0, s2 = 0;
+        for (std::size_t q = 0; q < meshes[0].quads.size(); ++q) {
+            Vec3 c, nrm;
+            double area;
+            quadGeometry(meshes[0], q, c, nrm, area);
+            const Vec3 ne = Vec3{c.x - 1, c.y, c.z}.normalized();
+            const Vec3 U = vInf * 1.5, Ut = U - ne * U.dot(ne);
+            const double e = std::abs(r.cp[q] - (1 - Ut.dot(Ut)));
+            if (meshes[0].quads[q][2] == meshes[0].quads[q][3]) mt = std::max(mt, e); else mq = std::max(mq, e);
+            s2 += e * e;
+        }
+        char nm[160];
+        std::snprintf(nm, sizeof nm, "сфера Дирихле 32×32, α %g°: max|ΔCp| четырёхугольников", al);
+        T::within(nm, mq, 0, 0.03);
+        std::snprintf(nm, sizeof nm, "сфера Дирихле 32×32, α %g°: СКО ΔCp", al);
+        T::within(nm, std::sqrt(s2 / double(r.cp.size())), 0, 0.01);
+        std::snprintf(nm, sizeof nm, "сфера Дирихле 32×32, α %g°: max|ΔCp| веера у полюса", al);
+        T::within(nm, mt, 0, 0.03);
+    }
+}
+
+Aircraft rectWing(double span, double chord, const std::string& af) {
+    Aircraft ac;
+    LiftingSurface s;
+    s.id = "wing";
+    s.mirrorY = true;
+    WingSection a, b;
+    a.leadingEdge = {0, 0, 0}; a.chord = chord; a.airfoil.name = af;
+    b.leadingEdge = {0, span / 2, 0}; b.chord = chord; b.airfoil.name = af;
+    s.sections = {a, b};
+    ac.surfaces.push_back(s);
+    ac.refArea = span * chord; ac.refChord = chord; ac.refSpan = span;
+    return ac;
+}
+
+void wing() {
+    VT_SECTION("Прямоугольное крыло λ 8, NACA 0012: подъёмная сила");
+    const Aircraft ac = rectWing(8, 1, "NACA 0012");
+    FlightCondition fc;
+    WingMeshOptions wo;
+    auto cl3 = [&](double alDeg, double* clG) {
+        auto meshes = surfacePanelMeshes(ac, fc, wo);
+        const double al = deg2rad(alDeg);
+        Panel3DResult r = solveDirichletPanels(meshes, {std::cos(al), 0, std::sin(al)});
+        Vec3 F;
+        for (const auto& f : r.force) F += f;
+        // циркуляция по следу: CL_Γ = 2 Σ Γ Δy / (V S)
+        double g = 0;
+        std::size_t w = 0;
+        for (const auto& m : meshes)
+            for (const auto& s : m.wake) { g += r.wakeMu[w++] * (m.points[std::size_t(s.b)].y - m.points[std::size_t(s.a)].y); }
+        if (clG) *clG = 2 * std::abs(g) / ac.refArea * (alDeg >= 0 ? 1 : -1);
+        return F.dot({-std::sin(al), 0, std::cos(al)}) / ac.refArea;
+    };
+    double g0 = 0, g4 = 0;
+    const double c0 = cl3(0, &g0), c4 = cl3(4, &g4);
+    T::near("крыло α 0°: CL (симметричный профиль)", c0, 0, 2e-3);
+    PointResult v = T::run("vlm", ac, [&] { FlightCondition f; f.airspeed = 20; f.alphaDeg = 4; return f; }(),
+                           {{"viscous", "0"}, {"bodies", "0"}, {"nSpanWing", "40"}, {"nChord", "8"}});
+    const double clv = v.coeffs.CL;
+    Aircraft none;
+    PointResult p2 = T::run("panel2d", none, [&] { FlightCondition f; f.airspeed = 20; f.alphaDeg = 4; return f; }(),
+                            {{"airfoil", "NACA 0012"}, {"viscous", "0"}, {"field", "0"}, {"panels", "200"}});
+    const double k2 = p2.coeffs.CL / (2 * kPi * deg2rad(4));   // поправка толщины в 2D
+    char nm[200];
+    std::snprintf(nm, sizeof nm, "крыло α 4°: CL панелей / CL VLM (%.4f / %.4f) против толщины 2D Cl/(2πα) = %.4f", c4, clv, k2);
+    T::rel(nm, c4 / clv, k2, 0.03);
+    std::snprintf(nm, sizeof nm, "крыло α 4°: CL по давлению / CL по циркуляции следа (%.4f)", g4);
+    T::rel(nm, c4, g4, 0.03);
+    // через решатель: CL тот же, Cm относительно передней кромки ≈ −CL/4 (фокус у четверти хорды)
+    FlightCondition f4;
+    f4.airspeed = 20;
+    f4.alphaDeg = 4;
+    PointResult ps = T::run("panel3d", ac, f4, {});
+    T::rel("крыло, решатель panel3d: CL = CL прямого расчёта", ps.coeffs.CL, c4, 1e-6);
+    T::near("крыло, решатель panel3d: Cm(ПК) / CL = −1/4", ps.coeffs.Cm / ps.coeffs.CL, -0.25, 0.02);
+    T::near("крыло, решатель panel3d: Cl, Cn, CY при β = 0", std::abs(ps.coeffs.Cl) + std::abs(ps.coeffs.Cn) + std::abs(ps.coeffs.CY), 0, 1e-6);
+}
+
+// крыло с V 44° (как V-оперение) и крыло + горизонтальное оперение вне следа: против невязкого VLM с поправкой толщины 2D
+double thickness2D(const std::string& af) {
+    Aircraft none;
+    FlightCondition f;
+    f.airspeed = 20;
+    f.alphaDeg = 4;
+    PointResult p = T::run("panel2d", none, f, {{"airfoil", af}, {"viscous", "0"}, {"field", "0"}, {"panels", "200"}});
+    return p.coeffs.CL / (2 * kPi * deg2rad(4));
+}
+void configurations() {
+    VT_SECTION("Крыло V 44° и крыло + оперение: против VLM × толщина 2D");
+    FlightCondition f4, fm;
+    f4.airspeed = fm.airspeed = 20;
+    f4.alphaDeg = 4;
+    fm.alphaDeg = -4;
+    {
+        Aircraft ac;
+        LiftingSurface s;
+        s.id = "v";
+        WingSection a, b;
+        a.chord = b.chord = 1;
+        a.airfoil.name = b.airfoil.name = "NACA 0010";
+        b.leadingEdge = {0, 3 * std::cos(deg2rad(44)), 3 * std::sin(deg2rad(44))};
+        s.sections = {a, b};
+        ac.surfaces = {s};
+        ac.refArea = 6; ac.refChord = 1; ac.refSpan = 6;
+        const double k = thickness2D("NACA 0010");
+        const double p = T::run("panel3d", ac, f4, {}).coeffs.CL - T::run("panel3d", ac, fm, {}).coeffs.CL;
+        const double v = T::run("vlm", ac, f4, {{"viscous", "0"}}).coeffs.CL - T::run("vlm", ac, fm, {{"viscous", "0"}}).coeffs.CL;
+        char nm[160];
+        std::snprintf(nm, sizeof nm, "крыло V 44°, λ 6, NACA 0010: CLα панелей / CLα VLM против 2D %.4f", k);
+        T::rel(nm, p / v, k, 0.03);
+        // корень с зазором 9 мм (как у V-оперения tilt-tri) сшивается: тот же результат
+        Aircraft g = ac;
+        g.surfaces[0].sections[0].leadingEdge.y = 0.009;
+        g.surfaces[0].sections[1].leadingEdge.y += 0.009;
+        const double pg = T::run("panel3d", g, f4, {}).coeffs.CL - T::run("panel3d", g, fm, {}).coeffs.CL;
+        T::rel("крыло V 44°, корень в 9 мм от плоскости: CLα как без зазора", pg, p, 0.02);
+    }
+    {
+        Aircraft ac;
+        for (auto [id, x, z, span, c] : {std::tuple{"wing", 0.0, 0.0, 8.0, 1.0}, std::tuple{"tail", 4.0, 0.6, 3.0, 0.6}}) {
+            LiftingSurface s;
+            s.id = id;
+            WingSection a, b;
+            a.leadingEdge = {x, 0, z};
+            a.chord = c;
+            a.airfoil.name = "NACA 0012";
+            b = a;
+            b.leadingEdge.y = span / 2;
+            s.sections = {a, b};
+            ac.surfaces.push_back(s);
+        }
+        ac.refArea = 8; ac.refChord = 1; ac.refSpan = 8;
+        const PointResult p = T::run("panel3d", ac, f4, {}), v = T::run("vlm", ac, f4, {{"viscous", "0"}});
+        const double k = thickness2D("NACA 0012");
+        T::truth("крыло + оперение на 0.6 c выше: статус Ok, след не задевает", p.status == Status::Ok && T::scalar(p, "panel3d_wake_near") == 0);
+        T::rel("крыло + оперение: CL панелей / CL VLM против 2D", p.coeffs.CL / v.coeffs.CL, k, 0.03);
+        T::rel("крыло + оперение: Cm(ПК крыла) панелей / Cm VLM против 2D", p.coeffs.Cm / v.coeffs.Cm, k, 0.05);
+    }
+}
+
 void project() {
     VT_SECTION("Решатель panel3d: tilt-tri ред. 7.4");
     const Aircraft ac = T::aircraftFromJson(T::loadJson(T::dataDir() + "/vtol_tilt_tri_rev7.4.vtol.json"));
     FlightCondition fc;
     fc.airspeed = 20;
     fc.alphaDeg = 4;
-    PointResult pr = T::run("panel3d", ac, fc, {});
-    T::truth("panel3d tilt-tri: статус Ok", pr.status == Status::Ok);
+    PointResult pr = T::run("panel3d", ac, fc, {{"wings", "0"}});
+    T::truth("panel3d tilt-tri, только тела: статус Ok", pr.status == Status::Ok);
     std::size_t nb = 0;
     for (const auto& b : ac.bodies) nb += b.mirrorY ? 2 : 1;
     std::size_t nf = 0;
@@ -151,7 +305,22 @@ void project() {
     T::truth("panel3d эллипсоид 4:1: статус Ok", ps.status == Status::Ok);
     T::near("panel3d эллипсоид 4:1: панелей 16×24", T::scalar(ps, "panel3d_panels"), 16 * 24, 0);
     PointResult pq = T::run("panel3d", T::quadX(), fc, {});
-    T::truth("panel3d квадрокоптер без тел: InvalidInput", pq.status == Status::InvalidInput);
+    T::truth("panel3d квадрокоптер без тел и крыльев: InvalidInput", pq.status == Status::InvalidInput);
+    // полная модель: крылья + тела. Корень крыла внутри фюзеляжа, след крыла в 1 мм под корнем V-оперения —
+    // это вне возможностей шага 3: решатель обязан отказаться от чисел, а не выдать неверные
+    PointResult pf = T::run("panel3d", ac, fc, {});
+    T::truth("panel3d tilt-tri, крылья + тела: NotConverged (пересечения, след у V-оперения)", pf.status == Status::NotConverged);
+    bool err = false;
+    for (const auto& m : pf.messages) err = err || m.level == Message::Level::Error;
+    T::truth("panel3d tilt-tri, крылья + тела: сообщение об ошибке, коэффициентов нет", err && pf.coeffs.filled == 0);
+    PointResult pw = T::run("panel3d", ac, fc, {{"bodies", "0"}});
+    T::truth("panel3d tilt-tri, только крылья: след у корня V-оперения найден", T::scalar(pw, "panel3d_wake_near") > 0 && pw.status == Status::NotConverged);
+    T::truth("panel3d tilt-tri, крыло отдельно: Ok", [&] {
+        Aircraft w = ac;
+        w.bodies.clear();
+        w.surfaces.resize(1);
+        return T::run("panel3d", w, fc, {}).status == Status::Ok;
+    }());
 }
 
 }  // namespace
@@ -160,6 +329,9 @@ int main() {
     try {
         sphere();
         ellipsoid();
+        sphereDirichlet();
+        wing();
+        configurations();
         project();
     } catch (const std::exception& e) {
         std::printf("FAIL | исключение: %s\n", e.what());
