@@ -1,6 +1,7 @@
 // vtol/physics/beam.hpp — балочная модель половины несущей поверхности (решатели "structure" и "flutter").
 //
-// Балка вдоль упругой оси половины (координата s от корня, как в loads), корень (s = 0) заделан.
+// Балка вдоль упругой оси половины, корень (s = 0) заделан. Ось — ломаная через точки оси полос loads; узлы
+// заданы по s (как в loads и StructuralMember), длины элементов — по самой оси в пространстве.
 // В узле три степени свободы: прогиб w по нормали поверхности eNormal, наклон θ = dw/ds (поворот вокруг
 // eB = eSpan × eNormal) и закрутка φ «на кабрирование» (поворот вокруг eT = eNormal × eChord, знак как у
 // кручения в loads). Изгиб — эрмитов кубический элемент Эйлера–Бернулли (EI), кручение — линейный (GJ);
@@ -8,9 +9,9 @@
 // Элемент — участок между краями полос VLM и границами силовых элементов (свойства на участке постоянны).
 //
 // Массы: каждая масса половины (LoadsHalf::masses — та же привязка, что у разгрузки в loads) — твёрдое тело в
-// своей точке P: скорость v = ẇ·eN + (θ̇·eB + φ̇·eT) × r, угловая скорость Ω = θ̇·eB + φ̇·eT, r = P − ось(s);
-// M += m·vᵢ·vⱼ + Ωᵢ·I·Ωⱼ, перенесённое в узлы функциями формы элемента в точке s массы (точно, без «ближайшего
-// узла»). При SurfaceStructure::massFromMembers — ещё погонная масса элементов (квадратура Гаусса, 4 точки).
+// своей точке P: скорость v = ẇ·eN + (θ̇·eB + φ̇·eT) × r, угловая скорость Ω = θ̇·eB + φ̇·eT, r = P − ось(ξ),
+// ξ — ближайшая к P точка оси; M += m·vᵢ·vⱼ + Ωᵢ·I·Ωⱼ, перенесённое в узлы функциями формы элемента (точно, без
+// «ближайшего узла»). Силы полос и сосредоточенные нагрузки — так же, по своей точке. При SurfaceStructure::massFromMembers — ещё погонная масса элементов (квадратура Гаусса, 4 точки).
 //
 // Сечение (параллельная работа элементов): EI = Σ Eᵢ·Iᵢ (каждый вокруг своей оси), GJ = Σ GJᵢ;
 //   Tube:     A = π(D² − d²)/4, I = π(D⁴ − d⁴)/64, J = 2I; τ = G·(D/2)·φ';
@@ -62,7 +63,9 @@ struct BeamOptions {
 
 struct BeamElement {
     double s0 = 0, s1 = 0, chord = 0;
-    Vec3 eN, eC, eT, eB;          // оси участка
+    Vec3 A, B;                    // концы на упругой оси (ось — ломаная через центры полос)
+    double len = 0;               // |B − A| — длина элемента в пространстве (у скошенной оси больше s1 − s0)
+    Vec3 eS, eN, eC, eT, eB;      // оси участка: eS вдоль оси, eN ⟂ eS, eC ⟂ обеих
     SectionTotals sec;
 };
 
@@ -80,8 +83,12 @@ struct BeamHalf {
     double length() const { return node.empty() ? 0 : node.back(); }
     Vec3 axisAt(double s) const;      // точка упругой оси
     std::size_t elementAt(double s) const;
+    // Ближайшая точка оси к P: элемент и доля ξ ∈ [0, 1] (массы и силы ставятся по своей точке, а не по s).
+    void locate(const Vec3& P, std::size_t& e, double& xi) const;
     double chordAt(double s) const;
     double massTotal = 0;             // кг, все массы половины в модели
+    double rigidTip = 0;              // м по s: законцовка за концом изгибного элемента — жёсткое продолжение
+    std::vector<std::string> notes;   // замечания построения (для сообщений решателя)
 };
 
 // Упругая ось surface (доля хорды): SurfaceStructure::elasticAxisXc или центр изгибной жёсткости элементов у корня.
@@ -96,8 +103,8 @@ SectionTotals sectionAt(const LiftingSurface& surf, const std::vector<Structural
 BeamHalf buildBeam(const LoadsHalf& half, const LiftingSurface& surf, const std::vector<StructuralMaterial>& materials,
                    const BeamOptions& opt = {});
 
-// Матрица 3×6 интерполяции (w, θ, φ) в точке s по DOF элемента (w₀, θ₀, φ₀, w₁, θ₁, φ₁).
-void beamInterpolation(const BeamHalf& b, std::size_t e, double s, double T[3][6]);
+// Матрица 3×6 интерполяции (w, θ, φ) в точке ξ ∈ [0, 1] элемента по его DOF (w₀, θ₀, φ₀, w₁, θ₁, φ₁).
+void beamInterpolation(const BeamHalf& b, std::size_t e, double xi, double T[3][6]);
 // Глобальный индекс DOF элемента e (0…5) в свободных DOF; −1 — заделка.
 int beamDof(std::size_t e, int local);
 
@@ -107,6 +114,8 @@ struct BeamStatic {
     std::vector<double> w, theta, phi;   // по узлам (узел 0 = 0)
     double tipW = 0, tipPhiDeg = 0, maxAbsW = 0, maxAbsPhiDeg = 0;
     double rootBending = 0, rootTorsion = 0, rootShear = 0;   // реакции заделки (знаки как в loads)
+    // момент всех приложенных сил относительно корня в осях первого элемента — контроль равновесия балки
+    double appliedRootBending = 0, appliedRootTorsion = 0, appliedRootShear = 0;
 };
 BeamStatic beamStatic(const BeamHalf& b, const LoadsHalf& half);
 

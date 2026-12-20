@@ -236,12 +236,51 @@ std::size_t BeamHalf::elementAt(double s) const {
     return el.size() - 1;
 }
 
+namespace {
+// Точка упругой оси по s: линейно между центрами полос, на краях — продолжение крайних отрезков.
+Vec3 axisFromStrips(const std::vector<LoadStrip>& st, double s) {
+    if (st.empty()) return Vec3{};
+    if (s <= st.front().s) {
+        // к корню — продолжение первого отрезка между полосами (rootPoint из loads построен по стреловидности ПК
+        // и дал бы излом оси у корня); одна полоса — по её направлению размаха
+        const LoadStrip& a = st.front();
+        if (st.size() == 1) return a.axisPoint + a.eSpan * (s - a.s);
+        const LoadStrip& b = st[1];
+        return a.axisPoint + (b.axisPoint - a.axisPoint) * ((s - a.s) / std::max(b.s - a.s, 1e-15));
+    }
+    for (std::size_t k = 1; k < st.size(); ++k)
+        if (s <= st[k].s) {
+            const double t = (s - st[k - 1].s) / std::max(st[k].s - st[k - 1].s, 1e-15);
+            return st[k - 1].axisPoint + (st[k].axisPoint - st[k - 1].axisPoint) * t;
+        }
+    if (st.size() == 1) return st.back().axisPoint + st.back().eSpan * (s - st.back().s);
+    const LoadStrip &a = st[st.size() - 2], &b = st.back();
+    return b.axisPoint + (b.axisPoint - a.axisPoint) * ((s - b.s) / std::max(b.s - a.s, 1e-15));
+}
+}  // namespace
+
 Vec3 BeamHalf::axisAt(double s) const {
-    if (strips.empty()) return rootPoint;
-    const LoadStrip* best = &strips.front();
-    for (const auto& l : strips)
-        if (s >= l.s - 0.5 * l.width - 1e-12) best = &l;
-    return best->axisPoint + best->eSpan * (s - best->s);
+    if (el.empty()) return rootPoint;
+    const std::size_t e = elementAt(s);
+    const BeamElement& E = el[e];
+    const double t = clampd((s - E.s0) / std::max(E.s1 - E.s0, 1e-15), 0.0, 1.0);
+    return E.A + (E.B - E.A) * t;
+}
+
+void BeamHalf::locate(const Vec3& P, std::size_t& e, double& xi) const {
+    double best = 1e300;
+    e = 0;
+    xi = 0;
+    for (std::size_t k = 0; k < el.size(); ++k) {
+        const Vec3 d = el[k].B - el[k].A;
+        const double t = clampd((P - el[k].A).dot(d) / std::max(d.dot(d), 1e-30), 0.0, 1.0);
+        const double dist = (P - (el[k].A + d * t)).norm();
+        if (dist < best - 1e-12) {
+            best = dist;
+            e = k;
+            xi = t;
+        }
+    }
 }
 
 double BeamHalf::chordAt(double s) const {
@@ -259,8 +298,8 @@ int beamDof(std::size_t e, int local) {
     return 3 * (node - 1) + (local % 3);
 }
 
-void beamInterpolation(const BeamHalf& b, std::size_t e, double s, double T[3][6]) {
-    const double l = b.el[e].s1 - b.el[e].s0, x = clampd((s - b.el[e].s0) / l, 0.0, 1.0);
+void beamInterpolation(const BeamHalf& b, std::size_t e, double xiIn, double T[3][6]) {
+    const double l = b.el[e].len, x = clampd(xiIn, 0.0, 1.0);
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 6; ++j) T[i][j] = 0;
     // w
@@ -268,7 +307,7 @@ void beamInterpolation(const BeamHalf& b, std::size_t e, double s, double T[3][6
     T[0][1] = l * (x - 2 * x * x + x * x * x);
     T[0][3] = 3 * x * x - 2 * x * x * x;
     T[0][4] = l * (-x * x + x * x * x);
-    // θ = dw/ds
+    // θ = dw/dℓ
     T[1][0] = (-6 * x + 6 * x * x) / l;
     T[1][1] = 1 - 4 * x + 3 * x * x;
     T[1][3] = (6 * x - 6 * x * x) / l;
@@ -279,7 +318,7 @@ void beamInterpolation(const BeamHalf& b, std::size_t e, double s, double T[3][6
 }
 
 namespace {
-// Обобщённые силы (w, θ, φ) от силы F в точке P и момента Mo, и матрица масс твёрдого тела в P.
+// Кинематика твёрдого тела в точке r от оси: скорости по (ẇ, θ̇, φ̇) и угловые скорости.
 void pointKinematics(const BeamElement& E, const Vec3& r, Vec3 v[3], Vec3 om[3]) {
     v[0] = E.eN;
     v[1] = E.eB.cross(r);
@@ -293,17 +332,16 @@ Vec3 mul(const Mat3& I, const Vec3& a) {
             I[2][0] * a.x + I[2][1] * a.y + I[2][2] * a.z};
 }
 
-void addPointMass(const BeamHalf& b, Matrix& Mf, double s, const Vec3& P, double m, const Mat3& I) {
-    const std::size_t e = b.elementAt(s);
+void addPointMassAt(const BeamHalf& b, Matrix& Mf, std::size_t e, double xi, const Vec3& P, double m, const Mat3& I) {
     const BeamElement& E = b.el[e];
-    const Vec3 r = P - b.axisAt(s);
+    const Vec3 r = P - (E.A + (E.B - E.A) * xi);
     Vec3 v[3], om[3];
     pointKinematics(E, r, v, om);
     double mp[3][3];
     for (int i = 0; i < 3; ++i)
         for (int j = 0; j < 3; ++j) mp[i][j] = m * v[i].dot(v[j]) + om[i].dot(mul(I, om[j]));
     double T[3][6];
-    beamInterpolation(b, e, s, T);
+    beamInterpolation(b, e, xi, T);
     const std::size_t base = 3 * e;  // полные DOF: узел e → 3e
     for (int a = 0; a < 6; ++a)
         for (int c = 0; c < 6; ++c) {
@@ -314,16 +352,18 @@ void addPointMass(const BeamHalf& b, Matrix& Mf, double s, const Vec3& P, double
         }
 }
 
-void addPointLoad(const BeamHalf& b, std::vector<double>& Q, double s, const Vec3& P, const Vec3& F, const Vec3& Mo) {
-    const std::size_t e = b.elementAt(s);
+void addPointLoad(const BeamHalf& b, std::vector<double>& Q, const Vec3& P, const Vec3& F, const Vec3& Mo) {
+    std::size_t e;
+    double xi;
+    b.locate(P, e, xi);
     const BeamElement& E = b.el[e];
-    const Vec3 r = P - b.axisAt(s);
+    const Vec3 r = P - (E.A + (E.B - E.A) * xi);
     Vec3 v[3], om[3];
     pointKinematics(E, r, v, om);
     double g[3];
     for (int i = 0; i < 3; ++i) g[i] = F.dot(v[i]) + Mo.dot(om[i]);
     double T[3][6];
-    beamInterpolation(b, e, s, T);
+    beamInterpolation(b, e, xi, T);
     for (int a = 0; a < 6; ++a)
         for (int i = 0; i < 3; ++i) Q[3 * e + static_cast<std::size_t>(a)] += T[i][a] * g[i];
 }
@@ -349,22 +389,29 @@ BeamHalf buildBeam(const LoadsHalf& half, const LiftingSurface& surf, const std:
     b.strips = half.strips;
     std::sort(b.strips.begin(), b.strips.end(), [](const LoadStrip& a, const LoadStrip& c) { return a.s < c.s; });
     b.rootPoint = half.rootPoint;
-    const double L = b.strips.back().s + 0.5 * b.strips.back().width;
-    std::vector<double> s{0.0, L};
-    for (const auto& l : b.strips) {
-        s.push_back(l.s - 0.5 * l.width);
-        s.push_back(l.s + 0.5 * l.width);
+    // длина половины по s — по сечениям, как spanCoord в VLM (√(Δy² + Δz²)); края полос — середины между центрами
+    // соседних полос (у скошенной полосы |B − A| больше шага по s, края по ширине не стыкуются)
+    double L = 0;
+    for (std::size_t k = 1; k < surf.sections.size(); ++k) {
+        const Vec3 d = surf.sections[k].leadingEdge - surf.sections[k - 1].leadingEdge;
+        L += std::hypot(d.y, d.z);
     }
+    if (!(L > b.strips.back().s)) L = b.strips.back().s + 0.5 * b.strips.back().width;
+    std::vector<double> s{0.0, L};
+    for (std::size_t k = 0; k + 1 < b.strips.size(); ++k) s.push_back(0.5 * (b.strips[k].s + b.strips[k + 1].s));
     for (const auto& m : surf.structure->members) {
         s.push_back(m.sStart);
         s.push_back(m.sEnd);
     }
     for (double& v : s) v = clampd(v, 0.0, L);
     std::sort(s.begin(), s.end());
+    // узлы ближе 1e-4·L сливаются (границы элементов, заданные в мм, и края полос с округлением); конец — точно L
+    const double tol = 1e-4 * std::max(L, 1e-3);
     std::vector<double> nodes;
     for (double v : s)
-        if (nodes.empty() || v - nodes.back() > 1e-7 * std::max(L, 1e-3)) nodes.push_back(v);
-    if (nodes.back() < L - 1e-9) nodes.push_back(L);
+        if (nodes.empty() || v - nodes.back() > tol) nodes.push_back(v);
+    if (nodes.size() < 2) nodes.push_back(L);
+    nodes.back() = L;
     if (opt.maxElementLength > 0) {
         std::vector<double> fine{nodes.front()};
         for (std::size_t i = 1; i < nodes.size(); ++i) {
@@ -375,38 +422,58 @@ BeamHalf buildBeam(const LoadsHalf& half, const LiftingSurface& surf, const std:
     }
     b.node = nodes;
     const std::size_t nn = nodes.size();
-    if (nn < 2) throw std::runtime_error("половина " + half.key + ": нулевая длина");
+    // элементы — отрезки упругой оси в пространстве (длина — по оси, не по s)
     for (std::size_t e = 0; e + 1 < nn; ++e) {
         BeamElement E;
         E.s0 = nodes[e];
         E.s1 = nodes[e + 1];
+        E.A = axisFromStrips(b.strips, E.s0);
+        E.B = axisFromStrips(b.strips, E.s1);
+        E.len = (E.B - E.A).norm();
+        if (!(E.len > 0)) throw std::runtime_error("половина " + half.key + ": нулевой элемент балки");
+        E.eS = (E.B - E.A) / E.len;
         const double sm = 0.5 * (E.s0 + E.s1);
-        const LoadStrip* st = &b.strips.front();
-        for (const auto& l : b.strips)
-            if (sm >= l.s - 0.5 * l.width - 1e-12) st = &l;
-        E.eN = st->eNormal;
-        E.eC = st->eChord;
-        E.eT = st->eNormal.cross(st->eChord).normalized();
-        E.eB = st->eSpan.cross(st->eNormal).normalized();
+        std::size_t k = 0;
+        while (k + 1 < b.strips.size() && sm > 0.5 * (b.strips[k].s + b.strips[k + 1].s)) ++k;
+        const LoadStrip& st = b.strips[k];
+        E.eN = (st.eNormal - E.eS * st.eNormal.dot(E.eS)).normalized();
+        E.eC = (st.eChord - E.eS * st.eChord.dot(E.eS) - E.eN * st.eChord.dot(E.eN)).normalized();
+        E.eT = E.eN.cross(E.eC).normalized();
+        E.eB = E.eS.cross(E.eN).normalized();
         b.el.push_back(E);
     }
     for (auto& E : b.el) {
         const double sm = 0.5 * (E.s0 + E.s1);
         E.chord = b.chordAt(sm);
         E.sec = sectionAt(surf, materials, sm, E.chord, true);
+    }
+    // законцовка за концом изгибного элемента (лонжерон короче консоли): жёсткое продолжение балки — её силы и
+    // массы ставятся на конец лонжерона со своим плечом (locate зажимает ξ = 1)
+    while (b.el.size() > 1 && !(b.el.back().sec.EI > 0)) {
+        b.rigidTip += b.el.back().s1 - b.el.back().s0;
+        b.el.pop_back();
+        b.node.pop_back();
+    }
+    if (b.rigidTip > 0) {
+        char buf[240];
+        std::snprintf(buf, sizeof buf, "%s: за концом изгибного элемента (s = %.3f м) %.1f мм консоли — жёсткая законцовка", half.key.c_str(),
+                      b.node.back(), 1e3 * b.rigidTip);
+        b.notes.push_back(buf);
+    }
+    for (auto& E : b.el) {
         if (!(E.sec.EI > 0) || !(E.sec.GJ > 0)) {
             char buf[240];
-            std::snprintf(buf, sizeof buf, "поверхность %s: на участке s %.3f…%.3f м нет элемента, несущего %s", surf.id.c_str(), E.s0,
+            std::snprintf(buf, sizeof buf, "поверхность %s: на участке s %.4f…%.4f м нет элемента, несущего %s", surf.id.c_str(), E.s0,
                           E.s1, E.sec.EI > 0 ? "кручение" : "изгиб");
             throw std::runtime_error(buf);
         }
     }
     // жёсткость и масса
-    const std::size_t nf = 3 * nn;
+    const std::size_t nf = 3 * b.node.size();
     Matrix Kf(nf, nf), Mf(nf, nf);
     for (std::size_t e = 0; e < b.el.size(); ++e) {
         const BeamElement& E = b.el[e];
-        const double l = E.s1 - E.s0, EI = E.sec.EI, GJ = E.sec.GJ;
+        const double l = E.len, EI = E.sec.EI, GJ = E.sec.GJ;
         const std::size_t w0 = 3 * e, t0 = w0 + 1, p0 = w0 + 2, w1 = w0 + 3, t1 = w0 + 4, p1 = w0 + 5;
         const std::size_t bi[4] = {w0, t0, w1, t1};
         const double kb[4][4] = {{12, 6 * l, -12, 6 * l}, {6 * l, 4 * l * l, -6 * l, 2 * l * l}, {-12, -6 * l, 12, -6 * l},
@@ -422,22 +489,25 @@ BeamHalf buildBeam(const LoadsHalf& half, const LiftingSurface& surf, const std:
             static const double gx[4] = {-0.8611363115940526, -0.3399810435848563, 0.3399810435848563, 0.8611363115940526};
             static const double gw[4] = {0.3478548451374538, 0.6521451548625461, 0.6521451548625461, 0.3478548451374538};
             for (int g = 0; g < 4; ++g) {
-                const double sg = E.s0 + 0.5 * (1 + gx[g]) * l;
-                const double c = b.chordAt(sg);
-                const Vec3 P = b.axisAt(sg) + E.eC * ((E.sec.xcCg - b.xea) * c);
+                const double xi = 0.5 * (1 + gx[g]);
+                const double c = b.chordAt(E.s0 + xi * (E.s1 - E.s0));
+                const Vec3 P = E.A + (E.B - E.A) * xi + E.eC * ((E.sec.xcCg - b.xea) * c);
                 const double wgt = 0.5 * l * gw[g];
                 const double et[3] = {E.eT.x, E.eT.y, E.eT.z};
                 Mat3 Iw{};  // I_cg·eT·eTᵀ на вес точки
                 for (int i = 0; i < 3; ++i)
                     for (int j = 0; j < 3; ++j) Iw[i][j] = E.sec.Icg * et[i] * et[j] * wgt;
-                addPointMass(b, Mf, std::min(sg, E.s1 - 1e-12 * l), P, E.sec.mass * wgt, Iw);
+                addPointMassAt(b, Mf, e, xi, P, E.sec.mass * wgt, Iw);
                 b.massTotal += E.sec.mass * wgt;
             }
         }
     }
     for (const auto& m : half.masses) {
         if (!(m.mass > 0)) continue;
-        addPointMass(b, Mf, clampd(m.s, 0.0, L), m.point, m.mass, m.inertia);
+        std::size_t e;
+        double xi;
+        b.locate(m.point, e, xi);
+        addPointMassAt(b, Mf, e, xi, m.point, m.mass, m.inertia);
         b.massTotal += m.mass;
     }
     b.Kfull = Kf;
@@ -450,8 +520,21 @@ BeamStatic beamStatic(const BeamHalf& b, const LoadsHalf& half) {
     BeamStatic r;
     const std::size_t nf = 3 * b.node.size();
     std::vector<double> Q(nf, 0.0);
-    for (const auto& l : half.strips) addPointLoad(b, Q, clampd(l.s, 0.0, b.length()), l.forcePoint, l.force, l.moment);
-    for (const auto& p : half.loads) addPointLoad(b, Q, clampd(p.s, 0.0, b.length()), p.point, p.force, p.moment);
+    for (const auto& l : half.strips) addPointLoad(b, Q, l.forcePoint, l.force, l.moment);
+    for (const auto& p : half.loads) addPointLoad(b, Q, p.point, p.force, p.moment);
+    {
+        const BeamElement& E0 = b.el.front();
+        Vec3 F, M;
+        auto add = [&](const Vec3& P, const Vec3& f, const Vec3& m) {
+            F += f;
+            M += (P - E0.A).cross(f) + m;
+        };
+        for (const auto& l : half.strips) add(l.forcePoint, l.force, l.moment);
+        for (const auto& p : half.loads) add(p.point, p.force, p.moment);
+        r.appliedRootShear = F.dot(E0.eN);
+        r.appliedRootBending = M.dot(E0.eB);
+        r.appliedRootTorsion = M.dot(E0.eT);
+    }
     LU lu(b.K);
     if (lu.singular()) throw std::runtime_error("балка " + b.key + ": матрица жёсткости вырождена");
     std::vector<double> qf(Q.begin() + 3, Q.end());
@@ -494,7 +577,7 @@ std::vector<BeamMode> beamModes(const BeamHalf& b, int nModes) {
         for (std::size_t e = 0; e < b.el.size(); ++e) {
             const int d0 = beamDof(e, 2), d1 = beamDof(e, 5);
             const double p0 = d0 < 0 ? 0 : m.q[static_cast<std::size_t>(d0)], p1 = m.q[static_cast<std::size_t>(d1)];
-            ut += 0.5 * b.el[e].sec.GJ / (b.el[e].s1 - b.el[e].s0) * (p1 - p0) * (p1 - p0);
+            ut += 0.5 * b.el[e].sec.GJ / b.el[e].len * (p1 - p0) * (p1 - p0);
         }
         m.torsionEnergyFraction = w2[k] > 0 ? ut / (0.5 * w2[k]) : 0;
         m.tipW = m.q[b.ndof() - 3];

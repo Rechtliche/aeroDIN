@@ -87,8 +87,9 @@ std::vector<AeroStrip> aeroStrips(const BeamHalf& b, const std::vector<double>& 
         a.chord = l.chord;
         a.a = 2 * b.xea - 1;
         a.f = i < f.size() ? f[i] : 1.0;
-        a.elem = b.elementAt(l.s);
-        beamInterpolation(b, a.elem, l.s, a.T);
+        double xi = 0;
+        b.locate(l.axisPoint, a.elem, xi);
+        beamInterpolation(b, a.elem, xi, a.T);
         out.push_back(a);
     }
     return out;
