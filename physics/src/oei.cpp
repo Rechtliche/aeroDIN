@@ -167,7 +167,7 @@ public:
                 makeOption("tiltAuthorityDeg", "Векторное управление наклоном, ±°", "10",
                            "линеаризация вокруг висения (Q_TILT_YAW_ANGLE ArduPilot); 0 — без наклона"),
                 makeOption("thrustMaxFraction", "Доля предельной тяги", "1", "например, Q_M_SPIN_MAX по тяге"),
-                makeOption("marginLow", "Порог малого ACAI", "0.05", "доли веса / веса × плечо: Warning oei_control_margin_low"),
+                makeOption("marginLow", "Порог малого ACAI", "0.05", "ACAI в долях W (сила) и W·L_max (момент, L_max — наибольшее плечо ротора), не «% веса»: Warning oei_control_margin_low"),
                 makeOption("trimCheck", "Проверить балансировкой", "1", "висение: баланс 6 уравнений без ротора (сверка с ACAI)"),
                 makeOption("gammaMaxDeg", "Наибольший угол планирования, °", "25", ""),
                 makeOption("bankMaxDeg", "Наибольший крен в полёте без мотора, °", "5",
@@ -375,7 +375,8 @@ private:
             else if (rho < low)
                 pr.findings.push_back(makeFinding(
                     DesignFinding::Severity::Warning, "oei_control_margin_low", "control",
-                    "При отказе ротора " + id + " в висении запас управления мал (ACAI " + fmt3(rho) + ")", "rotor:" + id,
+                    "При отказе ротора " + id + " в висении запас управления мал (ACAI " + fmt3(rho) +
+                        " в долях W и W·L_max, L_max — наибольшее плечо)", "rotor:" + id,
                     rho, low, "", "запас тяги остальных роторов, плечи, векторное управление"));
         }
     }
@@ -473,8 +474,12 @@ private:
                 }
             }
             const bool controllable = tr.feasible && std::isfinite(gamma);
+            // баланс, которому нужна отрицательная тяга (торможение винтом регулятором), — не обычный режим:
+            // горизонт с ним не считается выполнимым, выдаётся находка oei_no_level_flight
+            bool negThrust = false;
+            for (const auto& re : tr.eval.rotors) negThrust |= re.active && re.result.thrust < 0;
             pr.scalars["oei_controllable_" + id] = controllable ? 1 : 0;
-            pr.scalars["oei_level_feasible_" + id] = controllable && !glide ? 1 : 0;
+            pr.scalars["oei_level_feasible_" + id] = controllable && !glide && !negThrust ? 1 : 0;
             if (!controllable) {
                 pr.findings.push_back(makeFinding(
                     DesignFinding::Severity::Critical, "oei_uncontrollable", "control",
@@ -535,9 +540,12 @@ private:
             for (const auto& re : tr.eval.rotors)
                 if (re.active && re.result.thrust < 0) {
                     pr.scalars["oei_negative_thrust_" + id + "_" + re.id + "_N"] = re.result.thrust;
-                    pr.messages.push_back(makeMessage(Message::Level::Warning,
-                                                      "oei: без " + id + " баланс требует отрицательной тяги ротора " + re.id + " (" +
-                                                          fmt2(re.result.thrust) + " Н, торможение винтом — проверить регулятор)"));
+                    pr.findings.push_back(makeFinding(
+                        DesignFinding::Severity::Warning, "oei_no_level_flight", "performance",
+                        "При отказе " + id + " баланс есть только с отрицательной тягой ротора " + re.id + " (" + fmt2(re.result.thrust) +
+                            " Н): нужно торможение винтом регулятором, обычный режим его не даёт",
+                        "rotor:" + re.id, re.result.thrust, 0, "Н",
+                        "рули с запасом по рысканию/тангажу, другой набор работающих роторов, активное торможение ESC"));
                 }
             if (iLimit > 0 && iMax > iLimit)
                 pr.findings.push_back(makeFinding(

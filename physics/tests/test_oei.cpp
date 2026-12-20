@@ -253,6 +253,21 @@ int main() {
             T::near("PPNNPN отказ 1: ρ = min опорной функции (знак и величина)", r1, s1, 0.01 * std::abs(s1) + 1e-4);
         }
 
+        VT_SECTION("ACAI шестироторных: числа Du et al. 2015 (табл.) и независимый расчёт проверяющего");
+        {
+            // эталон: минимум опорной функции, Nelder–Mead по сфере из 400 стартов (Python, без кода PR;
+            // /mnt/project-files/review/oei/), совпадает с Du et al. 2015 (PNPNPN 1,4861; PPNNPN 1,1295…)
+            const double refP[7] = {1.12947, 0.72209, 0.45099, 0.45099, 0.72209, -0.21326, -0.21326};
+            const double refN[7] = {1.48605, 0, 0, 0, 0, 0, 0};
+            for (int f = -1; f < 6; ++f) {
+                const std::string tag = f < 0 ? "без отказа" : "отказ " + std::to_string(f + 1);
+                const Multi a = multirotor(6, 0.275, 6.125, 0.1, "PPNNPN", mg, f, true);
+                T::near("PPNNPN " + tag + ": ρ, Н", acai(a.B, a.lo, a.hi, a.G), refP[f + 1], 1e-4);
+                const Multi b = multirotor(6, 0.275, 6.125, 0.1, "PNPNPN", mg, f, true);
+                T::near("PNPNPN " + tag + ": ρ, Н", acai(b.B, b.lo, b.hi, b.G), refN[f + 1], 1e-4);
+            }
+        }
+
         VT_SECTION("Квадрокоптер и PNPNPN (Du et al. 2015)");
         {
             for (int f = 0; f < 4; ++f) {
