@@ -10,6 +10,7 @@
 #include "vtol/physics/noise.hpp"
 #include "vtol/physics/performance.hpp"
 #include "vtol/physics/oei.hpp"
+#include "vtol/physics/transition.hpp"
 #include "vtol/physics/uncertainty.hpp"
 #include "vtol/physics/vrs.hpp"
 #include "vtol/physics/aero_eval.hpp"
@@ -460,6 +461,7 @@ void registerSolvers(SolverRegistry& reg) {
     registerUncertainty(reg);  // модуль uncertainty (PR 19): базовые решатели берёт из своего реестра
     registerVrs(reg);          // вихревое кольцо при снижении (фаза C)
     registerOei(reg);          // отказ мотора (фаза C)
+    registerTransition(reg);   // переход висение ↔ крейсер (фаза C)
 }
 
 }  // namespace vtol::physics

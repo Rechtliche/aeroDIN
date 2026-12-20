@@ -361,6 +361,13 @@ int main() {
             T::truth("без отказа ACAI > 0", T::scalar(pr, "oei_acai_nominal") > 0);
             // три ротора: без любого из них нет момента по одной из осей (крен или тангаж)
             for (const auto& r : ac.rotors) T::truth("отказ " + r.id + ": неуправляем (ACAI ≤ 0)", T::scalar(pr, "oei_acai_" + r.id) <= 0);
+            // ход векторного управления из .param пользователя: Q_TILT_TYPE 2, Q_TILT_YAW_ANGLE 8
+            const PointResult pp = T::run("oei", ac, fc, {{"paramFile", T::dataDir() + "/params/VTOL_rev7_ArduPilot.param"}, {"trimCheck", "0"}});
+            T::near("paramFile: ход наклона = Q_TILT_YAW_ANGLE, °", T::scalar(pp, "oei_tilt_authority_deg"), 8, 0);
+            T::truth("с ходом 8° вывод тот же: без отказа ACAI > 0", T::scalar(pp, "oei_acai_nominal") > 0);
+            for (const auto& r : ac.rotors) T::truth("ход 8°, отказ " + r.id + ": ACAI ≤ 0", T::scalar(pp, "oei_acai_" + r.id) <= 0);
+            const PointResult p0 = T::run("oei", ac, fc, {{"params", "Q_TILT_TYPE=0"}, {"trimCheck", "0"}});
+            T::near("Q_TILT_TYPE 0: векторного управления нет, °", T::scalar(p0, "oei_tilt_authority_deg"), 0, 0);
         }
 
         VT_SECTION("Решатель oei: полёт вперёд");

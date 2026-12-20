@@ -11,6 +11,7 @@
 #include "vtol/mass.hpp"
 #include "vtol/physics/aero_eval.hpp"
 #include "vtol/physics/bemt.hpp"
+#include "vtol/physics/transition.hpp"
 #include "vtol/physics/electric.hpp"
 #include "vtol/physics/trim.hpp"
 
@@ -165,7 +166,10 @@ public:
                 makeOption("vHoverMax", "Граница висения, м/с", "3", ""),
                 makeOption("failed", "Отказывающие роторы", "all", "all — по очереди каждый работающий; или id через запятую"),
                 makeOption("tiltAuthorityDeg", "Векторное управление наклоном, ±°", "10",
-                           "линеаризация вокруг висения (Q_TILT_YAW_ANGLE ArduPilot); 0 — без наклона"),
+                           "линеаризация вокруг висения (Q_TILT_YAW_ANGLE ArduPilot); 0 — без наклона; если не задано, "
+                           "а paramFile/params заданы — Q_TILT_YAW_ANGLE при Q_TILT_TYPE 2, иначе 0"),
+                makeOption("paramFile", "Файл параметров ArduPilot", "", "путь к .param (для Q_TILT_TYPE и Q_TILT_YAW_ANGLE)"),
+                makeOption("params", "Параметры ArduPilot", "", "ИМЯ=значение через запятую поверх файла"),
                 makeOption("thrustMaxFraction", "Доля предельной тяги", "1", "например, Q_M_SPIN_MAX по тяге"),
                 makeOption("marginLow", "Порог малого ACAI", "0.05", "ACAI в долях W (сила) и W·L_max (момент, L_max — наибольшее плечо ротора), не «% веса»: Warning oei_control_margin_low"),
                 makeOption("trimCheck", "Проверить балансировкой", "1", "висение: баланс 6 уравнений без ротора (сверка с ACAI)"),
@@ -242,7 +246,13 @@ private:
         const Vec3 va = airVelocity(fc);
         BemtOptions bo = eo.bemt;
         bo.rho = fc.atm.rho; bo.mu = fc.atm.mu; bo.a = fc.atm.a;
-        const double tiltAuth = std::max(0.0, optNum(o, "tiltAuthorityDeg", 10));
+        double tiltAuthDef = 10;
+        if (!o.count("tiltAuthorityDeg") && (!optStr(o, "paramFile", "").empty() || !optStr(o, "params", "").empty())) {
+            const ArduTransitionParams ap = arduTransitionParams(arduParamsFromOptions(o));
+            tiltAuthDef = ap.tiltType == 2 ? ap.tiltYawAngleDeg : 0.0;
+            pr.scalars["oei_tilt_authority_deg"] = tiltAuthDef;
+        }
+        const double tiltAuth = std::max(0.0, optNum(o, "tiltAuthorityDeg", tiltAuthDef));
         const double tFrac = std::clamp(optNum(o, "thrustMaxFraction", 1.0), 0.0, 1.0);
 
         struct Col { std::string id, kind; Vec3 F, M; double lo, hi; };
