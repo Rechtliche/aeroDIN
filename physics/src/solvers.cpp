@@ -283,6 +283,8 @@ public:
              makeOption("freeControls", "Свободные рули", "", "через запятую; пусто — все"),
              makeOption("allocation", "Распределение тяги лишних роторов", "minpower",
                         "minpower — минимум P_эл при тяге ≥ 0; minnorm — шаг минимальной нормы (зависит от начального приближения)"),
+             makeOption("allocTol", "Точность распределения по мощности", "1e-3",
+                        "доля P: остановка спуска; 1e-4 — без шума по гладким параметрам (σ 0.002 Вт против 0.06…0.2), но примерно вдвое дольше"),
              makeOption("rotorSet", "Работающие роторы", "all",
                         "all — все включённые; auto — при V ≥ 5 м/с набор с наименьшей мощностью (пары вместе, остановленные с сопротивлением stoppedRotorCd); или id через запятую"),
              makeOption("nSpanWing", "Панелей по размаху (крыло)", "16", ""),
@@ -306,6 +308,7 @@ public:
             TrimOptions to;
             to.allocation = optStr(o, "allocation", "minpower") == "minnorm" ? TrimOptions::Allocation::MinNorm
                                                                              : TrimOptions::Allocation::MinPower;
+            to.allocTolRel = optNum(o, "allocTol", 1e-3);
             to.full6 = optNum(o, "full6", 0) != 0;
             to.massOverride = optNum(o, "mass", 0);
             std::string fcs = optStr(o, "freeControls", "");

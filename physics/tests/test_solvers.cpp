@@ -476,6 +476,47 @@ void testTrimAllocation() {
                         tk.eval.electricPower, n0.eval.electricPower);
         }
     }
+    {
+        // allocTolRel 1e-4: мощность балансировки по массе гладкая. По умолчанию (1e-3) σ 0.06…0.2 Вт: спуск
+        // останавливается на разных шагах, и шум по допуску немонотонен (3e-4 на этой сетке тоже 0.08 Вт)
+        std::vector<double> xs, ps;
+        for (int k = 0; k < 5; ++k) {
+            const double dm = -0.4 + 0.8 * k / 4;
+            Aircraft a = ac;
+            MassItem mi;
+            mi.name = "доп";
+            mi.mass = 0.4 + dm;
+            mi.position = {0.7945, 0, 0.1};
+            a.masses.push_back(mi);
+            FlightCondition fc;
+            fc.airspeed = 20;
+            physics::TrimOptions to;
+            to.allocTolRel = 1e-4;
+            xs.push_back(dm);
+            ps.push_back(physics::trimAircraft(a, fc, eo, to).eval.electricPower);
+        }
+        double S[5] = {0, 0, 0, 0, 0}, B[3] = {0, 0, 0};
+        for (std::size_t i2 = 0; i2 < xs.size(); ++i2) {
+            double p = 1;
+            for (int j2 = 0; j2 < 5; ++j2) { S[j2] += p; if (j2 < 3) B[j2] += p * ps[i2]; p *= xs[i2]; }
+        }
+        double A[3][4] = {{S[0], S[1], S[2], B[0]}, {S[1], S[2], S[3], B[1]}, {S[2], S[3], S[4], B[2]}};
+        for (int k = 0; k < 3; ++k)
+            for (int i2 = k + 1; i2 < 3; ++i2) {
+                const double f = A[i2][k] / A[k][k];
+                for (int j2 = k; j2 < 4; ++j2) A[i2][j2] -= f * A[k][j2];
+            }
+        double c[3];
+        for (int k = 2; k >= 0; --k) {
+            double sm = A[k][3];
+            for (int j2 = k + 1; j2 < 3; ++j2) sm -= A[k][j2] * c[j2];
+            c[k] = sm / A[k][k];
+        }
+        double mx = 0;
+        for (std::size_t i2 = 0; i2 < xs.size(); ++i2) mx = std::max(mx, std::abs(ps[i2] - (c[0] + c[1] * xs[i2] + c[2] * xs[i2] * xs[i2])));
+        std::printf("   20 м/с, allocTolRel 1e-4: P(масса) %.1f…%.1f Вт, dP/dm %.1f Вт/кг\n", ps.front(), ps.back(), c[1]);
+        T::near("20 м/с, allocTolRel 1e-4: отклонение P от квадратичной кривой по массе, макс., Вт", mx, 0, 0.02);
+    }
 }
 
 void testTiltTriCruiseRotorSet() {
