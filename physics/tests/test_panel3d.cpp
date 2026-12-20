@@ -406,12 +406,31 @@ void project() {
                  p.status == Status::Ok && T::scalar(p, "panel3d_junction_removed") > 0);
         T::rel("panel3d tilt-tri, крыло + фюзеляж: CL против VLM", p.coeffs.CL, v.coeffs.CL, 0.10);
     }
-    // полная модель: гондолы tilt-tri доходят до задней кромки крыла (хвост в 1 мм за ЗК), след крыла в 1 мм под
-    // корнем V-оперения — это вне возможностей шага 4: решатель обязан отказаться от чисел, а не выдать неверные
-    // (на густой сетке без отказа CL −7000)
+    // крыло + фюзеляж + гондолы: хвосты гондол кончаются в 2 мм за ЗК — стык вдоль тонкой ЗК метод не держит (без
+    // упрощения на густой сетке CL −7000). Хвост укорачивается до 10 % хорды перед ЗК: сетка сходится, CL почти как
+    // у крыла с фюзеляжем (тонкие гондолы)
+    {
+        Aircraft a = ac;
+        a.surfaces.resize(1);
+        a.bodies.resize(2);
+        Aircraft af = a;
+        af.bodies.resize(1);
+        const PointResult p = T::run("panel3d", a, fc, {}), w = T::run("panel3d", af, fc, {});
+        const PointResult pf2 = T::run("panel3d", a, fc, {{"nSpan", "18"}, {"nAround", "28"}, {"nAxial", "48"}});
+        bool warn = false;
+        for (const auto& m : p.messages) warn = warn || (m.level == Message::Level::Warning && m.text.find("укорочен") != std::string::npos);
+        T::truth("panel3d tilt-tri, крыло + фюзеляж + гондолы: Ok, хвост гондол укорочен с предупреждением",
+                 p.status == Status::Ok && T::scalar(p, "panel3d_tail_shortened") == 1 && warn);
+        T::within("panel3d tilt-tri, крыло + фюзеляж + гондолы: CL / CL(крыло + фюзеляж)", p.coeffs.CL / w.coeffs.CL, 0.95, 1.0);
+        T::rel("panel3d tilt-tri, крыло + фюзеляж + гондолы: CL при сгущении сетки", pf2.coeffs.CL, p.coeffs.CL, 0.02);
+        T::truth("panel3d tilt-tri, гондолы без упрощения (shortenTail=0): NotConverged",
+                 T::run("panel3d", a, fc, {{"shortenTail", "0"}}).status == Status::NotConverged);
+    }
+    // полная модель: след крыла входит в корень V-оперения (x 1,25, z 0,169; след с ЗК на z 0,167) — это вне
+    // возможностей шага 6: решатель обязан отказаться от чисел, а не выдать неверные
     PointResult pf = T::run("panel3d", ac, fc, {});
-    T::truth("panel3d tilt-tri, крылья + тела: NotConverged (гондолы у ЗК, след у V-оперения)",
-             pf.status == Status::NotConverged && T::scalar(pf, "panel3d_pierced_at_te") > 0);
+    T::truth("panel3d tilt-tri, крылья + тела: NotConverged (след крыла у V-оперения)",
+             pf.status == Status::NotConverged && (T::scalar(pf, "panel3d_wake_near") > 0 || T::scalar(pf, "panel3d_wake_trimmed") > 0));
     bool err = false;
     for (const auto& m : pf.messages) err = err || m.level == Message::Level::Error;
     T::truth("panel3d tilt-tri, крылья + тела: сообщение об ошибке, коэффициентов нет", err && pf.coeffs.filled == 0);
