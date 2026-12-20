@@ -5,6 +5,7 @@
 #include <sstream>
 
 #include "vtol/mass.hpp"
+#include "vtol/physics/flutter.hpp"
 #include "vtol/physics/loads.hpp"
 #include "vtol/physics/noise.hpp"
 #include "vtol/physics/performance.hpp"
@@ -452,6 +453,7 @@ void registerSolvers(SolverRegistry& reg) {
     }
     reg.add(TrimSolver().info(), [] { return std::make_unique<TrimSolver>(); });
     registerLoads(reg);  // модуль loads (PR 17, тред ядра)
+    registerStructure(reg);  // structure и flutter (балка, фаза E)
     registerNoise(reg);  // модуль noise (тред GUI)
     registerSim6dof(reg);  // движение по времени (для GUI)
     registerPerformance(reg);  // модуль performance (PR 18): до сих пор был только в собственном тесте

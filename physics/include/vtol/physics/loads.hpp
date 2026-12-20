@@ -102,6 +102,28 @@ VnResult vnDiagram(const VnInput& in);
 // max(−(V/VS−)², min(n−, порыв−(V))); порыв(V) — линия Пратта 0…VC…VD (Ude при VC, Ude/2 при VD).
 double vnEnvelope(const VnInput& in, const VnResult& r, double V, bool positive);
 
+// Масса на половине поверхности (для балочной модели "structure"/"flutter"): та же привязка, что у разгрузки.
+struct LoadsMass {
+    std::string name;
+    double mass = 0;   // кг
+    Vec3 point;        // ЦТ массы
+    Mat3 inertia{};    // собственный тензор относительно ЦТ, кг·м² (0 — точечная)
+    double s = 0;      // координата вдоль половины
+};
+// Половина поверхности в расчёте нагрузок: полосы (по s), сосредоточенные нагрузки, массы и итог интегрирования.
+struct LoadsHalf {
+    std::string key, surfaceId;
+    int side = 1;
+    std::vector<LoadStrip> strips;   // по возрастанию s
+    std::vector<PointLoad> loads;    // роторы и разгрузка массами (пусто при massRelief = none)
+    std::vector<LoadsMass> masses;   // массы половины (заполняется и при massRelief = none)
+    Vec3 rootPoint;
+    HalfLoads integrated;
+};
+// Тот же расчёт, что решатель "loads", с выдачей половин. Ошибки — через status/messages.
+PointResult computeLoads(const Aircraft& ac, const FlightCondition& fc, const std::map<std::string, std::string>& options,
+                         const ProgressSink& sink, std::vector<LoadsHalf>& halves);
+
 void registerLoads(SolverRegistry& reg);
 
 }  // namespace vtol::physics
