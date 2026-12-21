@@ -208,6 +208,19 @@ Cavity2DResult solveLidDrivenCavity(const Cavity2DOptions& o) {
             }
         }
     }
+    // поле в узлах сетки (для 3D-полей): u, v — средние по соседним граням (стенки — через фиктивные ячейки), ψ = ∫u dy
+    ghosts();
+    const int M = N + 1;
+    res.nodeU.assign(std::size_t(M * M), 0.0);
+    res.nodeV.assign(std::size_t(M * M), 0.0);
+    res.nodePsi.assign(std::size_t(M * M), 0.0);
+    for (int j = 0; j <= N; ++j)
+        for (int i = 0; i <= N; ++i) {
+            const std::size_t q = std::size_t(i + M * j);
+            res.nodeU[q] = (j == N && i > 0 && i < N) ? 1.0 : 0.5 * (U(i, j) + U(i, j + 1));
+            res.nodeV[q] = 0.5 * (V(i, j) + V(i + 1, j));
+            if (j > 0) res.nodePsi[q] = res.nodePsi[std::size_t(i + M * (j - 1))] + U(i, j) * h;
+        }
     return res;
 }
 
