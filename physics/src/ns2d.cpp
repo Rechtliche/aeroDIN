@@ -78,16 +78,6 @@ private:
 
 }  // namespace
 
-double interp1(const std::vector<double>& xs, const std::vector<double>& ys, double x) {
-    if (xs.empty()) return 0;
-    if (x <= xs.front()) return ys.front();
-    if (x >= xs.back()) return ys.back();
-    const auto it = std::upper_bound(xs.begin(), xs.end(), x);
-    const std::size_t k = static_cast<std::size_t>(it - xs.begin());
-    const double t = (x - xs[k - 1]) / (xs[k] - xs[k - 1]);
-    return ys[k - 1] + (ys[k] - ys[k - 1]) * t;
-}
-
 Cavity2DResult solveLidDrivenCavity(const Cavity2DOptions& o) {
     const int N = o.n;
     if (N < 8 || N % 2 != 0) throw std::invalid_argument("ns2d: n должно быть чётным и не меньше 8");

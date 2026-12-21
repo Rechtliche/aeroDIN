@@ -7,6 +7,7 @@
 // Первый эталон — каверна с подвижной крышкой (Ghia, Ghia, Shin 1982, J. Comput. Phys. 48, 387–411).
 #include <vector>
 
+#include "vtol/physics/util.hpp"   // interp1
 #include "vtol/solver.hpp"
 
 namespace vtol::physics {
@@ -66,8 +67,6 @@ struct Cylinder2DResult {
 
 Cylinder2DResult solveCylinderFlow(const Cylinder2DOptions& o);
 
-// линейная интерполяция таблицы (xs по возрастанию)
-double interp1(const std::vector<double>& xs, const std::vector<double>& ys, double x);
 
 // решатель "ns2d" (case = cylinder | cavity): поле течения, линии тока, Cd и параметры следа (ns2d_solver.cpp)
 void registerNs2d(SolverRegistry& reg);
